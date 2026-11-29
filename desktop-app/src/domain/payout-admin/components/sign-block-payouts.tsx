@@ -31,8 +31,8 @@ export function SignBlockPayouts(props: TransactionReviewProps) {
 					{continuesRows && errorAlert}
 					{!bundleId && review.pinLockWarning && (
 						<Alert kind="warning">
-							Ledger PIN lock may interrupt signing from 15 claims (about 2 seconds per claim). Unlock and retry if
-							interrupted.
+							This transaction has many inputs. The Ledger may lock itself while it signs. Feel free to push the left or
+							right buttons every half minute or so. Retry signing if the operation is interrupted.
 						</Alert>
 					)}
 					{review.warnings.map((warning) => (

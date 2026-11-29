@@ -152,9 +152,9 @@ impl ParsedPaste {
 pub enum PasteError {
     #[error("the pasted text is too large")]
     TooLarge,
-    #[error("more than {MAX_REPORTS} reports in one paste")]
+    #[error("more than {MAX_REPORTS} false-claim reports in one paste")]
     TooMany,
-    #[error("nothing to read: paste one or more false claim reports in JSON")]
+    #[error("nothing to read: paste one or more false-claim reports in JSON")]
     Empty,
     #[error("the pasted text is not JSON: {0}")]
     NotJson(String),
@@ -234,7 +234,9 @@ impl Report {
                 .map_err(|_| format!("unknown network \"{network_name}\""))?;
 
             if parsed != network {
-                return Err(format!("report is for {parsed}, this app is on {network}"));
+                return Err(format!(
+                    "the false-claim report is for {parsed}, this app is on {network}"
+                ));
             }
         }
 
@@ -603,7 +605,7 @@ fn check(
     if confirmations < ACK_MIN_CONFIRMATIONS {
         return Err(format!(
             "The ack transaction {} has {} of the {ACK_MIN_CONFIRMATIONS} confirmations required. \
-             Paste the report again later.",
+             Paste the false-claim report again later.",
             report.txids()[4],
             confirmations
         ));
@@ -1063,7 +1065,9 @@ mod tests {
             deployment.network(),
         )
         .unwrap();
-        assert!(parsed.malformed[0].error.contains("report is for"));
+        assert!(parsed.malformed[0]
+            .error
+            .contains("the false-claim report is for"));
         let mut report = serde_json::to_value(game.report()).unwrap();
         report["type"] = "other".into();
         let parsed = parse_paste(

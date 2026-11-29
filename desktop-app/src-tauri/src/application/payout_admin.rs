@@ -948,7 +948,7 @@ impl PayoutAdminState {
             .as_ref()
             .filter(|(key, _)| *key == verification_id)
             .map(|(_, claims)| claims)
-            .ok_or("Reports are stale; verify again")?
+            .ok_or("False-claim reports are stale; verify again")?
             .iter()
             .filter(|claim| !removed.contains(&claim.outpoint()))
             .cloned()
@@ -966,7 +966,9 @@ impl PayoutAdminState {
                     .into_iter()
                     .filter_map(|claim| {
                         let Some(script) = scripts.get(&claim.n_of_n()) else {
-                            return Some(Err("Unknown N/N key; verify reports again".into()));
+                            return Some(Err(
+                                "Unknown N/N key; verify false-claim reports again".into()
+                            ));
                         };
                         match spends.is_spent_in_block(electrum, claim.outpoint(), script) {
                             Ok(false) => Some(Ok(claim)),
