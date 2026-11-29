@@ -57,18 +57,24 @@ export function CreateBlockPayouts({ hook }: { hook: PayoutAdminHook }) {
 					size="sm"
 					variant={reports ? 'secondary' : 'primary'}
 					disabled={!form.text.trim()}
-					onClick={() => void hook.run(form.verify, 'Verifying the reports…')}
+					onClick={() => void hook.run(form.verify, 'Verifying reports…')}
 				>
 					Verify reports
 				</Button>
 				{reports && (
 					<span className="text-body-sm text-[#0a0a0a]">
-						{reports.reports.length + unreadable.length} reports:{' '}
-						<span className="font-semibold text-[#059669]">{valid} valid</span>,{' '}
-						<span className={excluded.length - spent + unreadable.length ? 'font-semibold text-danger-deep' : ''}>
-							{excluded.length - spent + unreadable.length} excluded
+						{reports.reports.length} claims checked. <span className="font-semibold text-[#059669]">{valid} valid</span>
+						,{' '}
+						<span className={excluded.length - spent ? 'font-semibold text-danger-deep' : ''}>
+							{excluded.length - spent} excluded
 						</span>
 						, {spent} already spent (ignored)
+						{0 < unreadable.length && (
+							<span className="font-semibold text-danger-deep">
+								. {unreadable.length} {unreadable.length === 1 ? 'false-claim report' : 'false-claim reports'} could not
+								be read
+							</span>
+						)}
 					</span>
 				)}
 			</div>
@@ -78,12 +84,14 @@ export function CreateBlockPayouts({ hook }: { hook: PayoutAdminHook }) {
 					<ul className="m-0 mt-1 list-disc pl-5">
 						{unreadable.map((report) => (
 							<li key={`unreadable-${report.position}`}>
-								Report {report.position} could not be read: {report.error}
+								False-claim report {report.position} could not be read: {report.error}
 							</li>
 						))}
-						{excluded.map((report) => (
-							<li key={report.newClaimAdminPayoutOutpoint}>
-								<span className="font-mono text-label">{report.newClaimAdminPayoutOutpoint}</span>
+						{excluded.map((report, index) => (
+							<li key={`${report.newClaimAdminPayoutOutpoint}-${index}`}>
+								<span className="font-mono text-label">
+									{report.newClaimAdminPayoutOutpoint ?? `Contest ${report.report.contestTxids[0]}`}
+								</span>
 								<span className="block">
 									{report.verdict === 'spent' ? 'Already spent in a block. ' : ''}
 									{report.reasons.join('; ')}
@@ -135,7 +143,7 @@ export function CreateBlockPayouts({ hook }: { hook: PayoutAdminHook }) {
 						</Alert>
 					)}
 					{form.bundle && transactions.length === 0 && confirmedCount === 0 && (
-						<p className="m-0 mt-3 text-body-sm text-[#6b7280]">No valid report is left to block.</p>
+						<p className="m-0 mt-3 text-body-sm text-[#6b7280]">No valid false-claim report is left to block.</p>
 					)}
 					{transactions.map((tx, i) => (
 						<div key={tx.transactionId} className="mt-3 rounded-xl border border-[#e5e7eb] bg-bg-base p-4">
@@ -154,8 +162,8 @@ export function CreateBlockPayouts({ hook }: { hook: PayoutAdminHook }) {
 							)}
 							{15 <= tx.claimInputCount && (
 								<Alert kind="warning">
-									Ledger PIN lock may interrupt signing from 15 claims (about 2 seconds per claim). Unlock and retry if
-									interrupted.
+									This transaction has many inputs. The Ledger may lock itself while it signs. Feel free to push the
+									left or right buttons every half minute or so. Retry signing if the operation is interrupted.
 								</Alert>
 							)}
 							<ol className="m-0 mt-2 list-decimal pl-6 font-mono text-label leading-5 text-[#374151]">

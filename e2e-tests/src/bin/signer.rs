@@ -32,10 +32,9 @@ fn master_key(path: &Path, create: bool) -> Result<Xpriv> {
 
     Ok(fs::read_to_string(path)
         .with_context(|| {
-            format!(
-                "Reading {} (run the signer without arguments first)",
-                path.display()
-            )
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+
+            format!("Run ./{name} first.")
         })?
         .trim()
         .parse()?)
@@ -175,9 +174,8 @@ mod tests {
         let mut fixture = Fixture::new(3, 2);
         fixture.replace_admin_master(1, master);
         let deployment = fixture.deployment();
-        let claims = [1, 2].map(|index| {
-            ConnectorRef::new(fixture.game(&deployment, index).report().new_claim_txid())
-        });
+        let claims =
+            [1, 2].map(|index| ConnectorRef::new(fixture.game(&deployment, index).claim_txid()));
         let base = block_payouts_tx::build_psbt(
             &deployment,
             &claims,
