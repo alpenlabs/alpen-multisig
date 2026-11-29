@@ -32,10 +32,9 @@ fn master_key(path: &Path, create: bool) -> Result<Xpriv> {
 
     Ok(fs::read_to_string(path)
         .with_context(|| {
-            format!(
-                "Reading {} (run the signer without arguments first)",
-                path.display()
-            )
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+
+            format!("Run ./{name} first.")
         })?
         .trim()
         .parse()?)

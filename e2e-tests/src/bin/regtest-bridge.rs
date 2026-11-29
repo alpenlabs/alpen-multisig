@@ -39,6 +39,7 @@ use std::{
 const NACK_TIMELOCK: bitcoin::relative::Height = bitcoin::relative::Height::from_height(1);
 
 const DIRECTORY: &str = "/tmp/payout-test";
+const SETUP_FIRST: &str = "Run ./regtest-bridge setup first.";
 
 fn signer_identity(name: &str) -> Result<(Fingerprint, Xpub)> {
     let executable = env::current_exe()?.with_file_name(name);
@@ -107,7 +108,7 @@ async fn setup(directory: &Path, fixture: &Fixture) -> Result<()> {
         writeln!(roster, "\n[[admins]]\nlabel = \"Admin {number}\"\nfingerprint = \"{fingerprint}\"\nxpub = \"{account}\"")?;
     }
 
-    println!("Creating the test claims. Wait until this prints the next step.");
+    println!("Preparing the bridge. This may take a few minutes...");
     let deployment = Deployment::load(
         &payout_admin_core::SignerRoster::from_toml(&roster)?,
         &fixture.operator_table(),
@@ -178,7 +179,7 @@ async fn setup(directory: &Path, fixture: &Fixture) -> Result<()> {
         );
     }
 
-    println!("Start the coordinator with ./server.");
+    println!("Setup is done. Continue with the next step in the guide.");
 
     Ok(())
 }
@@ -215,9 +216,9 @@ async fn game_report(
 
 async fn fresh_psbt(directory: &Path, fixture: &Fixture) -> Result<bitcoin::Psbt> {
     let deployment = Deployment::load(
-        &payout_admin_core::SignerRoster::from_toml(&fs::read_to_string(
-            directory.join("signers.toml"),
-        )?)?,
+        &payout_admin_core::SignerRoster::from_toml(
+            &fs::read_to_string(directory.join("signers.toml")).context(SETUP_FIRST)?,
+        )?,
         &fixture.operator_table(),
     )?;
     let signer = &deployment.signers()[1];
@@ -325,7 +326,8 @@ async fn main() -> Result<()> {
         [command, number] if command == "report" && matches!(number.as_str(), "1" | "2" | "3") => {
             println!(
                 "{}",
-                fs::read_to_string(directory.join(format!("report{number}.json")))?
+                fs::read_to_string(directory.join(format!("report{number}.json")))
+                    .context(SETUP_FIRST)?
             )
         }
         _ => bail!("Usage: regtest-bridge asm | setup | report <1|2|3> | psbt | mine"),

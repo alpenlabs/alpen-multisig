@@ -28,7 +28,7 @@ If you built the kit from source, the location is `docs/payout-admin/target/payo
    ./start.sh
    ```
 
-3. The app opens. Close the settings menu if it opened.
+3. The app opens. The start script has already filled in the app’s settings.
 
 ### Step 2 — Create the Admin Keys
 
@@ -54,7 +54,7 @@ Your Ledger is admin 1. The remaining admins 2 and 3 are hot wallets.
 3. Scroll down and select **Payout Administrator**.
 4. Click **Read Ledger identity**. On the Ledger, approve exporting the account public key if it asks.
 
-**You should see:** the app shows the Ledger account xpub and fingerprint.
+**You should see:** the app shows the Ledger account xpub and fingerprint. Under **Settings**, it shows the error `No such file or directory`, because signers.toml does not exist yet. Setup creates it in Step 4.
 
 ### Step 4 — Set Up the Bridge
 
@@ -66,7 +66,7 @@ Your Ledger is admin 1. The remaining admins 2 and 3 are hot wallets.
 
 2. Copy the account xpub from the app into the first prompt.
 3. Copy the fingerprint from the app into the second prompt.
-4. Wait until setup says to start the coordinator. Leave the Ledger idle while you wait.
+4. Wait until setup says it is done. Leave the Ledger idle while you wait.
 
 If setup fails, run `./stop.sh` and start again from Step 1.
 
@@ -80,24 +80,18 @@ If setup fails, run `./stop.sh` and start again from Step 1.
 
 ### Step 6 — Sign In
 
-1. In the app, click **Open settings**.
-2. Select **Custom**.
-3. Enter these values.
-   - **Strata RPC URL:** `http://127.0.0.1:18502`
-   - **Bitcoin RPC URL:** `http://127.0.0.1:18500`
-   - **Electrum URL:** `tcp://127.0.0.1:18501`
-   - **RPC User:** `user`
-   - **RPC Password:** `password`
-   - **Payout admin signers.toml path:** `/tmp/payout-test/signers.toml`
-4. Click **Save**.
-5. Click **Sign in on Ledger**.
-6. On the Ledger, review the message and select **Sign message**.
+The app’s settings already point to signers.toml. Saving them makes the app load the file that setup created.
+
+1. In the app, under **Settings**, click **Open settings**.
+2. Click **Save** without changing anything. Under **Settings**, the error disappears and the app shows `regtest · 2 of 3 admins`.
+3. Under **Sign in on Ledger**, click **Sign in on Ledger**.
+4. On the Ledger, review the message and select **Sign message**.
 
 **You should see:** the **Payout Admin** screen.
 
 ## Block Payouts Button
 
-Each version 2 report identifies one ACK and the contest transaction ID for each claim to block. Claims may precede or follow the ACK.
+Each version 2 report identifies one ACK and the contest transaction ID for each claim to block. Claims may precede or follow the ACK. The app groups claims with the same operator and ACK evidence before splitting by size.
 
 ### Step 7 — Block Immature Claim
 
@@ -122,7 +116,7 @@ Each version 2 report identifies one ACK and the contest transaction ID for each
 9. On the Ledger, verify that each screen matches (claim inputs) and click **accept**.
 10. On the Ledger, verify that each screen matches (fee inputs) and click **accept**.
 11. The **Payout Admin** screen opens. Click the **Pending** tab.
-12. Find the transaction you just made (1 / 2 signatures) and click **Details**.
+12. In the **Verified** section, find the transaction you just made (1 / 2 signatures) and click **Details**.
 13. Click **Copy PSBT (base64)**.
 14. Run the following command. Admin 2 signs, and its signatures go to the clipboard.
 
@@ -149,7 +143,7 @@ Each version 2 report identifies one ACK and the contest transaction ID for each
 5. On the Ledger, verify that each screen matches (claim inputs) and click **accept**.
 6. On the Ledger, verify that each screen matches (fee inputs) and click **accept**.
 7. The **Payout Admin** screen opens. Click the **Pending** tab.
-8. Find the transaction you just made (1 / 2 signatures) and click **Details**.
+8. In the **Verified** section, find the transaction you just made (1 / 2 signatures) and click **Details**.
 9. Click **Copy PSBT (base64)**.
 10. Run the following command. Admin 2 adds its signature to the PSBT.
 
@@ -176,7 +170,7 @@ Each version 2 report identifies one ACK and the contest transaction ID for each
 5. On the Ledger, verify that each screen matches (claim inputs) and click **accept**.
 6. On the Ledger, verify that each screen matches (fee inputs) and click **accept**.
 7. The **Payout Admin** screen opens. Click the **Pending** tab.
-8. Find the transaction you just made (1 / 2 signatures) and click **Details**.
+8. In the **Verified** section, find the transaction you just made (1 / 2 signatures) and click **Details**.
 9. Click **Copy PSBT (base64)**.
 10. Run the following command.
 
@@ -205,7 +199,7 @@ Each `psbt` command in the next steps creates fresh coins and mines blocks.
 
 3. In the app, paste the clipboard into the text field and click **Import**.
 
-**You should see:** "PSBT imported." The **Pending** tab shows the transaction with 0 / 2 signatures.
+**You should see:** "PSBT imported." The **Unverified** section of the **Pending** tab shows the transaction with 0 / 2 signatures.
 
 ### Step 11 — Import PSBT With Valid Signatures
 
@@ -218,7 +212,7 @@ Each `psbt` command in the next steps creates fresh coins and mines blocks.
 
 3. In the app, paste the clipboard into the text field and click **Import**.
 
-**You should see:** "PSBT imported." The **Pending** tab shows the transaction with 1 / 2 signatures.
+**You should see:** "PSBT imported." The **Unverified** section of the **Pending** tab shows the transaction with 1 / 2 signatures.
 
 ### Step 12 — Import PSBT With Invalid Signatures
 
@@ -231,7 +225,7 @@ Each `psbt` command in the next steps creates fresh coins and mines blocks.
 
 3. In the app, paste the clipboard into the text field and click **Import**.
 
-**You should see:** "PSBT imported." The **Pending** tab shows the transaction with 0 / 2 signatures. The app drops the invalid signature.
+**You should see:** "PSBT imported." The **Unverified** section of the **Pending** tab shows the transaction with 0 / 2 signatures. The app drops the invalid signature.
 
 ## Past Transactions
 

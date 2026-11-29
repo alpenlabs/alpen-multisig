@@ -43,5 +43,26 @@ for (( attempt = 0; attempt < 60; attempt++ )); do
     sleep 1
 done
 (( attempt < 60 )) || { echo "ASM did not start. See $state/asm.log." >&2; exit 1; }
+
+# The app starts with the kit's connection settings. signers.toml appears after setup; Save in the settings loads it.
+if [[ $(uname -s) == Darwin ]]; then
+    settings="$state/home/Library/Application Support/com.strata.multisig.payout-test"
+else
+    settings="$state/home/.config/com.strata.multisig.payout-test"
+fi
+
+mkdir -p "$settings"
+cat >"$settings/node-config.json" <<'EOF'
+{
+  "mode": "custom",
+  "customStrataRpcUrl": "http://127.0.0.1:18502",
+  "customBtcRpcUrl": "http://127.0.0.1:18500",
+  "customBtcRpcUser": "user",
+  "customBtcRpcPass": "password",
+  "customElectrumUrl": "tcp://127.0.0.1:18501",
+  "payoutSignersPath": "/tmp/payout-test/signers.toml"
+}
+EOF
 export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
-HOME="$state/home" CFFIXED_USER_HOME="$state/home" ./desktop-app </dev/null >"$state/app.log" 2>&1 &
+HOME="$state/home" CFFIXED_USER_HOME="$state/home" XDG_CONFIG_HOME="$state/home/.config" ./desktop-app </dev/null \
+    >"$state/app.log" 2>&1 &

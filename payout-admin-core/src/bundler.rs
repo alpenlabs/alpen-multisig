@@ -1,10 +1,12 @@
 //! Bundles Admin Block Payouts transactions from valid reports.
 //!
-//! - Claims are grouped by N/N key, ordered within each group by claim txid and packed into as few
+//! - Claims are grouped by ACK and N/N key, ordered within each group by claim txid and packed into as few
 //!   transactions as the TRUC size limit allows, counting the fee input(s) and the one change
 //!   output.
 //! - Each transaction is funded from distinct Admin Wallet coins: the smallest single coin that
 //!   covers the fee, else the largest coins first until it is covered.
+
+use std::collections::HashMap;
 
 use bitcoin::{Amount, OutPoint, ScriptBuf};
 use serde::Serialize;
@@ -12,6 +14,7 @@ use serde::Serialize;
 use crate::block_payouts_tx::{final_vsize, ConnectorRef, P2TR_DUST_SAT, TRUC_MAX_VSIZE};
 use crate::deployment::Deployment;
 use crate::fees::FeeRate;
+use crate::report::Report;
 use strata_bridge_connectors::Connector;
 use strata_bridge_tx_graph::transactions::prelude::ClaimTx;
 
@@ -98,6 +101,8 @@ impl BundleError {
 #[serde(rename_all = "camelCase")]
 pub struct BundledTx {
     claims: Vec<BundledClaim>,
+    #[serde(skip)]
+    report: Report,
     fee_coins: Vec<AvailableCoin>,
     vsize: u64,
     #[serde(rename = "feeSat", with = "bitcoin::amount::serde::as_sat")]
@@ -117,6 +122,11 @@ impl BundledTx {
     /// The claims this transaction groups into one block payouts.
     pub fn claims(&self) -> &[BundledClaim] {
         &self.claims
+    }
+
+    /// False-claim report covering exactly this transaction's claims.
+    pub fn report(&self) -> &Report {
+        &self.report
     }
 
     /// Funding and size constraints this transaction failed.
@@ -200,10 +210,22 @@ fn max_claims_per_tx(deployment: &Deployment, fee_input_count: usize, change: &S
     lower
 }
 
+struct ClaimEvidence<'a> {
+    claim: BundledClaim,
+    report: &'a Report,
+    contest: bitcoin::Txid,
+}
+
+impl ClaimEvidence<'_> {
+    fn group(&self) -> (bitcoin::Txid, bitcoin::secp256k1::PublicKey) {
+        (self.report.counterproof_ack_txid(), self.claim.n_of_n)
+    }
+}
+
 /// Chooses fee coins for one transaction out of `available` (which it shrinks).
 fn fund(
     deployment: &Deployment,
-    claims: &[BundledClaim],
+    claims: &[ClaimEvidence<'_>],
     available: &mut Vec<AvailableCoin>,
     fee_rate: FeeRate,
     change: &ScriptBuf,
@@ -280,7 +302,10 @@ fn fund(
     }
 
     Ok(BundledTx {
-        claims: claims.to_vec(),
+        claims: claims.iter().map(|entry| entry.claim).collect(),
+        report: claims[0]
+            .report
+            .with_contests(claims.iter().map(|entry| entry.contest).collect()),
         change: if funded {
             total
                 .checked_add(connector_value)
@@ -299,15 +324,33 @@ fn fund(
 /// Groups distinct claims in txid order and selects fee coins at a rate in tenths of a sat/vB.
 pub fn bundle(
     deployment: &Deployment,
-    claims: &[BundledClaim],
+    claims: &[(BundledClaim, Report)],
     coins: &[AvailableCoin],
     fee_rate: FeeRate,
     change: &ScriptBuf,
 ) -> Result<Bundle, String> {
-    let mut sorted = claims.to_vec();
-    sorted.sort_by_key(|claim| claim.outpoint.txid);
-    sorted.dedup_by_key(|claim| claim.outpoint.txid);
-    sorted.sort_by_key(|claim| claim.n_of_n);
+    // Preserve the first report's metadata for each ACK.
+    let mut templates = HashMap::new();
+    let mut distinct = HashMap::with_capacity(claims.len());
+    for (claim, report) in claims {
+        let &[contest] = report.contest_txids() else {
+            return Err("Each claim needs a false-claim report cut down to its own contest".into());
+        };
+        let ack = report.counterproof_ack_txid();
+        let template = *templates.entry(ack).or_insert(report);
+        // Keep the first claim and the last contest for a repeated outpoint within this ACK.
+        distinct
+            .entry((ack, claim.outpoint))
+            .or_insert(ClaimEvidence {
+                claim: *claim,
+                report: template,
+                contest,
+            })
+            .contest = contest;
+    }
+
+    let mut sorted: Vec<_> = distinct.into_values().collect();
+    sorted.sort_by_key(|entry| (entry.group(), entry.claim.outpoint.txid));
     // Start with one fee input; shrink below if funding needs more.
     let claims_per_transaction = max_claims_per_tx(deployment, 1, change).max(1);
     let mut available = coins.to_vec();
@@ -317,7 +360,7 @@ pub fn bundle(
         let mut take = rest
             .iter()
             .take(claims_per_transaction)
-            .take_while(|claim| claim.n_of_n == rest[0].n_of_n)
+            .take_while(|entry| entry.group() == rest[0].group())
             .count();
         let transaction = loop {
             let mut left = available.clone();
@@ -348,8 +391,98 @@ mod tests {
     use bitcoin::{hashes::Hash, Txid};
 
     #[test]
+    fn groups_claims_by_ack_and_nn_key() {
+        let fixture = Fixture::new(3, 2);
+        let deployment = fixture.after_operator_removal();
+        let key = deployment.covenant().n_of_n();
+        let first = fixture.game(&deployment, 0).report();
+        let second = fixture.game(&deployment, 1).report();
+        let third = fixture.game(&deployment, 2).report();
+        let shared = first.with_contests(third.contest_txids().to_vec());
+        let old_key = deployment.covenants()[0].n_of_n();
+        let fourth = fixture.game_with_n_of_n(&deployment, 3, old_key).report();
+        let claims = [
+            (key, first.clone()),
+            (key, second.clone()),
+            (key, shared),
+            (
+                old_key,
+                first.with_contests(fourth.contest_txids().to_vec()),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (key, report))| {
+            let game = fixture.game_with_n_of_n(&deployment, index as u32, key);
+
+            (BundledClaim::new(game.claim_txid(), key), report)
+        })
+        .collect::<Vec<_>>();
+        let transactions = bundle(
+            &deployment,
+            &claims,
+            &[coin(1, 100_000), coin(2, 100_000), coin(3, 100_000)],
+            FeeRate::new(10).unwrap(),
+            &P2TR_PLACEHOLDER_SCRIPT,
+        )
+        .unwrap();
+        assert_eq!(transactions.txs().len(), 3);
+        let mut fees = std::collections::HashSet::new();
+        for transaction in transactions.txs() {
+            let report = transaction.report();
+            let group_key = transaction.claims()[0].n_of_n();
+            assert!(transaction
+                .claims()
+                .iter()
+                .all(|claim| claim.n_of_n() == group_key));
+            assert!(transaction.is_ok());
+            assert!(fees.insert(transaction.fee_coins()[0].outpoint()));
+            let inputs: Vec<_> = transaction
+                .claims()
+                .iter()
+                .map(BundledClaim::outpoint)
+                .collect();
+            assert_eq!(
+                report
+                    .for_inputs(&inputs, false, |contest| claims
+                        .iter()
+                        .find(|(_, proof)| proof.contest_txids() == [contest])
+                        .map(|(claim, _)| claim.outpoint())
+                        .ok_or_else(|| String::from("unknown contest")))
+                    .unwrap(),
+                *report
+            );
+
+            if group_key == old_key {
+                assert_eq!(
+                    report,
+                    &first.with_contests(fourth.contest_txids().to_vec())
+                );
+            } else if report.counterproof_ack_txid() == first.counterproof_ack_txid() {
+                assert_eq!(inputs.len(), 2);
+                assert!(report.contest_txids().contains(&first.contest_txids()[0]));
+                assert!(report.contest_txids().contains(&third.contest_txids()[0]));
+            } else {
+                assert_eq!(report, &second);
+            }
+        }
+
+        // A report that still names several contests is refused, not dropped.
+        let mut uncut = claims.clone();
+        uncut[0].1 = first.with_contests(vec![first.contest_txids()[0], third.contest_txids()[0]]);
+        assert!(bundle(
+            &deployment,
+            &uncut,
+            &[coin(1, 100_000), coin(2, 100_000), coin(3, 100_000)],
+            FeeRate::new(10).unwrap(),
+            &P2TR_PLACEHOLDER_SCRIPT,
+        )
+        .is_err());
+    }
+
+    #[test]
     fn claim_wire_contains_the_admin_outpoint() {
-        let original = claim(1);
+        let (original, _) = claim(1);
         let wire = serde_json::to_value(original).unwrap();
         assert_eq!(
             wire,
@@ -361,14 +494,25 @@ mod tests {
         );
     }
 
-    fn claim(i: u32) -> BundledClaim {
+    fn claim(i: u32) -> (BundledClaim, Report) {
         let mut bytes = [0u8; 32];
         bytes[..4].copy_from_slice(&i.to_le_bytes());
 
         static KEY: std::sync::LazyLock<bitcoin::secp256k1::PublicKey> =
             std::sync::LazyLock::new(|| Fixture::new(3, 2).deployment().covenant().n_of_n());
 
-        BundledClaim::new(Txid::from_byte_array(bytes), *KEY)
+        static REPORT: std::sync::LazyLock<Report> = std::sync::LazyLock::new(|| {
+            let fixture = Fixture::new(3, 2);
+
+            fixture.game(&fixture.deployment(), 0).report()
+        });
+
+        let txid = Txid::from_byte_array(bytes);
+
+        (
+            BundledClaim::new(txid, *KEY),
+            REPORT.with_contests(vec![txid]),
+        )
     }
 
     fn coin(i: u8, value_sat: u64) -> AvailableCoin {
@@ -379,41 +523,13 @@ mod tests {
     }
 
     #[test]
-    fn groups_claims_by_nn_key() {
-        let deployment = Fixture::new(3, 2).after_operator_removal();
-        let old = deployment.covenants()[0].n_of_n();
-        let current = deployment.covenant().n_of_n();
-        let claims = [old, current, old]
-            .into_iter()
-            .enumerate()
-            .map(|(index, key)| BundledClaim::new(Txid::from_byte_array([index as u8; 32]), key))
-            .collect::<Vec<_>>();
-        let bundle = bundle(
-            &deployment,
-            &claims,
-            &[coin(4, 10000), coin(5, 10000)],
-            FeeRate::new(10).unwrap(),
-            &P2TR_PLACEHOLDER_SCRIPT,
-        )
-        .unwrap();
-        assert_eq!(bundle.txs().len(), 2);
-        for transaction in bundle.txs() {
-            assert!(transaction
-                .claims()
-                .iter()
-                .all(|claim| claim.n_of_n == transaction.claims()[0].n_of_n));
-            assert!(transaction.is_ok());
-        }
-    }
-
-    #[test]
     fn a_batch_that_needs_many_small_coins_is_split_until_every_transaction_fits() {
         let deployment = Fixture::new(3, 2).deployment();
         let script = &P2TR_PLACEHOLDER_SCRIPT;
         // A full transaction at 10 sat/vB costs far more than its claims bring in, and the
         // wallet only has small coins: more than the single fee input initially budgeted.
         let claims_per_transaction = max_claims_per_tx(&deployment, 1, script);
-        let claims: Vec<BundledClaim> = (0..claims_per_transaction as u32).map(claim).collect();
+        let claims: Vec<_> = (0..claims_per_transaction as u32).map(claim).collect();
         let coins: Vec<AvailableCoin> = (1..=40).map(|i| coin(i, 20_000)).collect();
         let generated_bundle = bundle(
             &deployment,
@@ -492,7 +608,7 @@ mod tests {
         assert_eq!(transaction.fee_coins(), vec![coin(2, 5_000)]);
         assert_eq!(
             transaction.connectors(),
-            [claim(1), claim(2)].map(|claim| ConnectorRef::new(claim.outpoint().txid))
+            [claim(1), claim(2)].map(|(claim, _)| ConnectorRef::new(claim.outpoint().txid))
         );
         assert_eq!(
             transaction.change().to_sat(),
