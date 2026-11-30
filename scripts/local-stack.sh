@@ -35,7 +35,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPOSE_DIR="$SCRIPT_DIR/../staging"
 COMPOSE_FILE="$COMPOSE_DIR/docker-compose.local.yml"
 COMPOSE_PROJECT=$(basename "$COMPOSE_DIR" | tr '[:lower:]' '[:upper:]')
-CONTAINER_PREFIX="${COMPOSE_PROJECT,,}"
+CONTAINER_PREFIX=$(printf '%s' "$COMPOSE_PROJECT" | tr '[:upper:]' '[:lower:]')
 
 CLEAN=0
 CLEAN_ORCHESTRATOR=0
