@@ -30,6 +30,8 @@ RUN mkdir -p orchestrator-be/src \
     && mkdir -p regtest-dev-api/src \
     && echo 'fn main(){}' > regtest-dev-api/src/main.rs
 
+COPY payout-admin-core payout-admin-core/
+
 RUN cargo fetch
 
 COPY orchestrator-be/src orchestrator-be/src/

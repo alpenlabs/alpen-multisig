@@ -32,6 +32,7 @@ This document is the single detailed walkthrough for trying the app locally.
 6. [Shut everything down](#6-shut-everything-down)
 7. [Troubleshooting](#7-troubleshooting)
 8. [Quick reference](#8-quick-reference)
+9. [Optional: Colima instead of Docker Desktop](#9-optional-colima-instead-of-docker-desktop)
 
 ---
 
@@ -51,7 +52,8 @@ its **Verify** line; if it prints a version, you're good.
 
 **Two notes:**
 
-- **Make sure Docker is actually running** before you start (on macOS, open Docker Desktop).
+- **Make sure Docker is actually running** before you start (on macOS, open Docker Desktop, or see
+  [Optional: Colima instead of Docker Desktop](#9-optional-colima-instead-of-docker-desktop)).
   `docker ps` should print a table header with no error.
 - **You need access to the private `asm` component.** It comes with your Alpen Labs GitHub account
   over SSH — if you can open <https://github.com/alpenlabs/asm> while logged in, you're set.
@@ -68,7 +70,7 @@ starts them all. First, download the scripts (the `asm` component comes along vi
 `--recurse-submodules`):
 
 ```bash
-git clone --branch main --recurse-submodules https://github.com/wakeuplabs-io/alpen-multisig.git
+git clone --branch main --recurse-submodules https://github.com/alpenlabs/alpen-multisig.git
 cd alpen-multisig
 ```
 
@@ -134,8 +136,8 @@ local test network you started — no configuration needed.
 > **Optional but recommended:** verify the download is authentic before running it. The release
 > includes `SHA256SUMS` and a signature — see [Verifying a Release](./verifying-releases.md).
 >
-> If the app ever can't reach the network, open **Settings → Node** and confirm the connection
-> mode is **Local** (the default).
+> If the app ever can't reach the network, click the gear button in the top‑right corner and confirm
+> the connection mode is **Local node** (the default).
 
 > **⚠️ Important — this walkthrough needs Mnemonic mode.** The **Mnemonic** option on the connect
 > screen is a **development-only** feature. It is **hidden** when you open the app the normal way
@@ -170,6 +172,25 @@ local test network you started — no configuration needed.
 > Never set this flag on a machine that handles real funds — it exposes seed‑phrase signing, which
 > is intended only for local testing.
 
+### Check the connection
+
+Settings from an earlier run can interfere with the smoke test.
+
+1. Click the gear button in the top‑right corner of the app. The **Node connection** dialog opens.
+2. Under **Node source**, select **Local node**.
+3. Make sure the **Orchestrator URL** field is empty.
+4. Click **Save**. The app checks the connection and closes the dialog.
+5. Click the gear button again.
+
+**What you should see:** under **Connection status**, all four lines say **connected**:
+
+```
+Strata RPC (http://127.0.0.1:8080): connected
+Bitcoin RPC (http://127.0.0.1:18443): connected
+Electrum indexer (tcp://127.0.0.1:60401): connected
+Orchestrator (http://127.0.0.1:3000/api/v1): connected
+```
+
 ---
 
 ## 5. Run the smoke test
@@ -191,7 +212,7 @@ then broadcast.
    **Signer 1**'s phrase. Don't see that option? The app wasn't started from a terminal with
    `ALLOW_DEV_MNEMONIC_SIGNING=1` — see the note at the end of [section 4](#4-download-and-open-the-app).
 2. Confirm to connect.
-3. On **Select authority**, wait until **Strata Administrator** shows an **Available** badge (the
+3. On **Select multisig**, wait until **Strata Administrator** shows an **Available** badge (the
    app is checking your signer on‑chain — a few seconds). Select it and click **Continue**.
 4. On **Authenticate session**, click the authenticate button.
 
@@ -202,13 +223,13 @@ then broadcast.
 1. Click **Create proposal**.
 2. Choose the **Signer update** card.
 3. Enter a **title** (e.g. `Smoke test`).
-4. Paste this test public key and click **Add** — it should appear in the list:
+4. Paste this test Admin ID and click **Add** — it should appear in the list:
 
    ```
-   03dd6d7dbd51e832af4c8eba8a7bf08ae616054b3e2e2e0823a8167c4def1e427c
+   bcrt1q86edcefehpvevtaaqm8acjtxkakj04nska9c5y
    ```
 
-5. Click **Preview**, then on the review screen click **Sign**.
+5. Click **Preview and Create**, then on the review screen click **Sign with Software Wallet**.
 
 **You should see:** a signature success message. The proposal now has **1 of 2** signatures.
 
@@ -218,8 +239,8 @@ then broadcast.
 2. Repeat **Step 1**, but paste **Signer 2**'s phrase.
 3. Open the pending proposal and click **Sign**.
 
-**You should see:** the proposal reaches **2 of 2** — **Quorum reached** — and a **Broadcast**
-action appears.
+**You should see:** the proposal reaches **2 of 2** — **Quorum reached** — and a **Send**
+button appears.
 
 ### Step 4 — Broadcast it
 
@@ -230,8 +251,8 @@ Broadcasting needs a tiny amount of test coins for fees. You'll fund the wallet,
 > it does the same as the `--fund` and `--mine` commands below, and also lists the test seed
 > phrases and their roles. Keep the local network running while you use it.
 
-1. Click **Broadcast**. The **Broadcast proposal** screen opens and shows an **Admin Wallet
-   funding address** (`bcrt1...`). **Copy it.**
+1. Click **Send**. The **Send proposal** screen opens. Under **Funding Source**, it shows the
+   **Admin wallet** address (`bcrt1...`). **Copy it.**
 2. In a **second terminal** (keep the app running), give that address test coins — replace
    `<ADDRESS>`:
 
@@ -240,10 +261,10 @@ Broadcasting needs a tiny amount of test coins for fees. You'll fund the wallet,
    ```
 
    Expected: it prints `TXID:`, `Block:`, and `Done.`
-3. Back in the app, open the **wallet panel**, click **Sync**, wait for it to finish, and close the
+3. Back in the app, open the **wallet panel**, click **Refresh**, wait for it to finish, and close the
    panel.
-4. The **Confirm & Broadcast** button becomes enabled — click it.
-5. A progress view shows **Commit → Reveal → Enactment**. These steps wait for blocks, and on this
+4. The **Confirm & Send** button becomes enabled — click it.
+5. A progress view shows **Commit → Reveal → Sent**. These steps wait for blocks, and on this
    test network **you** create blocks. In your second terminal, mine a few (repeat as the steps
    advance):
 
@@ -273,7 +294,8 @@ was committed and revealed on your local network.
 
 | Symptom | Fix |
 |---|---|
-| `Cannot connect to the Docker daemon` | Start Docker (Docker Desktop on macOS; `sudo systemctl start docker` on Linux), then re‑check with `docker ps`. |
+| `Cannot connect to the Docker daemon` | Start Docker (Docker Desktop on macOS, or `colima start` if you use [Colima](#9-optional-colima-instead-of-docker-desktop); `sudo systemctl start docker` on Linux), then re‑check with `docker ps`. |
+| With Colima, the build stops with `exit code: 137`, `Killed` or `SIGKILL` | Colima's virtual machine ran out of memory (by default it has 2 CPUs and 2 GiB). Give it more, then start the network again: `colima stop`, then `colima start --cpus 4 --memory 6`. Colima remembers the size, so a plain `colima start` keeps it from then on. |
 | `asm submodule not populated` / `MISSING` | Run `git submodule update --init asm`. If it's a permission error, set up GitHub SSH access. |
 | **"port already in use"** on startup | Something else uses a needed port (`18443`, `60401`, `8080`, `3000`, `3001`, `5432`). Find it with `lsof -i :3000` (swap the port) and stop it — or clear a previous run with `./scripts/local-stack.sh --stop`. |
 | A service shows `🔄 starting` or `❌` | Wait a minute and re‑run `--status`. Still failing? View logs: `docker compose -f staging/docker-compose.local.yml logs <service>` (e.g. `asm`). |
@@ -281,10 +303,10 @@ was committed and revealed on your local network.
 | **Mnemonic** option missing on the connect screen | The app was launched from the apps menu / file manager. Close it and relaunch from a terminal with `ALLOW_DEV_MNEMONIC_SIGNING=1` (commands at the end of [section 4](#4-download-and-open-the-app)). |
 | macOS: *"app can't be opened"* | Right‑click the app → **Open** the first time to get past the security prompt. |
 | **Strata Administrator** never turns **Available** at login | The network needs a block: `./scripts/local-stack.sh --mine 1`, then retry the login. |
-| Wallet balance stays **0** after funding | Mine a block so the funding confirms (`--mine 1`), then click **Sync** again and wait. |
-| **Confirm & Broadcast** stays disabled | Make sure you funded the address shown on screen, then **Sync** in the wallet panel and wait for it to finish. |
+| Wallet balance stays **0** after funding | Mine a block so the funding confirms (`--mine 1`), then click **Refresh** again and wait. |
+| **Confirm & Send** stays disabled | Make sure you funded the address shown on screen, then **Refresh** in the wallet panel and wait for it to finish. |
 | Broadcast seems **stuck** on Commit or Reveal | Those steps wait for confirmations — mine more blocks: `./scripts/local-stack.sh --mine 1` (repeat). |
-| App can't reach the network | Open **Settings → Node** and confirm the mode is **Local**. Re‑check the stack with `./scripts/local-stack.sh --status`. |
+| App can't reach the network | Click the gear button, select **Local node**, make sure **Orchestrator URL** is empty, and save. Re‑check the stack with `./scripts/local-stack.sh --status`. |
 | Ledger: **"The Bitcoin app is open, but this network … needs the Bitcoin Test app"** | Local runs on a test network, so a Ledger must use the **Bitcoin Test** app (2.1.0 or later), not the Bitcoin app. Install it from Ledger Live after enabling **Settings → Experimental features → Developer mode**, open it on the device, and connect again. The Bitcoin app is for mainnet only. |
 | App won't open (Linux) — missing system library error | The app needs the WebKit/GTK system libraries. Install them (see below) and try again. |
 
@@ -315,10 +337,10 @@ asset for your system).
 - Signer 1: `multiply toss magic exclude crawl obey garden black apart room village neglect`
 - Signer 2: `multiply toss magic exclude crawl obey garden black apart room village absent`
 
-**Test public key (for the proposal):**
+**Test Admin ID (for the proposal):**
 
 ```
-03dd6d7dbd51e832af4c8eba8a7bf08ae616054b3e2e2e0823a8167c4def1e427c
+bcrt1q86edcefehpvevtaaqm8acjtxkakj04nska9c5y
 ```
 
 **Network commands (run from the repository root):**
@@ -335,3 +357,60 @@ asset for your system).
 > **Tip:** instead of the `--fund` and `--mine` commands, you can open **`faucet-ui/index.html`**
 > in your browser for clickable **Send BTC** and **Mine Blocks** buttons (it also lists the test
 > seed phrases and roles).
+
+---
+
+## 9. Optional: Colima instead of Docker Desktop
+
+On macOS, you can run the test network with [Colima](https://github.com/abiosoft/colima) and the
+Homebrew Docker tools instead of Docker Desktop.
+
+**Skip Docker in [section 1](#1-install-the-tools-once). Do the following instead.**
+
+1. Install the tools:
+
+   ```bash
+   brew install colima docker docker-compose docker-buildx jq
+   ```
+
+2. Tell Docker where Homebrew puts its plugins. The commands below create `~/.docker/config.json`
+   if it doesn't already exist and add a `cliPluginsExtraDirs` entry to it.
+
+   ```bash
+   mkdir -p ~/.docker
+   plugins="$(brew --prefix)/lib/docker/cli-plugins"
+   if [ -f ~/.docker/config.json ]; then
+     jq --arg dir "$plugins" '.cliPluginsExtraDirs = ((.cliPluginsExtraDirs // []) + [$dir] | unique)' \
+       ~/.docker/config.json > ~/.docker/config.json.new && mv ~/.docker/config.json.new ~/.docker/config.json
+   else
+     jq -n --arg dir "$plugins" '{cliPluginsExtraDirs: [$dir]}' > ~/.docker/config.json
+   fi
+   ```
+
+3. Check that Docker finds both plugins. Each command prints a version:
+
+   ```bash
+   docker buildx version
+   docker compose version
+   ```
+
+4. Start Colima. Use this instead of opening Docker Desktop:
+
+   ```bash
+   colima start
+   ```
+
+5. Verify that everything works:
+
+   ```bash
+   colima status
+   docker ps
+   ```
+
+   `colima status` should print `colima is running`. `docker ps` should print a table header
+   (`CONTAINER ID   IMAGE   COMMAND ...`) with no error.
+
+Complete the remaining items in [section 1](#1-install-the-tools-once) and continue with
+[section 2](#2-start-the-local-test-network).
+
+For shutdown, run `colima stop` after [section 6](#6-shut-everything-down).
