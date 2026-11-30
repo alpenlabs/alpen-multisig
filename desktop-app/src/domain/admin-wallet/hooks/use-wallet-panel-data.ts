@@ -31,7 +31,7 @@ export type WalletPanelData = {
 	adminIdDerivationPath: string | undefined
 	/**
 	 * Connect-returned BIP-86 Admin Wallet account path (device-specific coin type). Used to build
-	 * the receive verify-on-device path so it matches the device's key. Null for software signers.
+	 * retained as capability metadata; receive verification derives its path natively. Null for software signers.
 	 */
 	adminWalletAccountPath: string | null
 	confirmedBalanceSats: number

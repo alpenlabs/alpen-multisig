@@ -19,6 +19,7 @@ use desktop_app::infrastructure::admin_wallet::AdminWalletError;
 use desktop_app::infrastructure::bitcoin_rpc::{BitcoinRpcClient, HttpBitcoinRpcClient};
 use desktop_app::infrastructure::electrum_broadcaster::ElectrumBroadcaster;
 use desktop_app::infrastructure::hw_wallet::hw_psbt_signer::HwDeviceType;
+use desktop_app::infrastructure::hw_wallet::AddressScriptType;
 use desktop_app::infrastructure::network_env::resolve_network;
 use desktop_app::infrastructure::node_broadcaster::NodeBroadcaster;
 use desktop_app::infrastructure::node_config_store::NodeConfigState;
@@ -47,12 +48,10 @@ pub async fn wallet_session_init(
 }
 
 #[derive(Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WatchOnlyInitInput {
     pub xpub: String,
     pub network: Option<String>,
-    pub master_fingerprint: Option<u32>,
-    pub device_type: Option<String>,
 }
 
 #[tauri::command]
@@ -61,30 +60,37 @@ pub async fn wallet_session_init_watch_only(
     wallet_session: tauri::State<'_, WalletSession>,
 ) -> Result<(), String> {
     let network = resolve_network(input.network.as_deref()).map_err(|e| e.to_string())?;
-    if let Some(fp) = input.master_fingerprint {
-        let device_type =
-            match input.device_type.as_deref() {
-                Some("trezor") => {
-                    desktop_app::infrastructure::hw_wallet::hw_psbt_signer::HwDeviceType::Trezor
-                }
-                Some("ledger") => {
-                    desktop_app::infrastructure::hw_wallet::hw_psbt_signer::HwDeviceType::Ledger
-                }
-                _ => return Err(
-                    "device_type must be 'trezor' or 'ledger' when master_fingerprint is provided"
-                        .to_string(),
-                ),
-            };
-        wallet_session
-            .init_from_xpub_with_hw(&input.xpub, fp, device_type, network)
+    wallet_session
+        .init_from_xpub(&input.xpub, network)
+        .await
+        .map_err(serialize_wallet_error)
+}
+
+/// Initializes a hardware-backed session from identity fields read together by the native
+/// process. The renderer chooses only the adapter family; xpub, fingerprint, path, and network
+/// are sourced inside this command.
+#[tauri::command]
+pub async fn wallet_session_init_hardware(
+    device_type: String,
+    wallet_session: tauri::State<'_, WalletSession>,
+) -> Result<(), String> {
+    let device = super::hw_wallet::parse_device_kind(&device_type)?;
+    let network = resolve_network(None).map_err(|e| e.to_string())?;
+    let account_path = admin_wallet_account_path(device, network).to_string();
+    let (account_xpub, master_fingerprint) =
+        tokio::task::spawn_blocking(move || device.get_account_identity(&account_path, network))
             .await
-            .map_err(serialize_wallet_error)
-    } else {
-        wallet_session
-            .init_from_xpub(&input.xpub, network)
-            .await
-            .map_err(serialize_wallet_error)
+            .map_err(|e| format!("hardware identity task failed: {e}"))??;
+    if master_fingerprint == 0 {
+        return Err(format!(
+            "{} returned an invalid master fingerprint",
+            device.as_str()
+        ));
     }
+    wallet_session
+        .init_from_xpub_with_hw(&account_xpub, master_fingerprint, device, network)
+        .await
+        .map_err(serialize_wallet_error)
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -97,11 +103,11 @@ pub struct AdminWalletSignStatus {
     /// Drives verify-on-device dispatch (PRD §4.2 / §4.3.4.2) and the Send confirm-on-device UI.
     pub device_type: Option<String>,
     /// Active session network token (`regtest` | `testnet` | `signet` | `bitcoin`), so the
-    /// verify-on-device call uses the right coin path.
+    /// Admin ID verify-on-device call uses the right coin path.
     pub network: String,
     /// BIP-86 account derivation path actually used for this device/network (e.g. `m/86'/0'/73'`
-    /// for Trezor, `m/86'/1'/73'` for Ledger on test nets), so the FE builds a receive verify
-    /// path the device can render. `None` for software / no signer.
+    /// for Trezor, `m/86'/1'/73'` for Ledger on test nets). Receive verification derives this
+    /// natively from the session; the field remains capability metadata. `None` without HW.
     pub admin_wallet_account_path: Option<String>,
 }
 
@@ -284,6 +290,56 @@ pub async fn admin_wallet_next_receive_address(
         dto.verify_address = device_verify_address(&dto.address, device, svc.network());
     }
     Ok(dto)
+}
+
+/// Displays and verifies one address derived from the active hardware-backed wallet session.
+/// Only the child index crosses IPC: device, network, account path, xpub, and expected script all
+/// come from native session state. A swapped device therefore fails before success reaches the UI.
+#[tauri::command]
+pub async fn admin_wallet_verify_receive_address(
+    index: u32,
+    wallet_session: tauri::State<'_, WalletSession>,
+) -> Result<String, String> {
+    if index >= (1 << 31) {
+        return Err("receive address index must be an unhardened BIP-32 child".to_string());
+    }
+    let svc = wallet_session
+        .current_or_fallback()
+        .map_err(serialize_wallet_error)?;
+    let device = HwDeviceType::from_signer_kind(&svc.signer_kind()).ok_or_else(|| {
+        "receive verification requires a hardware-backed wallet session".to_string()
+    })?;
+    let network = svc.network();
+    let expected_address = svc.receive_address_at(index).await;
+    let derivation_path = format!("{}/0/{index}", admin_wallet_account_path(device, network));
+    let shown_address = tokio::task::spawn_blocking(move || {
+        device.verify_address(derivation_path, AddressScriptType::Taproot, network)
+    })
+    .await
+    .map_err(|e| format!("receive verification task failed: {e}"))??;
+
+    if !addresses_have_same_script(&expected_address, &shown_address)? {
+        return Err(
+            "Hardware wallet displayed an address outside the active Admin Wallet session"
+                .to_string(),
+        );
+    }
+    Ok(shown_address)
+}
+
+/// Compares witness scripts rather than address strings because device firmware renders the same
+/// script with `bc1`/`tb1` while a regtest session renders it with `bcrt1`.
+fn addresses_have_same_script(expected: &str, shown: &str) -> Result<bool, String> {
+    use bdk_wallet::bitcoin::address::NetworkUnchecked;
+    use bdk_wallet::bitcoin::Address;
+
+    let parse = |label: &str, value: &str| {
+        value
+            .parse::<Address<NetworkUnchecked>>()
+            .map(|address| address.assume_checked().script_pubkey())
+            .map_err(|e| format!("invalid {label} address: {e}"))
+    };
+    Ok(parse("session", expected)? == parse("device", shown)?)
 }
 
 /// Re-encodes the receive `address` with the HRP the connected device renders for its coin
@@ -538,6 +594,19 @@ mod tests {
         let _ = _f;
     }
 
+    #[test]
+    fn watch_only_input_rejects_hardware_identity_fields() {
+        let input = serde_json::json!({
+            "xpub": "tpubTEST",
+            "masterFingerprint": 0x1234_5678_u32,
+            "deviceType": "ledger"
+        });
+        assert!(
+            serde_json::from_value::<WatchOnlyInitInput>(input).is_err(),
+            "renderer hardware identity fields must not enter the watch-only session command"
+        );
+    }
+
     /// wallet_session_init must NOT appear in attach_production.
     /// Verified by reading invoke.rs source at compile time via include_str!.
     #[test]
@@ -701,6 +770,54 @@ mod tests {
             let _ = admin_wallet_next_receive_address(s);
         }
         let _ = _check;
+    }
+
+    #[test]
+    fn receive_verification_compares_scripts_across_network_hrps() {
+        use bdk_wallet::bitcoin::secp256k1::{Keypair, Secp256k1, SecretKey};
+        use bdk_wallet::bitcoin::{Address, Network};
+
+        let secp = Secp256k1::new();
+        let secret = SecretKey::from_slice(&[1_u8; 32]).expect("valid test secret");
+        let keypair = Keypair::from_secret_key(&secp, &secret);
+        let (xonly, _) = keypair.x_only_public_key();
+        let regtest = Address::p2tr(&secp, xonly, None, Network::Regtest).to_string();
+        let mainnet = Address::p2tr(&secp, xonly, None, Network::Bitcoin).to_string();
+
+        assert!(addresses_have_same_script(&regtest, &mainnet).unwrap());
+    }
+
+    #[test]
+    fn receive_verification_rejects_another_script() {
+        use bdk_wallet::bitcoin::secp256k1::{Keypair, Secp256k1, SecretKey};
+        use bdk_wallet::bitcoin::{Address, Network};
+
+        let secp = Secp256k1::new();
+        let address_for = |byte| {
+            let secret = SecretKey::from_slice(&[byte; 32]).expect("valid test secret");
+            let keypair = Keypair::from_secret_key(&secp, &secret);
+            let (xonly, _) = keypair.x_only_public_key();
+            Address::p2tr(&secp, xonly, None, Network::Regtest).to_string()
+        };
+
+        assert!(!addresses_have_same_script(&address_for(1), &address_for(2)).unwrap());
+    }
+
+    #[test]
+    fn secure_hardware_commands_registered_in_both_handler_sets() {
+        let invoke_src = include_str!("invoke.rs");
+        for command in [
+            "wallet_session_init_hardware",
+            "admin_wallet_verify_receive_address",
+        ] {
+            let occurrences = invoke_src
+                .split_whitespace()
+                .filter(|token| {
+                    token.trim_matches(',') == format!("super::admin_wallet::{command}")
+                })
+                .count();
+            assert_eq!(occurrences, 2, "{command} must be registered in both modes");
+        }
     }
 
     /// Disabled session: the no-session path surfaces the tagged `Disabled` error that

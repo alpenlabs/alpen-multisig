@@ -3,15 +3,11 @@ import { QrCode } from '@/components/qr-code'
 import { useClipboardCopy } from '@/hooks/use-clipboard-copy'
 import { CopyClipboardIcon, CheckEmeraldIcon } from '@/assets/icons'
 import { buildReceiveQrValue } from '../model/build-receive-qr-value'
-import { receiveVerifyPathFromAccount } from '../model/build-verify-path'
-import { networkFromPath } from '../model/network-from-path'
 import { VerifyOnDeviceButton } from './verify-on-device-button'
 
 /** Present only for HW sessions: drives the verify-on-device affordance (PRD §4.3.4.2). */
 export type ReceiveVerifyContext = {
 	deviceType: HwDeviceType
-	/** Connect-returned BIP-86 account path (device-specific coin type), e.g. m/86'/1'/73'. */
-	accountPath: string
 	index: number
 	/**
 	 * Device-accurate verification value: the receive address re-encoded with the HRP the
@@ -114,10 +110,9 @@ export function ReceiveAddressRow({ address, isLoading, verify }: ReceiveAddress
 					<div className="w-full">
 						<VerifyOnDeviceButton
 							deviceType={verify.deviceType}
-							network={networkFromPath(verify.accountPath)}
-							derivationPath={receiveVerifyPathFromAccount(verify.accountPath, verify.index)}
-							scriptType="p2tr"
+							receiveIndex={verify.index}
 							subject="receive address"
+							expectedAddress={verify.verifyAddress ?? address}
 						/>
 						{verify.verifyAddress && verify.verifyAddress !== address && (
 							<div className="mt-2 rounded-lg border border-[#f3f4f6] bg-[#fafafa] px-3 py-2">

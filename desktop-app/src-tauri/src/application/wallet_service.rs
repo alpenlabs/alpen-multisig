@@ -985,6 +985,15 @@ impl WalletService {
         })
     }
 
+    /// Derives an external address from the active session wallet without trusting a renderer xpub.
+    pub async fn receive_address_at(&self, index: u32) -> String {
+        let wallet = self.wallet.lock().await;
+        wallet
+            .peek_address(bdk_wallet::KeychainKind::External, index)
+            .address
+            .to_string()
+    }
+
     /// Signals the background sync loop to exit. Idempotent — safe to call multiple times.
     /// Uses notify_waiters() to wake all current waiters (the select! loop observes it).
     pub fn shutdown(&self) {
