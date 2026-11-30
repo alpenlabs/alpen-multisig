@@ -32,6 +32,7 @@ This document is the single detailed walkthrough for trying the app locally.
 6. [Shut everything down](#6-shut-everything-down)
 7. [Troubleshooting](#7-troubleshooting)
 8. [Quick reference](#8-quick-reference)
+9. [Optional: Colima instead of Docker Desktop](#9-optional-colima-instead-of-docker-desktop)
 
 ---
 
@@ -51,7 +52,8 @@ its **Verify** line; if it prints a version, you're good.
 
 **Two notes:**
 
-- **Make sure Docker is actually running** before you start (on macOS, open Docker Desktop).
+- **Make sure Docker is actually running** before you start (on macOS, open Docker Desktop, or see
+  [Optional: Colima instead of Docker Desktop](#9-optional-colima-instead-of-docker-desktop)).
   `docker ps` should print a table header with no error.
 - **You need access to the private `asm` component.** It comes with your Alpen Labs GitHub account
   over SSH — if you can open <https://github.com/alpenlabs/asm> while logged in, you're set.
@@ -292,7 +294,8 @@ was committed and revealed on your local network.
 
 | Symptom | Fix |
 |---|---|
-| `Cannot connect to the Docker daemon` | Start Docker (Docker Desktop on macOS; `sudo systemctl start docker` on Linux), then re‑check with `docker ps`. |
+| `Cannot connect to the Docker daemon` | Start Docker (Docker Desktop on macOS, or `colima start` if you use [Colima](#9-optional-colima-instead-of-docker-desktop); `sudo systemctl start docker` on Linux), then re‑check with `docker ps`. |
+| With Colima, the build stops with `exit code: 137`, `Killed` or `SIGKILL` | Colima's virtual machine ran out of memory (by default it has 2 CPUs and 2 GiB). Give it more, then start the network again: `colima stop`, then `colima start --cpus 4 --memory 6`. Colima remembers the size, so a plain `colima start` keeps it from then on. |
 | `asm submodule not populated` / `MISSING` | Run `git submodule update --init asm`. If it's a permission error, set up GitHub SSH access. |
 | **"port already in use"** on startup | Something else uses a needed port (`18443`, `60401`, `8080`, `3000`, `3001`, `5432`). Find it with `lsof -i :3000` (swap the port) and stop it — or clear a previous run with `./scripts/local-stack.sh --stop`. |
 | A service shows `🔄 starting` or `❌` | Wait a minute and re‑run `--status`. Still failing? View logs: `docker compose -f staging/docker-compose.local.yml logs <service>` (e.g. `asm`). |
@@ -354,3 +357,60 @@ bcrt1q86edcefehpvevtaaqm8acjtxkakj04nska9c5y
 > **Tip:** instead of the `--fund` and `--mine` commands, you can open **`faucet-ui/index.html`**
 > in your browser for clickable **Send BTC** and **Mine Blocks** buttons (it also lists the test
 > seed phrases and roles).
+
+---
+
+## 9. Optional: Colima instead of Docker Desktop
+
+On macOS, you can run the test network with [Colima](https://github.com/abiosoft/colima) and the
+Homebrew Docker tools instead of Docker Desktop.
+
+**Skip Docker in [section 1](#1-install-the-tools-once). Do the following instead.**
+
+1. Install the tools:
+
+   ```bash
+   brew install colima docker docker-compose docker-buildx jq
+   ```
+
+2. Tell Docker where Homebrew puts its plugins. The commands below create `~/.docker/config.json`
+   if it doesn't already exist and add a `cliPluginsExtraDirs` entry to it.
+
+   ```bash
+   mkdir -p ~/.docker
+   plugins="$(brew --prefix)/lib/docker/cli-plugins"
+   if [ -f ~/.docker/config.json ]; then
+     jq --arg dir "$plugins" '.cliPluginsExtraDirs = ((.cliPluginsExtraDirs // []) + [$dir] | unique)' \
+       ~/.docker/config.json > ~/.docker/config.json.new && mv ~/.docker/config.json.new ~/.docker/config.json
+   else
+     jq -n --arg dir "$plugins" '{cliPluginsExtraDirs: [$dir]}' > ~/.docker/config.json
+   fi
+   ```
+
+3. Check that Docker finds both plugins. Each command prints a version:
+
+   ```bash
+   docker buildx version
+   docker compose version
+   ```
+
+4. Start Colima. Use this instead of opening Docker Desktop:
+
+   ```bash
+   colima start
+   ```
+
+5. Verify that everything works:
+
+   ```bash
+   colima status
+   docker ps
+   ```
+
+   `colima status` should print `colima is running`. `docker ps` should print a table header
+   (`CONTAINER ID   IMAGE   COMMAND ...`) with no error.
+
+Complete the remaining items in [section 1](#1-install-the-tools-once) and continue with
+[section 2](#2-start-the-local-test-network).
+
+For shutdown, run `colima stop` after [section 6](#6-shut-everything-down).
