@@ -4378,6 +4378,7 @@ dependencies = [
  "strata-asm-proto-admin",
  "strata-asm-proto-admin-txs",
  "strata-asm-proto-bridge",
+ "strata-asm-proto-bridge-state",
  "strata-asm-proto-checkpoint",
  "strata-crypto",
  "strata-l1-envelope-fmt",
