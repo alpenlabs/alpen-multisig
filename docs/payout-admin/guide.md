@@ -91,12 +91,12 @@ The app’s settings already point to signers.toml. Saving them makes the app lo
 
 ## Block Payouts Button
 
-Each version 2 report identifies one ACK and the contest transaction ID for each claim to block. Claims may precede or follow the ACK. The app groups claims with the same operator and ACK evidence before splitting by size.
+Each false-claim report identifies one ACK and the contest transaction ID for each claim to block. Claims may precede or follow the ACK. The app groups claims with the same operator and ACK evidence before splitting by size.
 
 ### Step 7 — Block Immature Claim
 
 1. In the app, click **+ Block payouts**. The **Block payouts** screen opens.
-2. Run the following command. It copies a report to the clipboard.
+2. Run the following command. It copies a false-claim report to the clipboard.
 
    ```sh
    ./regtest-bridge report 1 | ./pbcopy
@@ -148,12 +148,12 @@ Each version 2 report identifies one ACK and the contest transaction ID for each
 9. Run the following command. It waits until you press Enter.
 
     ```sh
-    ./pbpaste | ./admin2 sign | ./pbcopy
+    ./pbpaste | ./admin2 add-sig | ./pbcopy
     ```
 
 10. In the app, click **Copy PSBT (base64)**.
-11. In the terminal, press Enter. Admin 2 signs, and its signatures go to the clipboard.
-12. In the app, click **Paste signatures**.
+11. In the terminal, press Enter. Admin 2 adds its signatures to the PSBT, and the PSBT goes to the clipboard.
+12. In the app, click **Import PSBT**. You see, you can import a signed PSBT to import the contained signature.
 13. Paste the clipboard into the text field and click **Import**.
 
 **You should see:** the transaction leaves the **Pending** tab and appears in the **Past** tab.
@@ -189,9 +189,7 @@ Each version 2 report identifies one ACK and the contest transaction ID for each
 
 ## Import PSBT Button
 
-Each `psbt` command in the next steps creates fresh coins and mines blocks.
-
-### Step 10 — Import PSBT Without Signatures
+### Step 10 — Import and Verify a PSBT
 
 1. In the app, click **Import PSBT**.
 2. Run the following command.
@@ -201,51 +199,77 @@ Each `psbt` command in the next steps creates fresh coins and mines blocks.
    ```
 
 3. In the app, paste the clipboard into the text field and click **Import**.
+4. Click the **Pending** tab.
 
-**You should see:** "PSBT imported." The **Unverified** section of the **Pending** tab shows the transaction with 0 / 2 signatures.
+   **You should see:** "PSBT imported." The **Unverified** section shows the block payouts transaction with 0 / 2 signatures.
 
-### Step 11 — Import PSBT With Valid Signatures
-
-1. In the app, click **Import PSBT**.
-2. Run the following command.
+5. Run the following command to copy the matching false-claim report.
 
    ```sh
-   ./regtest-bridge psbt | ./admin2 add-sig | ./pbcopy
+   ./regtest-bridge psbt-report | ./pbcopy
    ```
 
-3. In the app, paste the clipboard into the text field and click **Import**.
+6. On that row, click **Verify report**.
+7. Paste the report into the text field and click **Verify**.
 
-**You should see:** "PSBT imported." The **Unverified** section of the **Pending** tab shows the transaction with 1 / 2 signatures.
+   **You should see:** "Verified". Click **Close**. The block payouts transaction now appears under **Verified**.
 
-### Step 12 — Import PSBT With Invalid Signatures
-
-1. In the app, click **Import PSBT**.
-2. Run the following command. Admin 3 adds an invalid signature.
+8. On that row, click **Details**.
+9. Run the following command. It waits until you press Enter.
 
    ```sh
-   ./regtest-bridge psbt | ./admin3 add-bad-sig | ./pbcopy
+   ./pbpaste | ./admin2 sign | ./pbcopy
    ```
 
-3. In the app, paste the clipboard into the text field and click **Import**.
+10. In the app, click **Copy PSBT (base64)**.
+11. In the terminal, press Enter.
+12. In the app, click **Paste signatures**.
+13. Paste the clipboard into the text field and click **Import**.
 
-**You should see:** "PSBT imported." The **Unverified** section of the **Pending** tab shows the transaction with 0 / 2 signatures. The app drops the invalid signature.
+    **You should see:** the block payouts transaction shows 1 / 2 signatures.
+
+14. Run the following command. It waits until you press Enter.
+
+    ```sh
+    ./pbpaste | ./admin3 add-bad-sig | ./pbcopy
+    ```
+
+15. In the app, click **Copy PSBT (base64)**.
+16. In the terminal, press Enter.
+17. In the app, click **Import PSBT**.
+18. Paste the clipboard into the text field and click **Import**.
+
+    **You should see:** the block payouts transaction still shows 1 / 2 signatures. The app drops the invalid signature.
+
+19. Run the following command. It waits until you press Enter.
+
+    ```sh
+    ./pbpaste | ./admin3 add-sig | ./pbcopy
+    ```
+
+20. In the app, click **Copy PSBT (base64)**.
+21. In the terminal, press Enter.
+22. In the app, click **Import PSBT**.
+23. Paste the clipboard into the text field and click **Import**.
+
+**You should see:** with 2 / 2 signatures, the block payouts transaction leaves the **Pending** tab and appears in the **Past** tab.
 
 ## Past Transactions
 
-### Step 13 — Confirm the Block Payouts Transactions
+### Step 11 — Confirm the Block Payouts Transactions
 
-1. In the app, click the **Past** tab. The import steps may already have confirmed the three transactions.
+1. In the app, click the **Past** tab. Step 10 mined blocks, so the three block payouts transactions from Steps 7 to 9 may already show **Confirmed**.
 2. Run the following command.
 
    ```sh
    ./regtest-bridge mine
    ```
 
-**You should see:** within a minute, the three transactions show **Confirmed**.
+**You should see:** within a minute, all four block payouts transactions (including the one imported in Step 10) show **Confirmed**.
 
 ## Stopping
 
-### Step 14 — Stop Everything
+### Step 12 — Stop Everything
 
 1. Run the following command. It stops the app, the coordinator, Bitcoin Core, Electrum and the kit’s ASM endpoint. It deletes `/tmp/payout-test` and keeps the admin keys in `/tmp/payout-signers`.
 
