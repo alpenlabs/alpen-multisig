@@ -20,7 +20,7 @@ use payout_admin_common::*;
 use payout_admin_core::{
     block_payouts_tx::{self, ChangeOutput, ConnectorRef, FeeInput},
     deployment::account_path,
-    report::Report,
+    report::{Report, ACK_MIN_CONFIRMATIONS},
     test_support::Fixture,
     Deployment,
 };
@@ -39,6 +39,7 @@ use std::{
 const NACK_TIMELOCK: bitcoin::relative::Height = bitcoin::relative::Height::from_height(1);
 
 const DIRECTORY: &str = "/tmp/payout-test";
+const PSBT_REPORT: &str = "psbt-report.json";
 const SETUP_FIRST: &str = "Run ./regtest-bridge setup first.";
 
 fn signer_identity(name: &str) -> Result<(Fingerprint, Xpub)> {
@@ -123,27 +124,19 @@ async fn setup(directory: &Path, fixture: &Fixture) -> Result<()> {
         None,
         deployment.network(),
     );
-    // Several separate coins allow the report sets to be tested while earlier payouts remain pending.
-    for _ in 0..6 {
+    // One fee coin for each Ledger-signed block payouts transaction, plus two spares so a tester
+    // can repeat a Ledger signing.
+    for _ in 0..4 {
         call(&Node, "sendtoaddress", json!([address.to_string(), 0.01])).await;
     }
     let n_of_n = n_of_n_keypair(fixture, &deployment);
-    let mut mature_acks = Vec::new();
-
-    for (number, count) in [(2, 3), (3, 20)] {
-        let report = game_report(fixture, &deployment, &n_of_n, true, count).await;
-        mature_acks.push(report.counterproof_ack_txid());
-        let mut reports = vec![report];
-
-        if number == 2 {
-            reports.push(game_report(fixture, &deployment, &n_of_n, false, 1).await);
-        }
-
-        fs::write(
-            directory.join(format!("report{number}.json")),
-            serde_json::to_vec(&reports)?,
-        )?;
-    }
+    let mature = game_report(fixture, &deployment, &n_of_n, true, 3).await;
+    let mature_ack_txid = mature.counterproof_ack_txid();
+    let invalid = game_report(fixture, &deployment, &n_of_n, false, 1).await;
+    fs::write(
+        directory.join("report2.json"),
+        serde_json::to_vec(&[mature, invalid])?,
+    )?;
 
     mine(&Node, 4).await;
     // Always last: no more blocks after the young ACK reaches two confirmations.
@@ -165,19 +158,19 @@ async fn setup(directory: &Path, fixture: &Fixture) -> Result<()> {
     }
     ensure!(indexed, "electrs did not index the young ACK in time");
 
-    for txid in mature_acks {
-        let ack = electrum(
-            "blockchain.transaction.get",
-            json!([txid.to_string(), true]),
-        )
-        .map_err(|error| anyhow::anyhow!("electrs did not return the ACK {txid}: {error}"))?;
-        ensure!(
-            ack["confirmations"]
-                .as_u64()
-                .is_some_and(|count| 6 <= count),
-            "electrs reports fewer than 6 confirmations for the ACK {txid}"
-        );
-    }
+    let ack = electrum(
+        "blockchain.transaction.get",
+        json!([mature_ack_txid.to_string(), true]),
+    )
+    .map_err(|error| {
+        anyhow::anyhow!("electrs did not return the ACK {mature_ack_txid}: {error}")
+    })?;
+    ensure!(
+        ack["confirmations"]
+            .as_u64()
+            .is_some_and(|count| 6 <= count),
+        "electrs reports fewer than 6 confirmations for the ACK {mature_ack_txid}"
+    );
 
     println!("Setup is done. Continue with the next step in the guide.");
 
@@ -221,9 +214,18 @@ async fn fresh_psbt(directory: &Path, fixture: &Fixture) -> Result<bitcoin::Psbt
         )?,
         &fixture.operator_table(),
     )?;
-    let signer = &deployment.signers()[1];
+    // A failed run must not leave the previous run's false-claim report behind.
+    match fs::remove_file(directory.join(PSBT_REPORT)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+
+    let signer = &deployment.signers()[2];
     let secp = Secp256k1::new();
     let n_of_n = n_of_n_keypair(fixture, &deployment);
+    let (_, ack) = acked_game(&Node, fixture, &deployment, &n_of_n).await;
+
+    // The false-claim report must target a different claim by the same operator.
     let game = claim_and_contest(&Node, fixture, &deployment, &n_of_n).await;
 
     // Reserve each receiving index once, including concurrent or interrupted invocations.
@@ -280,30 +282,48 @@ async fn fresh_psbt(directory: &Path, fixture: &Fixture) -> Result<bitcoin::Psbt
         signer.fingerprint(),
         account.extend(&change_path),
     )?;
-    mine(&Node, 6).await;
+    mine(&Node, ACK_MIN_CONFIRMATIONS).await;
 
+    let evidence_and_funding = [
+        ack.compute_txid(),
+        game.contest.compute_txid(),
+        transaction.compute_txid(),
+    ];
     for _ in 0..120 {
-        if electrum(
-            "blockchain.transaction.get",
-            json!([game.claim.compute_txid(), true]),
-        )
-        .is_ok_and(|response| {
-            response["confirmations"]
-                .as_u64()
-                .is_some_and(|count| 6 <= count)
+        if evidence_and_funding.iter().all(|txid| {
+            electrum("blockchain.transaction.get", json!([txid, true])).is_ok_and(|response| {
+                response["confirmations"]
+                    .as_u64()
+                    .is_some_and(|count| ACK_MIN_CONFIRMATIONS <= count)
+            })
         }) {
-            return Ok(block_payouts_tx::build_psbt(
+            let psbt = block_payouts_tx::build_psbt(
                 &deployment,
                 &[ConnectorRef::new(game.claim.compute_txid())],
                 &[fee],
                 &change,
-            )?);
+            )?;
+            let report = Report::from_value(
+                json!({
+                    "version": 2, "network": "regtest", "contestTxids": [game.contest.compute_txid()],
+                    "counterproofAckTxid": ack.compute_txid(),
+                }),
+                bitcoin::Network::Regtest,
+            )
+            .map_err(anyhow::Error::msg)?;
+            let temporary = directory.join(format!("{PSBT_REPORT}.{index}"));
+            fs::write(&temporary, serde_json::to_vec(&report)?)?;
+            fs::rename(temporary, directory.join(PSBT_REPORT))?;
+
+            return Ok(psbt);
         }
 
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
 
-    bail!("electrs did not index the new claim")
+    bail!(
+        "electrs did not index {ACK_MIN_CONFIRMATIONS} confirmations for the ACK, contest and fee transaction in time"
+    )
 }
 
 #[tokio::main]
@@ -322,15 +342,25 @@ async fn main() -> Result<()> {
         [command] if command == "psbt" => {
             println!("{}", fresh_psbt(directory, &Fixture::new(0, 2)).await?)
         }
+        [command] if command == "psbt-report" => {
+            println!(
+                "{}",
+                fs::read_to_string(directory.join(PSBT_REPORT)).context(
+                    "Cannot read the false-claim report. Run ./regtest-bridge psbt first."
+                )?
+            )
+        }
         [command] if command == "mine" => mine(&Node, 4).await,
-        [command, number] if command == "report" && matches!(number.as_str(), "1" | "2" | "3") => {
+        [command, number] if command == "report" && matches!(number.as_str(), "1" | "2") => {
             println!(
                 "{}",
                 fs::read_to_string(directory.join(format!("report{number}.json")))
                     .context(SETUP_FIRST)?
             )
         }
-        _ => bail!("Usage: regtest-bridge asm | setup | report <1|2|3> | psbt | mine"),
+        _ => {
+            bail!("Usage: regtest-bridge asm | setup | report <1|2> | psbt | psbt-report | mine")
+        }
     }
 
     Ok(())
