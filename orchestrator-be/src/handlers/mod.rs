@@ -99,11 +99,19 @@ mod tests {
     }
 
     fn test_app_with(rpc_url: &str, auth_session_ttl_ms: u64, proposal_expiry_days: u64) -> Router {
-        use crate::infrastructure::{
-            bitcoin_rpc::HttpBitcoinRpcClient, memory_repo::InMemoryProposalRepository,
-        };
+        let repo = Arc::new(crate::infrastructure::memory_repo::InMemoryProposalRepository::new());
+        test_app_on(repo, rpc_url, auth_session_ttl_ms, proposal_expiry_days)
+    }
 
-        let repo = Arc::new(InMemoryProposalRepository::new());
+    /// An app over `repo`, so two apps with different expiry windows can share one proposal.
+    fn test_app_on(
+        repo: Arc<crate::infrastructure::memory_repo::InMemoryProposalRepository>,
+        rpc_url: &str,
+        auth_session_ttl_ms: u64,
+        proposal_expiry_days: u64,
+    ) -> Router {
+        use crate::infrastructure::bitcoin_rpc::HttpBitcoinRpcClient;
+
         let btc_client = Arc::new(HttpBitcoinRpcClient::new(
             "http://127.0.0.1:18443",
             "user",
@@ -580,6 +588,81 @@ mod tests {
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(response_json(resp).await["status"], "approved");
+    }
+
+    /// Once the signing window has closed, an approval is refused and the proposal reads as
+    /// expired, even when no read has persisted the transition yet.
+    #[tokio::test]
+    async fn test_approve_refused_once_the_window_has_closed() {
+        // A zero-day window: the proposal is overdue as soon as it exists.
+        let app = test_app_with("mock://asm-membership", 240_000, 0);
+        let token_a = login(app.clone(), SIGNER_A_SK, SIGNER_A_PK).await;
+        let signer_b = signer_b_pk();
+        let token_b = login(app.clone(), SIGNER_B_SK, &signer_b).await;
+        let req = json_request("POST", "/proposals", Some(create_body()), Some(&token_a));
+        let created = response_json(app.clone().oneshot(req).await.unwrap()).await;
+        let action_id = created["action_id"].as_str().unwrap();
+
+        let req = json_request(
+            "POST",
+            &format!("/proposals/{action_id}/approve"),
+            Some(signer_b_approval(&created)),
+            Some(&token_b),
+        );
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+
+        let req = json_request(
+            "GET",
+            &format!("/proposals/{action_id}"),
+            None,
+            Some(&token_a),
+        );
+        let detail = response_json(app.oneshot(req).await.unwrap()).await;
+        assert_eq!(detail["status"], "expired");
+        assert_eq!(detail["signatures"].as_array().unwrap().len(), 1);
+    }
+
+    /// A proposal that reached quorum but was not approved inside its window expires (PRD
+    /// §5.3.3); the transition is refused rather than taking it to `approved` late.
+    #[tokio::test]
+    async fn test_patch_approved_refused_once_the_window_has_closed() {
+        let repo = Arc::new(crate::infrastructure::memory_repo::InMemoryProposalRepository::new());
+        let open = test_app_on(repo.clone(), "mock://asm-membership", 240_000, 7);
+        let token_a = login(open.clone(), SIGNER_A_SK, SIGNER_A_PK).await;
+        let signer_b = signer_b_pk();
+        let token_b = login(open.clone(), SIGNER_B_SK, &signer_b).await;
+        let req = json_request("POST", "/proposals", Some(create_body()), Some(&token_a));
+        let created = response_json(open.clone().oneshot(req).await.unwrap()).await;
+        let action_id = created["action_id"].as_str().unwrap();
+        let req = json_request(
+            "POST",
+            &format!("/proposals/{action_id}/approve"),
+            Some(signer_b_approval(&created)),
+            Some(&token_b),
+        );
+        assert_eq!(open.oneshot(req).await.unwrap().status(), StatusCode::OK);
+
+        // The same proposal, read by a backend whose window has already closed on it.
+        let closed = test_app_on(repo, "mock://asm-membership", 240_000, 0);
+        let token = login(closed.clone(), SIGNER_A_SK, SIGNER_A_PK).await;
+        let req = json_request(
+            "PATCH",
+            &format!("/proposals/{action_id}"),
+            Some(json!({ "proposal_status": "approved" })),
+            Some(&token),
+        );
+        let resp = closed.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+
+        let req = json_request(
+            "GET",
+            &format!("/proposals/{action_id}"),
+            None,
+            Some(&token),
+        );
+        let detail = response_json(closed.oneshot(req).await.unwrap()).await;
+        assert_eq!(detail["status"], "expired");
     }
 
     #[tokio::test]
