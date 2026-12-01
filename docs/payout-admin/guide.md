@@ -148,12 +148,12 @@ Each version 2 report identifies one ACK and the contest transaction ID for each
 9. Run the following command. It waits until you press Enter.
 
     ```sh
-    ./pbpaste | ./admin2 add-sig | ./pbcopy
+    ./pbpaste | ./admin2 sign | ./pbcopy
     ```
 
 10. In the app, click **Copy PSBT (base64)**.
-11. In the terminal, press Enter. Admin 2 adds its signature to the PSBT.
-12. In the app, click **Import PSBT**.
+11. In the terminal, press Enter. Admin 2 signs, and its signatures go to the clipboard.
+12. In the app, click **Paste signatures**.
 13. Paste the clipboard into the text field and click **Import**.
 
 **You should see:** the transaction leaves the **Pending** tab and appears in the **Past** tab.
@@ -176,12 +176,12 @@ Each version 2 report identifies one ACK and the contest transaction ID for each
 9. Run the following command.
 
     ```sh
-    ./pbpaste | ./admin2 add-sig | ./pbcopy
+    ./pbpaste | ./admin2 sign | ./pbcopy
     ```
 
 10. In the app, click **Copy PSBT (base64)**.
 11. In the terminal, press Enter.
-12. In the app, click **Import PSBT**.
+12. In the app, click **Paste signatures**.
 13. Paste the clipboard into the text field and click **Import**.
 14. Click the **Past** tab.
 
