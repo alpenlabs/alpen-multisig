@@ -6,6 +6,7 @@ type UseCancelProposalDetailsReturn = {
 	cancelProposal: Proposal | null
 	isLoading: boolean
 	error: string | null
+	reload: () => void
 }
 
 /**
@@ -21,6 +22,7 @@ export function useCancelProposalDetails(
 ): UseCancelProposalDetailsReturn {
 	const [cancelProposal, setCancelProposal] = useState<Proposal | null>(null)
 	const [isLoading, setIsLoading] = useState(false)
+	const [revision, setRevision] = useState(0)
 	const [error, setError] = useState<string | null>(null)
 
 	useEffect(() => {
@@ -48,7 +50,12 @@ export function useCancelProposalDetails(
 		return () => {
 			cancelled = true
 		}
-	}, [baseUrl, cancelActionId])
+	}, [baseUrl, cancelActionId, revision])
 
-	return { cancelProposal, isLoading, error }
+	return {
+		cancelProposal: cancelProposal?.actionId === cancelActionId ? cancelProposal : null,
+		isLoading,
+		error,
+		reload: () => setRevision((previous) => previous + 1),
+	}
 }

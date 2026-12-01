@@ -52,3 +52,32 @@ assert.ok(
 )
 assert.ok(detailScreen.includes('View cancel'), 'proposal-detail-screen.tsx: the banner must keep its View cancel link')
 console.log('cancel status: shared predicate wired to card and banner OK')
+
+const proposalDetailDir = join(srcDir, 'domain', 'proposal-detail')
+const bundleActions = readFileSync(join(proposalDetailDir, 'components', 'proposal-bundle-actions.tsx'), 'utf8')
+const importHook = readFileSync(join(proposalDetailDir, 'hooks', 'use-import-bundle.ts'), 'utf8')
+
+assert.match(cancelScreen, /<ProposalBundleActions\s+[^>]*proposal=\{cancelDetails.cancelProposal\}/)
+assert.match(cancelScreen, /onPasteSignatures=\{handlePasteSignatures\}/)
+for (const label of ['Import bundle', 'Copy bundle', 'Download bundle']) {
+	assert.ok(bundleActions.includes(`aria-label="${label}"`), `cancel screen must offer ${label}`)
+}
+assert.match(bundleActions, /isTerminal = isTerminalProposalStatus\(proposal.status\)/)
+assert.match(bundleActions, /!isTerminal && onPasteSignatures && \([\s\S]*?aria-label="Import bundle"/)
+assert.match(
+	cancelScreen,
+	/useImportBundle\(cancelDetails.cancelProposal, [\s\S]*?reload\(\)\s+cancelDetails.reload\(\)/,
+)
+assert.match(importHook, /const \{ actionId \} = proposal/)
+assert.match(importHook, /approveProposal\(\{[^}]*\bactionId,/)
+for (const report of importHook.matchAll(/reportBroadcastProgress\(\{([^}]*)\}\)/g)) {
+	assert.match(report[1], /\bactionId,/, 'each broadcast update must target the imported proposal')
+}
+assert.match(
+	cancelScreen,
+	/<ProposalBundleActions[^>]*\bcheckBundleActionId\b/,
+	'cancel import must refuse other bundles',
+)
+assert.match(bundleActions, /expectedActionId=\{checkBundleActionId \? proposal.actionId : undefined\}/)
+assert.match(importHook, /reveal_confirmed' && proposal.kind !== 'cancel'/, 'a cancel import must never write Enacted')
+console.log('cancel bundle controls, import destination, and refresh OK')

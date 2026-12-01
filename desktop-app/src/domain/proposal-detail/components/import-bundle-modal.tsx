@@ -19,6 +19,8 @@ type Props = {
 	existingRevealTxid: string | null
 	onImport: (newSigs: PastedSignature[], broadcastState: ImportBroadcastState) => void
 	onClose: () => void
+	/** When set, a bundle that names a different action id is refused instead of imported. */
+	expectedActionId?: string
 }
 
 type ParseResult =
@@ -48,6 +50,7 @@ function parseBundleJson(
 	existingBroadcastStatus: BroadcastStatus,
 	existingCommitTxid: string | null,
 	existingRevealTxid: string | null,
+	expectedActionId?: string,
 ): ParseResult {
 	let parsed: unknown
 	try {
@@ -70,6 +73,19 @@ function parseBundleJson(
 			return { ok: false, error: 'Expected a signatures array or an object with a "signatures" field.' }
 		}
 		candidates = obj['signatures'] as unknown[]
+
+		const bundleActionId = obj['actionId'] ?? obj['action_id']
+
+		if (
+			expectedActionId !== undefined &&
+			typeof bundleActionId === 'string' &&
+			bundleActionId.toLowerCase() !== expectedActionId.toLowerCase()
+		) {
+			return {
+				ok: false,
+				error: 'This bundle belongs to a different proposal. Import a bundle downloaded from this cancel.',
+			}
+		}
 
 		// Parse broadcastStatus — only advance if bundle is ahead of DB
 		const rawBs = obj['broadcastStatus'] ?? obj['broadcast_status']
@@ -142,6 +158,7 @@ export function ImportBundleModal({
 	existingRevealTxid,
 	onImport,
 	onClose,
+	expectedActionId,
 }: Props) {
 	const [raw, setRaw] = useState('')
 	const [parseResult, setParseResult] = useState<ParseResult | null>(null)
@@ -164,7 +181,14 @@ export function ImportBundleModal({
 		setVerifyState({ status: 'idle' })
 		setVerifiedStatus(null)
 		setParseResult(
-			parseBundleJson(raw, existingSignatures, existingBroadcastStatus, existingCommitTxid, existingRevealTxid),
+			parseBundleJson(
+				raw,
+				existingSignatures,
+				existingBroadcastStatus,
+				existingCommitTxid,
+				existingRevealTxid,
+				expectedActionId,
+			),
 		)
 	}
 
