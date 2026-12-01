@@ -2,7 +2,20 @@
 # Prints the clipboard on macOS and Linux.
 # Waits for Enter first, so the tester can copy and run the command before copying the PSBT.
 echo 'Click "Copy PSBT (base64)" in the app, then press Enter.' >&2
+# Waits without the terminal's line editing: a line holds at most 1024 characters on macOS, so a
+# PSBT pasted here by mistake would otherwise swallow Enter.
+if saved=$(stty -g < /dev/tty 2> /dev/null); then
+    trap 'stty "$saved" < /dev/tty' EXIT
+    trap 'exit 130' INT TERM HUP
+    stty -icanon min 1 time 0 < /dev/tty
+fi
+
 read -r < /dev/tty
+
+if [[ -n ${saved:-} ]]; then
+    stty "$saved" < /dev/tty
+    trap - EXIT
+fi
 
 if [[ $(uname -s) == Darwin ]]; then
     exec /usr/bin/pbpaste
