@@ -1,3 +1,5 @@
+import { ProposalBundleActions } from '@/domain/proposal-detail/components/proposal-bundle-actions'
+import { useImportBundle } from '@/domain/proposal-detail/hooks/use-import-bundle'
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { getOrchestratorBaseUrl } from '@/api/orchestrator-auth'
 import { ShieldAccentIcon } from '@/assets/icons'
@@ -39,6 +41,10 @@ export function CancelProposalScreen() {
 	const { proposal, isLoading, error, reload, refresh } = useProposalDetail(getOrchestratorBaseUrl(), actionId ?? '')
 	const decodedData = useDecodedProposal(proposal)
 	const cancelDetails = useCancelProposalDetails(getOrchestratorBaseUrl(), proposal?.cancelProposal?.actionId ?? null)
+	const { importNotice, handlePasteSignatures } = useImportBundle(cancelDetails.cancelProposal, () => {
+		reload()
+		cancelDetails.reload()
+	})
 	const currentBlockHeight = useBlockHeight()
 	useActivationRefresh(proposal !== null && isActivationReached(proposal, currentBlockHeight), refresh)
 
@@ -152,6 +158,24 @@ export function CancelProposalScreen() {
 									onSign={() => navigate(`/proposals/${actionId}/cancel/sign`)}
 									onBroadcast={() => navigate(`/proposals/${actionId}/cancel/broadcast`)}
 								/>
+							)}
+
+							{cancelDetails.cancelProposal !== null && proposal.actionId === actionId && (
+								<ProposalBundleActions
+									key={cancelDetails.cancelProposal.actionId}
+									proposal={cancelDetails.cancelProposal}
+									onPasteSignatures={handlePasteSignatures}
+									checkBundleActionId
+								/>
+							)}
+
+							{importNotice !== null && (
+								<p
+									role="status"
+									className="whitespace-pre-line rounded-xl border border-[#e5e7eb] bg-[#f9fafb] px-4 py-3 text-body text-[#111827]"
+								>
+									{importNotice}
+								</p>
 							)}
 
 							{/* No cancel yet — the guards above already checked cancelability */}
