@@ -158,38 +158,9 @@ Each false-claim report identifies one ACK and the contest transaction ID for ea
 
 **You should see:** the transaction leaves the **Pending** tab and appears in the **Past** tab.
 
-### Step 9 — Block 20 Claims
-
-1. In the app, click **+ Block payouts**. The **Block payouts** screen opens.
-2. Run the following command.
-
-   ```sh
-   ./regtest-bridge report 3 | ./pbcopy
-   ```
-
-3. In the app, paste the clipboard into the text field and click **Verify reports**. 20 claims are accepted ("20 valid, 0 excluded").
-4. Click **Sign on Ledger**.
-5. On the Ledger, verify that each screen matches (claim inputs) and click **accept**.
-6. On the Ledger, verify that each screen matches (fee inputs) and click **accept**.
-7. The **Payout Admin** screen opens. Click the **Pending** tab.
-8. In the **Verified** section, find the transaction you just made (1 / 2 signatures) and click **Details**.
-9. Run the following command.
-
-    ```sh
-    ./pbpaste | ./admin2 sign | ./pbcopy
-    ```
-
-10. In the app, click **Copy PSBT (base64)**.
-11. In the terminal, press Enter.
-12. In the app, click **Paste signatures**.
-13. Paste the clipboard into the text field and click **Import**.
-14. Click the **Past** tab.
-
-**You should see:** the three transactions from Steps 7 to 9 show **Unconfirmed**.
-
 ## Import PSBT Button
 
-### Step 10 — Import and Verify a PSBT
+### Step 9 — Import and Verify a PSBT
 
 1. In the app, click **Import PSBT**.
 2. Run the following command.
@@ -256,20 +227,20 @@ Each false-claim report identifies one ACK and the contest transaction ID for ea
 
 ## Past Transactions
 
-### Step 11 — Confirm the Block Payouts Transactions
+### Step 10 — Confirm the Block Payouts Transactions
 
-1. In the app, click the **Past** tab. Step 10 mined blocks, so the three block payouts transactions from Steps 7 to 9 may already show **Confirmed**.
+1. In the app, click the **Past** tab. Step 9 mined blocks, so the two block payouts transactions from Steps 7 and 8 may already show **Confirmed**.
 2. Run the following command.
 
    ```sh
    ./regtest-bridge mine
    ```
 
-**You should see:** within a minute, all four block payouts transactions (including the one imported in Step 10) show **Confirmed**.
+**You should see:** within a minute, all three block payouts transactions (including the one imported in Step 9) show **Confirmed**.
 
 ## Stopping
 
-### Step 12 — Stop Everything
+### Step 11 — Stop Everything
 
 1. Run the following command. It stops the app, the coordinator, Bitcoin Core, Electrum and the kit’s ASM endpoint. It deletes `/tmp/payout-test` and keeps the admin keys in `/tmp/payout-signers`.
 

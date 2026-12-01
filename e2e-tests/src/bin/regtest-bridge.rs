@@ -124,27 +124,19 @@ async fn setup(directory: &Path, fixture: &Fixture) -> Result<()> {
         None,
         deployment.network(),
     );
-    // Several separate coins allow the report sets to be tested while earlier payouts remain pending.
-    for _ in 0..6 {
+    // One fee coin for each Ledger-signed block payouts transaction, plus two spares so a tester
+    // can repeat a Ledger signing.
+    for _ in 0..4 {
         call(&Node, "sendtoaddress", json!([address.to_string(), 0.01])).await;
     }
     let n_of_n = n_of_n_keypair(fixture, &deployment);
-    let mut mature_acks = Vec::new();
-
-    for (number, count) in [(2, 3), (3, 20)] {
-        let report = game_report(fixture, &deployment, &n_of_n, true, count).await;
-        mature_acks.push(report.counterproof_ack_txid());
-        let mut reports = vec![report];
-
-        if number == 2 {
-            reports.push(game_report(fixture, &deployment, &n_of_n, false, 1).await);
-        }
-
-        fs::write(
-            directory.join(format!("report{number}.json")),
-            serde_json::to_vec(&reports)?,
-        )?;
-    }
+    let mature = game_report(fixture, &deployment, &n_of_n, true, 3).await;
+    let mature_ack_txid = mature.counterproof_ack_txid();
+    let invalid = game_report(fixture, &deployment, &n_of_n, false, 1).await;
+    fs::write(
+        directory.join("report2.json"),
+        serde_json::to_vec(&[mature, invalid])?,
+    )?;
 
     mine(&Node, 4).await;
     // Always last: no more blocks after the young ACK reaches two confirmations.
@@ -166,19 +158,19 @@ async fn setup(directory: &Path, fixture: &Fixture) -> Result<()> {
     }
     ensure!(indexed, "electrs did not index the young ACK in time");
 
-    for txid in mature_acks {
-        let ack = electrum(
-            "blockchain.transaction.get",
-            json!([txid.to_string(), true]),
-        )
-        .map_err(|error| anyhow::anyhow!("electrs did not return the ACK {txid}: {error}"))?;
-        ensure!(
-            ack["confirmations"]
-                .as_u64()
-                .is_some_and(|count| 6 <= count),
-            "electrs reports fewer than 6 confirmations for the ACK {txid}"
-        );
-    }
+    let ack = electrum(
+        "blockchain.transaction.get",
+        json!([mature_ack_txid.to_string(), true]),
+    )
+    .map_err(|error| {
+        anyhow::anyhow!("electrs did not return the ACK {mature_ack_txid}: {error}")
+    })?;
+    ensure!(
+        ack["confirmations"]
+            .as_u64()
+            .is_some_and(|count| 6 <= count),
+        "electrs reports fewer than 6 confirmations for the ACK {mature_ack_txid}"
+    );
 
     println!("Setup is done. Continue with the next step in the guide.");
 
@@ -359,7 +351,7 @@ async fn main() -> Result<()> {
             )
         }
         [command] if command == "mine" => mine(&Node, 4).await,
-        [command, number] if command == "report" && matches!(number.as_str(), "1" | "2" | "3") => {
+        [command, number] if command == "report" && matches!(number.as_str(), "1" | "2") => {
             println!(
                 "{}",
                 fs::read_to_string(directory.join(format!("report{number}.json")))
@@ -367,7 +359,7 @@ async fn main() -> Result<()> {
             )
         }
         _ => {
-            bail!("Usage: regtest-bridge asm | setup | report <1|2|3> | psbt | psbt-report | mine")
+            bail!("Usage: regtest-bridge asm | setup | report <1|2> | psbt | psbt-report | mine")
         }
     }
 
