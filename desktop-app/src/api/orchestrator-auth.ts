@@ -21,24 +21,17 @@ export function getOrchestratorBaseUrl(): string {
 	return orchestratorBaseUrlOverride ?? ORCHESTRATOR_BASE_URL
 }
 
-// Resolves the orchestrator URL a given node config would use, without touching the
+// Resolves the orchestrator URL any node mode would use, without touching the
 // active override. Used to preview/recheck connectivity while editing node settings.
 export function resolveOrchestratorBaseUrl(config: { mode: string; customOrchestratorUrl?: string }): string {
-	if (config.mode === 'local') {
-		const custom = config.customOrchestratorUrl?.trim()
-		if (custom) return custom
-	}
-	return ORCHESTRATOR_BASE_URL
+	return orchestratorOverrideFromConfig(config) ?? ORCHESTRATOR_BASE_URL
 }
 
-// Override applied at runtime after node-config load/save — only in local mode.
+// Override applied at runtime after node-config load/save in every node mode.
 export function orchestratorOverrideFromConfig(config: {
 	mode: string
 	customOrchestratorUrl?: string
 }): string | null {
-	if (config.mode !== 'local') {
-		return null
-	}
 	return config.customOrchestratorUrl?.trim() || null
 }
 
