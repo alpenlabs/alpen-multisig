@@ -1,11 +1,19 @@
 #!/bin/bash
 # Copies standard input to the clipboard on macOS and Linux.
+# Leaves the clipboard unchanged when standard input is empty, for example after a failed command.
+input=$(cat)
+
+if [[ -z $input ]]; then
+    echo "Nothing to copy. The clipboard is unchanged." >&2
+    exit 1
+fi
+
 if [[ $(uname -s) == Darwin ]]; then
-    exec /usr/bin/pbcopy
+    exec /usr/bin/pbcopy <<< "$input"
 fi
 
 if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
-    exec wl-copy
+    exec wl-copy <<< "$input"
 fi
 
-exec xclip -selection clipboard
+exec xclip -selection clipboard <<< "$input"

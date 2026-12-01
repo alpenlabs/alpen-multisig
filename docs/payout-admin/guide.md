@@ -117,15 +117,16 @@ Each version 2 report identifies one ACK and the contest transaction ID for each
 10. On the Ledger, verify that each screen matches (fee inputs) and click **accept**.
 11. The **Payout Admin** screen opens. Click the **Pending** tab.
 12. In the **Verified** section, find the transaction you just made (1 / 2 signatures) and click **Details**.
-13. Click **Copy PSBT (base64)**.
-14. Run the following command. Admin 2 signs, and its signatures go to the clipboard.
+13. Run the following command. It waits until you press Enter.
 
     ```sh
     ./pbpaste | ./admin2 sign | ./pbcopy
     ```
 
-15. In the app, click **Paste signatures**.
-16. Paste the clipboard into the text field and click **Import**.
+14. In the app, click **Copy PSBT (base64)**.
+15. In the terminal, press Enter. Admin 2 signs, and its signatures go to the clipboard.
+16. In the app, click **Paste signatures**.
+17. Paste the clipboard into the text field and click **Import**.
 
 **You should see:** the transaction leaves the **Pending** tab and appears in the **Past** tab.
 
@@ -144,15 +145,16 @@ Each version 2 report identifies one ACK and the contest transaction ID for each
 6. On the Ledger, verify that each screen matches (fee inputs) and click **accept**.
 7. The **Payout Admin** screen opens. Click the **Pending** tab.
 8. In the **Verified** section, find the transaction you just made (1 / 2 signatures) and click **Details**.
-9. Click **Copy PSBT (base64)**.
-10. Run the following command. Admin 2 adds its signature to the PSBT.
+9. Run the following command. It waits until you press Enter.
 
     ```sh
-    ./pbpaste | ./admin2 add-sig | ./pbcopy
+    ./pbpaste | ./admin2 sign | ./pbcopy
     ```
 
-11. In the app, click **Import PSBT**.
-12. Paste the clipboard into the text field and click **Import**.
+10. In the app, click **Copy PSBT (base64)**.
+11. In the terminal, press Enter. Admin 2 signs, and its signatures go to the clipboard.
+12. In the app, click **Paste signatures**.
+13. Paste the clipboard into the text field and click **Import**.
 
 **You should see:** the transaction leaves the **Pending** tab and appears in the **Past** tab.
 
@@ -171,16 +173,17 @@ Each version 2 report identifies one ACK and the contest transaction ID for each
 6. On the Ledger, verify that each screen matches (fee inputs) and click **accept**.
 7. The **Payout Admin** screen opens. Click the **Pending** tab.
 8. In the **Verified** section, find the transaction you just made (1 / 2 signatures) and click **Details**.
-9. Click **Copy PSBT (base64)**.
-10. Run the following command.
+9. Run the following command.
 
     ```sh
-    ./pbpaste | ./admin2 add-sig | ./pbcopy
+    ./pbpaste | ./admin2 sign | ./pbcopy
     ```
 
-11. In the app, click **Import PSBT**.
-12. Paste the clipboard into the text field and click **Import**.
-13. Click the **Past** tab.
+10. In the app, click **Copy PSBT (base64)**.
+11. In the terminal, press Enter.
+12. In the app, click **Paste signatures**.
+13. Paste the clipboard into the text field and click **Import**.
+14. Click the **Past** tab.
 
 **You should see:** the three transactions from Steps 7 to 9 show **Unconfirmed**.
 

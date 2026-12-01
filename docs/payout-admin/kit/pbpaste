@@ -1,5 +1,9 @@
 #!/bin/bash
 # Prints the clipboard on macOS and Linux.
+# Waits for Enter first, so the tester can copy and run the command before copying the PSBT.
+echo 'Click "Copy PSBT (base64)" in the app, then press Enter.' >&2
+read -r < /dev/tty
+
 if [[ $(uname -s) == Darwin ]]; then
     exec /usr/bin/pbpaste
 fi
