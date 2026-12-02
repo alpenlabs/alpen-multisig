@@ -47,7 +47,8 @@ else
 fi
 
 echo "[bitcoin] Starting bitcoind..."
-exec bitcoind \
+# Keep Bash as PID 1 and run bitcoind as its child.
+bitcoind \
     -regtest \
     -datadir="$DATADIR" \
     -server=1 -txindex=1 \
@@ -56,4 +57,15 @@ exec bitcoind \
     -zmqpubhashblock=tcp://0.0.0.0:28332 \
     -fallbackfee=0.0002 \
     -wallet=staging \
-    -daemon=0
+    -daemon=0 &
+BITCOIND_PID=$!
+
+stop_bitcoind() {
+    trap '' TERM INT
+    kill -TERM "$BITCOIND_PID" 2>/dev/null || true
+    wait "$BITCOIND_PID"
+    exit $?
+}
+
+trap stop_bitcoind TERM INT
+wait "$BITCOIND_PID"
