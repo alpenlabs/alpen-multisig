@@ -98,7 +98,7 @@ On user confirmation (`Broadcast`):
 3. **Pre-register (#516).** Before anything reaches the network, `PATCH /proposals/:action_id/broadcast` reports `commit_broadcasted` — the status the claim already set — **with both `commit_txid` and `reveal_txid`** (the backend keeps txids with `COALESCE`). The report is retried (3 attempts); if it still fails, nothing is broadcast: the commit's coins are released, the pending reveal is dropped, and `failed` is reported (best effort). A bundle the orchestrator cannot track would otherwise be unrecoverable once its later reports failed.
 4. Tauri broadcasts commit→reveal (`submitpackage` if available, otherwise sequential `sendrawtransaction`), then reports `reveal_broadcasted` (retried and logged; never `failed` once the bundle is on the network — see the reservation section), and a background watcher applies the settle rule (see "Settling what the broadcast left open") until the reveal is mined — reporting `reveal_confirmed`, leaving `proposal_status` as `approved` — or the bundle drops out of the network. The intermediate `commit_confirmed` report is not sent (both txs confirm together; the PATCH contract enforces no sub-status ordering).
 5. UI re-fetches `GET /proposals/:action_id` and displays **persisted** fields (no hard-coded status strings). Its confirmation poll reads `commitTxid`/`revealTxid` from the row, which are present from step 3 on.
-6. On `GET /proposals` or `GET /proposals/:action_id`, the orchestrator reconciles: a row at `commit_broadcasted`, `commit_confirmed`, `reveal_broadcasted` or `failed` whose `reveal_txid` is mined is promoted to `reveal_confirmed` (so a bundle whose later reports never landed still converges), and `approved` + `reveal_confirmed` rows become `enacted` when ASM post-conditions match (coordination hygiene only).
+6. On `GET /proposals` or `GET /proposals/:action_id`, the orchestrator reconciles: a row at `commit_broadcasted`, `commit_confirmed`, `reveal_broadcasted` or `failed` whose mined reveal carries the proposal is promoted to `reveal_confirmed` (so a bundle whose later reports never landed still converges), and `approved` + `reveal_confirmed` rows become `enacted` when ASM post-conditions match (coordination hygiene only).
 
 ### Step 3: Finalize UX
 
@@ -163,7 +163,7 @@ Request body:
 - **No** `broadcast_tx` module or signing key in server config.
 - Application: `claim_broadcast_coordination`, `report_broadcast_progress`, `register_additional_pair`, `check_additional_pair` (#605).
 - Repository: `claim_broadcast`, `update_broadcast_status`, `register_additional_pair`, `update_reported_pair_status`, `confirm_tracked_reveal` (#605).
-- Bitcoin RPC on server: `/ready` health check only.
+- Bitcoin RPC on server supports readiness, mined-reveal checks and activation heights.
 
 ### Desktop Tauri (`desktop-app/src-tauri`)
 
@@ -364,6 +364,13 @@ settled by **one rule**, by asking every configured source whether it holds the 
 
 ### One broadcast in flight per authority (orchestrator, #516)
 
+1. If a row is set to `reveal_confirmed`, then at the moment of that write the orchestrator's node had the reveal in a block, and the reveal spends the row's commit and carries the proposal's action, sequence number and quorum signatures.
+2. If a report names a reveal that is in a block but does not carry the proposal, then the report is refused and nothing is stored.
+
+Rows confirmed before this change are not re-checked. A chain reorganization after the write is not re-checked either.
+The production node supplies the decoded transaction. Only test doubles can return `tx: None`,
+in which case `first_mined_pair` skips `reveal_carries_proposal`.
+
 `claim_broadcast` is still one conditional `UPDATE`. It takes the row only when both are true:
 
 - This proposal is `idle` or `failed`, or it is `commit_broadcasted` with both txids null and
@@ -468,22 +475,14 @@ acts on; the others are refused on the sequence number and cost only their fees.
   reveal looks the same, so the answer is not taken. The winner's txids are written explicitly, and only while the
   row still tracks the reveal observed on that read (`confirm_tracked_reveal`); a pair registered in between
   waits for the next read. The activation height and the queue id come from the winner.
-- **With other pairs, only the reconcile confirms.** When another pair is listed, a `reveal_confirmed`
-  `PATCH` on a row not yet confirmed records its pair as `reveal_broadcasted` and then runs the same
-  reconcile, so an earlier pair in a lower block still wins. A node that does not see the reveal yet
-  leaves the row at `reveal_broadcasted` until the next read. A lone pair has nothing to race, so its
-  `reveal_confirmed` is taken as before. So is a report about the tracked pair that the node cannot
-  check because it runs without `-txindex` (its answer about the reported reveal says so): it could
-  never find a mined reveal, and the proposal would otherwise never confirm. A report about a pair
-  the row no longer tracks is still ignored. Which pair won and its activation height are then the
-  desktop's word, as before #605; the orchestrator logs a warning for each such report.
-- **Node requirement.** Choosing between several pairs needs `getrawtransaction` to find mined
-  transactions, so the orchestrator's Bitcoin node must run with `-txindex=1` for the orchestrator to
-  decide which of several pairs won; without it the reconcile cannot confirm them, and only the
-  tracked pair's own report confirms the row, unchecked. If a replaced pair is the one mined and the
-  tracked pair then fails, nothing confirms the proposal. The orchestrator checks `getindexinfo` at startup and logs an error when
-  the index is missing, and a warning while it is not yet synced. Staging (`staging/entrypoint-bitcoin.sh`) and
-  `scripts/bitcoind-asm-runner.sh` set it; see the runbook for other deployments.
+- **Confirmation comes from the node.** On an unconfirmed row, the orchestrator checks a reported
+  reveal before storing the report. A mined foreign reveal gets HTTP 409 and no attempt is listed.
+  A `reveal_confirmed` report for the tracked pair (or a new pair on an empty row) records
+  `reveal_broadcasted`. If the reported reveal is mined and carries the proposal, reconciliation
+  selects the first mined pair. An unmined reveal or inconclusive lookup waits for a later read.
+- **Node requirement.** The orchestrator checks `getindexinfo` once before serving. A missing
+  transaction index stops startup with an error naming `-txindex=1`. A syncing index or an
+  unreachable node produces a warning and startup continues.
 - **Watchers stop on a confirmed row, not on a 200.** The desktop's settle loop and the send screen's
   poll report `reveal_confirmed` and stop only once the row they get back says `reveal_confirmed`;
   otherwise the bundle stays tracked and the next check reports again. The send screen watches the
@@ -525,8 +524,7 @@ acts on; the others are refused on the sequence number and cost only their fees.
   10 s whether this desktop still holds a bundle, since the settle loop can drop one without the row
   changing.
 - **Accepted limits.** A pair backfilled with no broadcaster does not lock its sender out. A retry
-  after `failed` leaves the earlier attempt listed, so the new pair is not a lone pair: the node decides
-  with `-txindex`, and without it the desktop's report is taken, as above. The pre-check and the
+  after `failed` leaves the earlier attempt listed, so reconciliation still considers it. The pre-check and the
   registration are two calls: the row can move between them, and the registration then refuses after
   the device signed. The per-signer limit counts every pair listed, including a pre-registered pair
   whose broadcast the node refused: a signer whose sends failed three times cannot send this proposal
@@ -535,16 +533,13 @@ acts on; the others are refused on the sequence number and cost only their fees.
   whose pair was dropped cannot send another: when the row tracks a pair whose sender's desktop died
   before broadcasting it and every other pair was dropped, only a signer who has sent no pair can move
   the proposal until that desktop returns and reports `failed`.
-- **Deferred to #616.** The orchestrator does not yet ask the ASM whether a reveal executed:
-  - A lone pair's report is still the desktop's word.
+- **Execution checks outside this contract.** The orchestrator does not yet ask the ASM whether a reveal executed.
   - The quorum check uses the proposal's approvers, not the role's `ThresholdConfig` in index order,
     so a member can get a reveal mined with approvals the ASM rejects, and it is confirmed.
   - A reveal without the administration tag, or beyond `max_seqno_gap`, can be confirmed.
   - A read that cannot judge a reveal can still let the sweep retire the proposal.
   - A cancel of a target can lose the race against its target's read.
 
-  #616 judges every reveal from the ASM's state around its block and makes the sweep and cancel
-  writes conditional. It requires `-txindex=1` and Bitcoin Core ≥ 29.
 
 ### Frontend (`desktop-app/src`)
 

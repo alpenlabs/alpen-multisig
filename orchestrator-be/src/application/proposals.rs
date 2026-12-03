@@ -443,7 +443,7 @@ fn require_approved(proposal: Proposal) -> Result<Proposal, AppError> {
     )))
 }
 
-/// Request body for desktop-reported broadcast progress (coordination only — no Bitcoin RPC).
+/// Request body for desktop-reported broadcast progress.
 #[derive(Debug, serde::Deserialize)]
 pub struct ReportBroadcastProgressRequest {
     pub broadcast_status: String,
@@ -544,6 +544,13 @@ pub(crate) fn empty_claim_is_stale(
         && claim_is_stale(&facts, now)
 }
 
+/// If a row is set to `reveal_confirmed`, then at the moment of that write the orchestrator's
+/// node had the reveal in a block, and the reveal spends the row's commit and carries the
+/// proposal's action, sequence number and quorum signatures. (`confirm_reveal_if_mined`)
+/// If a report names a reveal that is in a block but does not carry the proposal, then the
+/// report is refused and nothing is stored. (`report_broadcast_progress`)
+/// Rows confirmed before this change and chain reorganizations after the write are not re-checked.
+///
 /// Same predicate as the `claim_broadcast` SQL in `postgres_repo`.
 pub(crate) fn broadcast_claim_allowed(
     own: &BroadcastClaimFacts,
@@ -903,8 +910,6 @@ enum RevealHeight {
         tx: Option<bitcoin::Transaction>,
     },
     Unmined,
-    /// The node keeps no transaction index, so it cannot find a mined transaction at all.
-    NotIndexed,
     Unknown,
 }
 
@@ -921,18 +926,28 @@ fn classify_reveal_height(
         Err(AppError::BadRequest(message)) if reveal_not_in_a_block(&message) => {
             RevealHeight::Unmined
         }
-        Err(AppError::BadRequest(message)) if node_has_no_txindex(&message) => {
-            RevealHeight::NotIndexed
-        }
         Err(_) => RevealHeight::Unknown,
     }
 }
 
-/// A node without `-txindex` answers -5 "No such mempool transaction. Use -txindex …" for any
-/// transaction outside its mempool, mined or not.
-fn node_has_no_txindex(message: &str) -> bool {
-    let message = message.to_ascii_lowercase();
-    message.contains("-txindex") && !message.contains("being indexed")
+/// For a partial import with no commit TXID, use the commit spent by the reveal.
+fn mined_reveal_carries_proposal(
+    transaction: &bitcoin::Transaction,
+    commit: Option<&str>,
+    proposal: &Proposal,
+    network: bitcoin::Network,
+) -> bool {
+    match commit {
+        Some(commit) => reveal_carries_proposal(transaction, commit, proposal, network),
+        None => transaction.input.first().is_some_and(|input| {
+            reveal_carries_proposal(
+                transaction,
+                &input.previous_output.txid.to_string(),
+                proposal,
+                network,
+            )
+        }),
+    }
 }
 
 /// Whether a mined `reveal` is a commit + reveal of `proposal` (#605): it spends `commit_txid`,
@@ -1102,8 +1117,6 @@ enum MinedPair {
     First(String, String),
     /// No pair of this proposal is in a block.
     None,
-    /// The node keeps no transaction index and cannot tell.
-    NotIndexed,
     /// The node could not answer about one of them; the next read decides.
     Unknown,
 }
@@ -1146,7 +1159,6 @@ async fn first_mined_pair(
     let answers = futures::future::join_all(lookups).await;
 
     let mut mined: Vec<(u64, String, &str)> = Vec::new();
-    let mut not_indexed = false;
     for ((commit, reveal), answer) in candidates.iter().zip(answers) {
         match answer {
             RevealHeight::Mined { height, tx } => {
@@ -1172,21 +1184,13 @@ async fn first_mined_pair(
                 mined.push((height, commit, reveal));
             }
             RevealHeight::Unmined => {}
-            RevealHeight::NotIndexed => not_indexed = true,
             RevealHeight::Unknown => return MinedPair::Unknown,
         }
     }
     let Some(lowest) = mined.iter().map(|(height, _, _)| *height).min() else {
-        return if not_indexed {
-            MinedPair::NotIndexed
-        } else {
-            MinedPair::None
-        };
+        return MinedPair::None;
     };
-    // A pair the node cannot look up may have been mined lower than the one it found.
-    if not_indexed {
-        return MinedPair::NotIndexed;
-    }
+
     let mut first: Vec<(String, &str)> = mined
         .into_iter()
         .filter(|(height, _, _)| *height == lowest)
@@ -1835,39 +1839,40 @@ pub(crate) async fn report_broadcast_progress(
     }
 
     let requested_status = requested_proposal_status(body.proposal_status.as_deref())?;
+    let confirming = broadcast_status == BroadcastStatus::RevealConfirmed
+        && raw.broadcast_status != BroadcastStatus::RevealConfirmed;
+
+    // A report can name a mined transaction even on an empty claim. Validate it before
+    // recording either the status or the attempt, including reports about an untracked pair.
+    let mined_reveal = match reveal_txid.as_deref() {
+        Some(reveal) if raw.broadcast_status != BroadcastStatus::RevealConfirmed => btc_client
+            .get_mined_reveal(reveal)
+            .await
+            .ok()
+            .and_then(|mined| mined.tx),
+        _ => None,
+    };
+
+    if let Some(transaction) = &mined_reveal {
+        let commit = commit_txid.as_deref().or(raw.commit_txid.as_deref());
+
+        if !mined_reveal_carries_proposal(transaction, commit, &raw, network) {
+            return Err(AppError::Conflict(
+                "mined reveal does not carry this proposal".to_string(),
+            ));
+        }
+    }
+
     if !reports_tracked_pair(reveal_txid.as_deref(), raw.reveal_txid.as_deref()) {
         log_report_for_replaced_pair(action_id, reveal_txid.as_deref(), &raw);
         return Ok(raw);
     }
 
-    // With other pairs listed, which reveal confirmed is the node's call, not the report's (#605):
-    // an earlier pair may be mined in a lower block. The report records its pair as sent, and the
-    // reconcile promotes the pair mined first. A node that does not see it yet leaves the row for
-    // the next read. A lone pair has nothing to race, so its report is taken as before. So is any
-    // report a node without `-txindex` cannot check: it can never find a mined reveal, and the
-    // proposal would otherwise never confirm — the operator is told at startup.
     let competing_pairs = raw.broadcast_attempts.iter().any(|attempt| {
         !reveal_txid
             .as_deref()
             .is_some_and(|reported| attempt.reveal_txid.eq_ignore_ascii_case(reported))
     });
-    let mut confirming = broadcast_status == BroadcastStatus::RevealConfirmed
-        && raw.broadcast_status != BroadcastStatus::RevealConfirmed
-        && competing_pairs;
-    if let (true, Some(reveal)) = (confirming, reveal_txid.as_deref()) {
-        if matches!(
-            classify_reveal_height(btc_client.get_mined_reveal(reveal).await),
-            RevealHeight::NotIndexed
-        ) {
-            tracing::warn!(
-                action_id = %action_id.0,
-                reveal,
-                "the node keeps no transaction index; taking the desktop's reveal_confirmed for \
-                 a proposal with several pairs without checking which one was mined first"
-            );
-            confirming = false;
-        }
-    }
     let broadcast_status = if confirming {
         BroadcastStatus::RevealBroadcasted
     } else {
@@ -1939,7 +1944,7 @@ pub(crate) async fn report_broadcast_progress(
         log_report_for_replaced_pair(action_id, reveal_txid.as_deref(), &updated);
         return Ok(updated);
     }
-    if confirming {
+    if confirming && mined_reveal.is_some() {
         return Ok(confirm_reveal_if_mined(repo, updated, btc_client, network, asm_rpc_url).await);
     }
 
@@ -5361,15 +5366,14 @@ mod tests {
     /// The desktop reports `reveal_confirmed` for the pair the row tracks, but an earlier pair
     /// was mined in a lower block: that one is what the ASM acted on (#605).
     #[tokio::test]
-    async fn a_confirmed_report_yields_to_a_pair_mined_earlier() {
+    async fn a_row_is_confirmed_only_for_the_first_mined_reveal_carrying_the_proposal() {
         let repo = new_repo();
         let action_id = save_with_pair_of_a(&repo).await;
         register_pair_of_b(&repo, &action_id).await.unwrap();
-        let btc = MinedTxids(
-            [(REVEAL_A, 800_010), (REVEAL_B, 800_011)]
-                .into_iter()
-                .collect(),
-        );
+        let btc = MinedReveals(vec![
+            (REVEAL_A, 800_010, envelope_reveal(COMMIT_A, 1, &ACTION_HEX)),
+            (REVEAL_B, 800_011, envelope_reveal(COMMIT_B, 1, &ACTION_HEX)),
+        ]);
 
         let confirmed = report_broadcast_progress(
             &repo,
@@ -5415,10 +5419,8 @@ mod tests {
         assert_eq!(after.reveal_txid.as_deref(), Some(REVEAL_B));
     }
 
-    /// A lone pair has nothing to race: its `reveal_confirmed` is taken even when the node cannot
-    /// find the reveal, as on a node without `-txindex` once the reveal left the mempool.
     #[tokio::test]
-    async fn a_lone_pairs_confirmed_report_is_taken_without_the_node() {
+    async fn a_lone_pair_stays_in_flight_until_the_node_sees_its_reveal() {
         let repo = new_repo();
         let action_id = save_with_pair_of_a(&repo).await;
 
@@ -5434,7 +5436,7 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(after.broadcast_status, BroadcastStatus::RevealConfirmed);
+        assert_eq!(after.broadcast_status, BroadcastStatus::RevealBroadcasted);
         assert_eq!(after.reveal_txid.as_deref(), Some(REVEAL_A));
     }
 
@@ -6203,11 +6205,8 @@ mod tests {
         assert_eq!(claimed.broadcast_status, BroadcastStatus::CommitBroadcasted);
     }
 
-    /// A node without `-txindex` cannot find any mined reveal, so a `reveal_confirmed` report
-    /// beside other pairs is taken as reported rather than leaving the proposal in flight for
-    /// good — as after a retry that follows a failed send.
     #[tokio::test]
-    async fn a_node_without_txindex_takes_the_report_beside_other_pairs() {
+    async fn a_node_without_txindex_leaves_the_reported_pair_in_flight() {
         let repo = new_repo();
         let action_id = save_with_pair_of_a(&repo).await;
         register_pair_of_b(&repo, &action_id).await.unwrap();
@@ -6226,8 +6225,109 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(confirmed.broadcast_status, BroadcastStatus::RevealConfirmed);
+        assert_eq!(
+            confirmed.broadcast_status,
+            BroadcastStatus::RevealBroadcasted
+        );
         assert_eq!(confirmed.reveal_txid.as_deref(), Some(REVEAL_B));
+    }
+
+    #[tokio::test]
+    async fn a_report_naming_a_mined_foreign_reveal_is_refused_and_nothing_is_stored() {
+        let repo = new_repo();
+        let action_id = save_with_pair_of_a(&repo).await;
+        repo.update_broadcast_status(&action_id, BroadcastStatus::Failed, None, None, None, None)
+            .await
+            .unwrap();
+        let claimed = repo.claim_broadcast(&action_id).await.unwrap();
+        let node = MinedReveals(vec![(
+            REVEAL_B,
+            100,
+            envelope_reveal(COMMIT_B, 2, &ACTION_HEX),
+        )]);
+        let error = report_broadcast_progress(
+            &repo,
+            MOCK_MEMBERSHIP_URL,
+            session_of(&sig_b()),
+            &action_id,
+            &node,
+            NETWORK,
+            report("reveal_confirmed", Some(COMMIT_B), Some(REVEAL_B)),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(matches!(error, AppError::Conflict(_)));
+        let stored = repo.find_by_action_id(&action_id).await.unwrap().unwrap();
+        assert_eq!(stored.updated_at, claimed.updated_at);
+        assert_eq!(stored.broadcast_attempts, claimed.broadcast_attempts);
+        assert!(stored.commit_txid.is_none() && stored.reveal_txid.is_none());
+        assert!(empty_claim_is_stale(
+            &stored,
+            claimed.updated_at + CLAIM_STALE_AFTER
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_cancel_cannot_confirm_with_a_reveal_carrying_its_target() {
+        let repo = new_repo();
+        let target = save_approved_proposal(&repo, Authority::StrataAdmin, 1).await;
+        let cancel_hex = action_codec::cancel_action_hex(&target.action_hex, 0);
+        let signature = signed_approval(&cancel_hex, 2, 1, false);
+        let cancel = create_cancel_proposal(
+            &repo,
+            MOCK_MEMBERSHIP_URL,
+            NETWORK,
+            session_of(&sig_a()),
+            target.action_id,
+            2,
+            &cancel_hex,
+            &signature.signature_hex,
+        )
+        .await
+        .unwrap();
+        approve_action(
+            &repo,
+            session_of(&sig_b()),
+            &cancel.action_id,
+            &signed_approval(&cancel_hex, 2, 2, false),
+        )
+        .await
+        .unwrap();
+        transition_to_approved(
+            &repo,
+            session_of(&sig_b()),
+            MOCK_MEMBERSHIP_URL,
+            &cancel.action_id,
+        )
+        .await
+        .unwrap();
+
+        let node = MinedReveals(vec![(
+            REVEAL_A,
+            100,
+            envelope_reveal(COMMIT_A, 1, &ACTION_HEX),
+        )]);
+        let error = report_broadcast_progress(
+            &repo,
+            MOCK_MEMBERSHIP_URL,
+            session_of(&sig_a()),
+            &cancel.action_id,
+            &node,
+            NETWORK,
+            report("reveal_confirmed", Some(COMMIT_A), Some(REVEAL_A)),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(matches!(error, AppError::Conflict(_)));
+        let stored = repo
+            .find_by_action_id(&cancel.action_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.broadcast_status, cancel.broadcast_status);
+        assert!(stored.broadcast_attempts.is_empty());
     }
 
     /// A signer whose pairs keep turning up nowhere may send again, but only up to
@@ -6780,8 +6880,7 @@ mod tests {
     }
 
     /// Without `-txindex` the node cannot find B's mined reveal once it left the mempool. The row
-    /// stays in flight instead of confirming A's unmined pair or skipping B's; a lone pair's
-    /// report is still taken.
+    /// stays in flight instead of confirming A's unmined pair or skipping B's. A lone pair also stays in flight.
     #[tokio::test]
     #[ignore = "needs bitcoind on PATH"]
     async fn regtest_a_node_without_txindex_leaves_several_pairs_in_flight() {
@@ -6818,7 +6917,7 @@ mod tests {
         );
         assert_eq!(chain.node.txindex().await.unwrap(), TxIndex::Missing);
 
-        // A lone pair on the same node: its desktop's report confirms it.
+        // A lone pair on the same node also needs an indexed reveal.
         let (commit_c, reveal_c) = chain.send_pair(2).await;
         // Its own repository: one broadcast in flight per authority.
         let lone_repo = new_repo();
@@ -6835,7 +6934,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(confirmed.broadcast_status, BroadcastStatus::RevealConfirmed);
+        assert_eq!(
+            confirmed.broadcast_status,
+            BroadcastStatus::RevealBroadcasted
+        );
     }
 
     /// A registration whose session died before broadcasting leaves a commit the node finds

@@ -268,7 +268,9 @@ impl ProposalRepository for InMemoryProposalRepository {
         let Some(proposal) = proposals.get_mut(action_id) else {
             return Ok(None);
         };
-        if reports_tracked_pair(reveal_txid, proposal.reveal_txid.as_deref()) {
+        if (status != BroadcastStatus::RevealConfirmed || proposal.broadcast_status == status)
+            && reports_tracked_pair(reveal_txid, proposal.reveal_txid.as_deref())
+        {
             if attempt
                 .as_ref()
                 .is_some_and(|attempt| exceeds_pair_limit(proposal, attempt))

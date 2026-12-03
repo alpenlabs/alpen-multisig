@@ -33,7 +33,7 @@ async fn main() -> anyhow::Result<()> {
         &config.bitcoin_rpc_user,
         &config.bitcoin_rpc_pass,
     ));
-    warn_without_txindex(btc_client.clone());
+    check_txindex(btc_client.txindex().await)?;
 
     let mut payout_pool = None;
     let state = if let Some(database_url) = &config.database_url {
@@ -102,26 +102,34 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A node without `-txindex` cannot find a mined reveal, so the orchestrator cannot tell which of a
-/// proposal's commit + reveal pairs was mined first and takes the desktop's report unchecked (#605). Checked once in the background so a slow node does not hold
-/// back startup; the operator sees it in the log.
-fn warn_without_txindex(btc_client: Arc<infrastructure::bitcoin_rpc::HttpBitcoinRpcClient>) {
-    tokio::spawn(async move {
-        use infrastructure::bitcoin_rpc::TxIndex;
-        match btc_client.txindex().await {
-            Ok(TxIndex::Synced) => {
-                tracing::info!("bitcoin node keeps a transaction index (-txindex)")
-            }
-            Ok(TxIndex::Syncing) => tracing::warn!(
-                "bitcoin node is still building its transaction index: until it is synced, the \
-                 reconcile cannot confirm a proposal with more than one commit + reveal pair"
-            ),
-            Ok(TxIndex::Missing) => tracing::error!(
-                "bitcoin node runs without -txindex: for a proposal with more than one commit + \
-                 reveal pair the orchestrator cannot check which was mined first and takes the \
-                 desktop's report; restart bitcoind with -txindex=1"
-            ),
-            Err(e) => tracing::warn!(error = %e, "could not check the bitcoin node for -txindex"),
-        }
-    });
+fn check_txindex(
+    index: Result<infrastructure::bitcoin_rpc::TxIndex, error::AppError>,
+) -> anyhow::Result<()> {
+    use infrastructure::bitcoin_rpc::TxIndex;
+
+    match index {
+        Ok(TxIndex::Missing) => anyhow::bail!("restart the Bitcoin node with -txindex=1"),
+        Ok(TxIndex::Syncing) => tracing::warn!("Bitcoin transaction index is still syncing"),
+        Ok(TxIndex::Synced) => tracing::info!("Bitcoin transaction index is synced"),
+        Err(error) => tracing::warn!(%error, "could not check the Bitcoin transaction index"),
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use infrastructure::bitcoin_rpc::TxIndex;
+
+    #[test]
+    fn startup_refuses_a_missing_index_and_accepts_an_inconclusive_check() {
+        assert!(check_txindex(Ok(TxIndex::Missing))
+            .unwrap_err()
+            .to_string()
+            .contains("-txindex=1"));
+        assert!(check_txindex(Ok(TxIndex::Syncing)).is_ok());
+        assert!(check_txindex(Ok(TxIndex::Synced)).is_ok());
+        assert!(check_txindex(Err(error::AppError::BadRequest("timeout".into()))).is_ok());
+    }
 }

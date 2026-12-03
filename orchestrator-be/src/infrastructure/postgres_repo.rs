@@ -635,7 +635,9 @@ impl ProposalRepository for PostgresProposalRepository {
         };
         let mut current = row_to_proposal_no_sigs(&row, action_id.0.clone())?;
         current.broadcast_attempts = load_broadcast_attempts(&mut *tx, &action_id.0).await?;
-        if !reports_tracked_pair(reveal_txid, current.reveal_txid.as_deref()) {
+        if (status == BroadcastStatus::RevealConfirmed && current.broadcast_status != status)
+            || !reports_tracked_pair(reveal_txid, current.reveal_txid.as_deref())
+        {
             drop(tx);
             return self.find_by_action_id(action_id).await;
         }
