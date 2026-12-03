@@ -1,9 +1,70 @@
 import { useState } from 'react'
 import { getOrchestratorBaseUrl } from '@/api/orchestrator-auth'
-import { approveProposal, reportBroadcastProgress, type Proposal } from '@/api/proposals'
+import { approveProposal, reportBroadcastProgress, resolveBroadcastStatus, type Proposal } from '@/api/proposals'
 import type { ImportBroadcastState } from '@/domain/proposal-detail/components/import-bundle-modal'
 import type { PastedSignature } from '@/domain/proposal-detail/model/pasted-signature'
 import { IMPORTED_PAIR_IGNORED_NOTICE, importedPairIgnored } from '@/domain/proposal-detail/model/imported-pair'
+
+function skippedSendingStatusNotice(reason: string): string {
+	return (
+		`The signatures were imported. The bundle's sending status was not applied, because ${reason}. ` +
+		'If this page shows that someone is sending this proposal, wait. Otherwise you can press Send. ' +
+		'If an earlier send of this proposal is mined first, yours is rejected and only its fees are lost.'
+	)
+}
+
+async function importSendingStatus(proposal: Proposal, state: ImportBroadcastState): Promise<string | null> {
+	const { actionId } = proposal
+	const { broadcastStatus, commitTxid, revealTxid } = state
+
+	if (broadcastStatus === null) return null
+
+	if (!state.namesProposal) return skippedSendingStatusNotice('the bundle does not name its proposal')
+
+	if (!commitTxid || !revealTxid) return skippedSendingStatusNotice('the bundle does not name its transactions')
+
+	const resolved = await resolveBroadcastStatus({ commitTxid, revealTxid, checkElectrum: true })
+
+	if (
+		!resolved.ok ||
+		(resolved.data.broadcastStatus !== 'reveal_confirmed' && !resolved.data.electrumRevealConfirmed)
+	) {
+		return skippedSendingStatusNotice('its transactions are not mined yet')
+	}
+
+	const synced = await reportBroadcastProgress({
+		baseUrl: getOrchestratorBaseUrl(),
+		actionId,
+		broadcastStatus: 'reveal_confirmed',
+		commitTxid,
+		revealTxid,
+	})
+
+	if (!synced.ok) return synced.error
+
+	if (importedPairIgnored(revealTxid, synced.data.revealTxid)) return IMPORTED_PAIR_IGNORED_NOTICE
+
+	if (synced.data.broadcastStatus === 'reveal_broadcasted') {
+		return (
+			"The signatures were imported. The bundle's reveal is mined. " +
+			'The orchestrator records it as confirmed once its own Bitcoin node sees the block.'
+		)
+	}
+
+	// The ASM validates enactment. Cancel reconciliation also updates the target proposal.
+	if (synced.data.broadcastStatus === 'reveal_confirmed' && proposal.kind !== 'cancel') {
+		await reportBroadcastProgress({
+			baseUrl: getOrchestratorBaseUrl(),
+			actionId,
+			broadcastStatus: 'reveal_confirmed',
+			proposalStatus: 'enacted',
+			commitTxid,
+			revealTxid,
+		})
+	}
+
+	return null
+}
 
 export function useImportBundle(proposal: Proposal | null, onImported: () => void) {
 	const [importNotice, setImportNotice] = useState<string | null>(null)
@@ -21,46 +82,10 @@ export function useImportBundle(proposal: Proposal | null, onImported: () => voi
 				notices.push(`Failed to import signature for ${signature.signerPubkey}: ${result.error}`)
 			}
 		}
-		const hasNewBroadcastData =
-			broadcastState.broadcastStatus !== null ||
-			broadcastState.commitTxid !== null ||
-			broadcastState.revealTxid !== null
 
-		if (hasNewBroadcastData) {
-			const effectiveBroadcastStatus = broadcastState.broadcastStatus ?? proposal.broadcastStatus
-			// Sync broadcast state without proposalStatus so this call always succeeds.
-			const synced = await reportBroadcastProgress({
-				baseUrl: getOrchestratorBaseUrl(),
-				actionId,
-				broadcastStatus: effectiveBroadcastStatus,
-				commitTxid: broadcastState.commitTxid ?? undefined,
-				revealTxid: broadcastState.revealTxid ?? undefined,
-			})
+		const sendingNotice = await importSendingStatus(proposal, broadcastState)
 
-			// A pair the row does not track is ignored with a 200 (#605): say so rather than let the
-			// import look applied.
-			if (synced.ok && importedPairIgnored(broadcastState.revealTxid, synced.data.revealTxid)) {
-				notices.push(IMPORTED_PAIR_IGNORED_NOTICE)
-			}
-
-			// If reveal is confirmed, attempt enacted transition in a separate call.
-			// Backend validates against ASM — 409 means not yet confirmed; non-fatal,
-			// reload reconcile will transition when ASM confirms.
-			// Never for a cancel: a direct Enacted write skips the reconcile that also marks the
-			// target Canceled, so the cancel is left for the reconcile, as the cancel broadcast does.
-			if (effectiveBroadcastStatus === 'reveal_confirmed' && proposal.kind !== 'cancel') {
-				await reportBroadcastProgress({
-					baseUrl: getOrchestratorBaseUrl(),
-					actionId,
-					broadcastStatus: 'reveal_confirmed',
-					proposalStatus: 'enacted',
-					// Name the imported reveal. A report with no reveal does not move a row that
-					// already tracks a pair, so this cannot enact a different one (#605).
-					commitTxid: broadcastState.commitTxid ?? undefined,
-					revealTxid: broadcastState.revealTxid ?? undefined,
-				})
-			}
-		}
+		if (sendingNotice) notices.push(sendingNotice)
 
 		setImportNotice(notices.join('\n') || null)
 		onImported()

@@ -212,16 +212,19 @@ export function reportBroadcastProgress(input: ReportBroadcastInput): Promise<Ap
 export type ResolveBroadcastStatusInput = {
 	commitTxid?: string
 	revealTxid?: string
+	checkElectrum?: boolean
 }
 
 export type ResolveBroadcastStatusResult = {
 	broadcastStatus: string
+	electrumRevealConfirmed: boolean
 	commitConfirmations: number | null
 	revealConfirmations: number | null
 }
 
 const resolveBroadcastStatusResultSchema = z.object({
 	broadcastStatus: z.string(),
+	electrumRevealConfirmed: z.boolean(),
 	commitConfirmations: z.number().nullable(),
 	revealConfirmations: z.number().nullable(),
 })

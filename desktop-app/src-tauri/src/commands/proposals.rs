@@ -7,7 +7,9 @@ use desktop_app::application::pending_reveals::PendingReveals;
 use desktop_app::application::proposals;
 use desktop_app::application::proposals::{BroadcastError, ProposalError};
 use desktop_app::application::tx_broadcaster::TxBroadcaster;
-use desktop_app::application::tx_settle::{AbsenceTracker, AbsenceWindow, TxLookup};
+use desktop_app::application::tx_settle::{
+    AbsenceTracker, AbsenceWindow, Lookup, TrackedTx, TxLookup,
+};
 use desktop_app::application::wallet_session::WalletSession;
 use desktop_app::domain::fee_rate::{FeeRate, FALLBACK_MIN_RELAY_SAT_PER_KVB};
 use desktop_app::domain::proposal::{
@@ -20,6 +22,7 @@ use desktop_app::infrastructure::electrum_broadcaster::ElectrumBroadcaster;
 use desktop_app::infrastructure::node_broadcaster::NodeBroadcaster;
 use desktop_app::infrastructure::node_config_store::NodeConfigState;
 use desktop_app::infrastructure::orchestrator_client::HttpOrchestratorClient;
+use desktop_app::infrastructure::rpc_timeout::RPC_TIMEOUT;
 use desktop_app::infrastructure::tx_lookups::{ElectrumTxLookup, NodeTxLookup};
 use serde::{Deserialize, Serialize};
 
@@ -922,20 +925,23 @@ pub async fn proposals_report_broadcast(
 pub struct ResolveBroadcastStatusInput {
     pub commit_txid: Option<String>,
     pub reveal_txid: Option<String>,
+    #[serde(default)]
+    pub check_electrum: bool,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolveBroadcastStatusResult {
-    /// Derived broadcast status based on on-chain confirmation state.
+    /// Derived from the Bitcoin node's confirmation counts.
     pub broadcast_status: String,
     pub commit_confirmations: Option<u32>,
     pub reveal_confirmations: Option<u32>,
+    pub electrum_reveal_confirmed: bool,
 }
 
 /// Check commit/reveal TXIDs on Bitcoin and derive the correct broadcast status.
 ///
-/// Uses the Bitcoin RPC read-only — does not require an active wallet signing session.
+/// Bundle import also requests Electrum confirmation for the reveal.
 #[tauri::command]
 pub async fn proposals_resolve_broadcast_status(
     input: ResolveBroadcastStatusInput,
@@ -950,10 +956,29 @@ pub async fn proposals_resolve_broadcast_status(
     let btc_rpc =
         HttpBitcoinRpcClient::new(cfg.btc_rpc_url(), cfg.btc_rpc_user(), cfg.btc_rpc_pass());
 
-    let reveal_confs = if let Some(txid) = &input.reveal_txid {
-        btc_rpc.get_transaction_confirmations(txid).await.ok()
+    let (reveal_confs, electrum_reveal_confirmed) = if let Some(txid) = &input.reveal_txid {
+        let check_electrum = async {
+            if !input.check_electrum {
+                return false;
+            }
+
+            let Ok(txid) = txid.parse() else {
+                return false;
+            };
+            let reveal = TrackedTx { txid, tx: None };
+            let electrum = ElectrumTxLookup::new(cfg.electrum_url());
+
+            matches!(
+                tokio::time::timeout(RPC_TIMEOUT, electrum.lookup(&reveal)).await,
+                Ok(Lookup::Found { confirmed: true })
+            )
+        };
+        let (depth, confirmed) =
+            tokio::join!(btc_rpc.get_transaction_confirmations(txid), check_electrum);
+
+        (depth.ok(), confirmed)
     } else {
-        None
+        (None, false)
     };
 
     let commit_confs = if let Some(txid) = &input.commit_txid {
@@ -974,6 +999,7 @@ pub async fn proposals_resolve_broadcast_status(
         broadcast_status: broadcast_status.to_string(),
         commit_confirmations: commit_confs,
         reveal_confirmations: reveal_confs,
+        electrum_reveal_confirmed,
     })
 }
 

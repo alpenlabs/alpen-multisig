@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { broadcastStatusSchema } from '@/api/ipc-schemas'
 import type { BroadcastStatus, ProposalStatus } from '@/api/proposals'
 import { resolveBroadcastStatus } from '@/api/proposals'
 import { SignerAdminId } from '@/components/signer-admin-id'
@@ -6,7 +7,8 @@ import { importedTxid } from '@/domain/proposal-detail/model/imported-pair'
 import type { PastedSignature } from '@/domain/proposal-detail/model/pasted-signature'
 
 export type ImportBroadcastState = {
-	broadcastStatus: BroadcastStatus | null
+	namesProposal: boolean
+	broadcastStatus: Exclude<BroadcastStatus, 'idle' | 'failed'> | null
 	commitTxid: string | null
 	revealTxid: string | null
 	proposalStatus: ProposalStatus | null
@@ -14,7 +16,6 @@ export type ImportBroadcastState = {
 
 type Props = {
 	existingSignatures: Array<{ signerPubkey: string; signatureHex: string }>
-	existingBroadcastStatus: BroadcastStatus
 	existingCommitTxid: string | null
 	existingRevealTxid: string | null
 	onImport: (newSigs: PastedSignature[], broadcastState: ImportBroadcastState) => void
@@ -34,20 +35,11 @@ type ParseResult =
 
 type VerifyState = { status: 'idle' } | { status: 'loading' } | { status: 'error'; message: string }
 
-const BROADCAST_ORDER: BroadcastStatus[] = [
-	'idle',
-	'commit_broadcasted',
-	'commit_confirmed',
-	'reveal_broadcasted',
-	'reveal_confirmed',
-]
-
 const PROPOSAL_STATUSES: ProposalStatus[] = ['pending', 'approved', 'enacted', 'canceled', 'expired', 'superseded']
 
 function parseBundleJson(
 	raw: string,
 	existingSignatures: Array<{ signerPubkey: string; signatureHex: string }>,
-	existingBroadcastStatus: BroadcastStatus,
 	existingCommitTxid: string | null,
 	existingRevealTxid: string | null,
 	expectedActionId?: string,
@@ -60,7 +52,8 @@ function parseBundleJson(
 	}
 
 	let candidates: unknown[] = []
-	let broadcastStatus: BroadcastStatus | null = null
+	let namesProposal = false
+	let broadcastStatus: ImportBroadcastState['broadcastStatus'] = null
 	let commitTxid: string | null = null
 	let revealTxid: string | null = null
 	let proposalStatus: ProposalStatus | null = null
@@ -74,34 +67,29 @@ function parseBundleJson(
 		}
 		candidates = obj['signatures'] as unknown[]
 
-		const bundleActionId = obj['actionId'] ?? obj['action_id']
+		const actionIds = [obj['actionId'], obj['action_id']].filter(
+			(actionId) => actionId !== undefined && actionId !== null,
+		)
 
 		if (
 			expectedActionId !== undefined &&
-			typeof bundleActionId === 'string' &&
-			bundleActionId.toLowerCase() !== expectedActionId.toLowerCase()
+			actionIds.some(
+				(actionId) => typeof actionId !== 'string' || actionId.toLowerCase() !== expectedActionId.toLowerCase(),
+			)
 		) {
-			return {
-				ok: false,
-				error: 'This bundle belongs to a different proposal. Import a bundle downloaded from this cancel.',
-			}
+			return { ok: false, error: 'This bundle belongs to a different proposal.' }
 		}
 
-		// Parse broadcastStatus — only advance if bundle is ahead of DB
-		const rawBs = obj['broadcastStatus'] ?? obj['broadcast_status']
-		if (typeof rawBs === 'string' && (BROADCAST_ORDER as string[]).includes(rawBs)) {
-			const bundleOrder = BROADCAST_ORDER.indexOf(rawBs as BroadcastStatus)
-			const existingOrder = BROADCAST_ORDER.indexOf(existingBroadcastStatus)
-			if (bundleOrder > existingOrder) {
-				broadcastStatus = rawBs as BroadcastStatus
-			}
+		namesProposal = expectedActionId !== undefined && 0 < actionIds.length
+		const bundleStatus = broadcastStatusSchema.safeParse(obj['broadcastStatus'] ?? obj['broadcast_status'])
+
+		if (bundleStatus.success && bundleStatus.data !== 'idle' && bundleStatus.data !== 'failed') {
+			broadcastStatus = bundleStatus.data
 		}
 
-		// Parse txids — sync if present and absent/different in DB, and always name the pair when
-		// the status advances (#605)
-		const advancesStatus = broadcastStatus !== null
-		commitTxid = importedTxid(obj['commitTxid'] ?? obj['commit_txid'], existingCommitTxid, advancesStatus)
-		revealTxid = importedTxid(obj['revealTxid'] ?? obj['reveal_txid'], existingRevealTxid, advancesStatus)
+		// Keep both bundle TXIDs for verification, even if the row already has them.
+		commitTxid = importedTxid(obj['commitTxid'] ?? obj['commit_txid'], existingCommitTxid, broadcastStatus !== null)
+		revealTxid = importedTxid(obj['revealTxid'] ?? obj['reveal_txid'], existingRevealTxid, broadcastStatus !== null)
 
 		// Parse proposal status
 		const rawStatus = obj['status']
@@ -139,7 +127,12 @@ function parseBundleJson(
 	const newSigs = validSigs.filter((s) => !existingKeys.has(s.signerPubkey.toLowerCase()))
 	const skipped = validSigs.length - newSigs.length
 
-	return { ok: true, newSigs, skipped, broadcastState: { broadcastStatus, commitTxid, revealTxid, proposalStatus } }
+	return {
+		ok: true,
+		newSigs,
+		skipped,
+		broadcastState: { namesProposal, broadcastStatus, commitTxid, revealTxid, proposalStatus },
+	}
 }
 
 const BROADCAST_LABELS: Record<BroadcastStatus, string> = {
@@ -153,7 +146,6 @@ const BROADCAST_LABELS: Record<BroadcastStatus, string> = {
 
 export function ImportBundleModal({
 	existingSignatures,
-	existingBroadcastStatus,
 	existingCommitTxid,
 	existingRevealTxid,
 	onImport,
@@ -180,16 +172,7 @@ export function ImportBundleModal({
 		if (raw.trim().length === 0) return
 		setVerifyState({ status: 'idle' })
 		setVerifiedStatus(null)
-		setParseResult(
-			parseBundleJson(
-				raw,
-				existingSignatures,
-				existingBroadcastStatus,
-				existingCommitTxid,
-				existingRevealTxid,
-				expectedActionId,
-			),
-		)
+		setParseResult(parseBundleJson(raw, existingSignatures, existingCommitTxid, existingRevealTxid, expectedActionId))
 	}
 
 	async function handleVerifyOnBitcoin() {
@@ -214,19 +197,6 @@ export function ImportBundleModal({
 			revealConfirmations: res.data.revealConfirmations,
 		})
 		setVerifyState({ status: 'idle' })
-
-		// Promote broadcastStatus in the parse result if Bitcoin confirms a more advanced state
-		const verifiedOrder = BROADCAST_ORDER.indexOf(res.data.broadcastStatus as BroadcastStatus)
-		const bundleOrder = BROADCAST_ORDER.indexOf(preview.broadcastState.broadcastStatus ?? 'idle')
-		if (verifiedOrder > bundleOrder) {
-			setParseResult({
-				...preview,
-				broadcastState: {
-					...preview.broadcastState,
-					broadcastStatus: res.data.broadcastStatus as BroadcastStatus,
-				},
-			})
-		}
 	}
 
 	function handleImport() {
@@ -237,14 +207,16 @@ export function ImportBundleModal({
 
 	const preview = parseResult?.ok ? parseResult : null
 	const { broadcastState } = preview ?? { broadcastState: null }
+	const bundleStatus = broadcastState?.broadcastStatus
+	const statusOrder = broadcastStatusSchema.options
+	const displayedStatus =
+		verifiedStatus && statusOrder.indexOf(bundleStatus ?? 'idle') < statusOrder.indexOf(verifiedStatus.broadcastStatus)
+			? verifiedStatus.broadcastStatus
+			: bundleStatus
 
 	const hasTxids = Boolean(broadcastState?.commitTxid ?? broadcastState?.revealTxid)
 	const hasSomethingToSync =
-		preview !== null &&
-		(preview.newSigs.length > 0 ||
-			broadcastState?.broadcastStatus !== null ||
-			broadcastState?.commitTxid !== null ||
-			broadcastState?.revealTxid !== null)
+		preview !== null && (0 < preview.newSigs.length || preview.broadcastState.broadcastStatus !== null)
 
 	return (
 		<Backdrop onClose={onClose}>
@@ -302,10 +274,9 @@ export function ImportBundleModal({
 							broadcastState?.commitTxid !== null ||
 							broadcastState?.revealTxid !== null) && (
 							<div className="space-y-0.5">
-								{broadcastState?.broadcastStatus && (
+								{displayedStatus && (
 									<p className="m-0 text-label font-semibold text-[#065f46]">
-										Broadcast state →{' '}
-										<span className="font-normal">{BROADCAST_LABELS[broadcastState.broadcastStatus]}</span>
+										Broadcast state → <span className="font-normal">{BROADCAST_LABELS[displayedStatus]}</span>
 									</p>
 								)}
 								{broadcastState?.commitTxid && (

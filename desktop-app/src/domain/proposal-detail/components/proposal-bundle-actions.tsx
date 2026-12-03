@@ -93,7 +93,6 @@ export function ProposalBundleActions({ proposal, onPasteSignatures, checkBundle
 			{showImportModal && onPasteSignatures && (
 				<ImportBundleModal
 					existingSignatures={proposal.signatures}
-					existingBroadcastStatus={proposal.broadcastStatus}
 					existingCommitTxid={proposal.commitTxid ?? null}
 					existingRevealTxid={proposal.revealTxid ?? null}
 					onImport={onPasteSignatures}

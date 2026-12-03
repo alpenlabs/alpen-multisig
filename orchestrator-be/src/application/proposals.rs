@@ -1821,6 +1821,19 @@ pub(crate) async fn report_broadcast_progress(
             body.broadcast_status
         ))
     })?;
+
+    if matches!(
+        broadcast_status,
+        BroadcastStatus::CommitBroadcasted
+            | BroadcastStatus::CommitConfirmed
+            | BroadcastStatus::RevealBroadcasted
+    ) && (body.commit_txid.is_none() || body.reveal_txid.is_none())
+    {
+        return Err(AppError::BadRequest(format!(
+            "{broadcast_status} requires both commit_txid and reveal_txid"
+        )));
+    }
+
     let requested_status = requested_proposal_status(body.proposal_status.as_deref())?;
     if !reports_tracked_pair(reveal_txid.as_deref(), raw.reveal_txid.as_deref()) {
         log_report_for_replaced_pair(action_id, reveal_txid.as_deref(), &raw);
@@ -5423,6 +5436,34 @@ mod tests {
 
         assert_eq!(after.broadcast_status, BroadcastStatus::RevealConfirmed);
         assert_eq!(after.reveal_txid.as_deref(), Some(REVEAL_A));
+    }
+
+    #[tokio::test]
+    async fn blocking_broadcast_reports_require_both_txids() {
+        let repo = new_repo();
+        let action_id = save_with_pair_of_a(&repo).await;
+
+        for status in [
+            "commit_broadcasted",
+            "commit_confirmed",
+            "reveal_broadcasted",
+        ] {
+            for (commit, reveal) in [(None, None), (Some(COMMIT_A), None), (None, Some(REVEAL_A))] {
+                let error = report_broadcast_progress(
+                    &repo,
+                    "mock://asm-membership",
+                    session_of(&sig_a()),
+                    &action_id,
+                    &mock_btc(),
+                    bitcoin::Network::Regtest,
+                    report(status, commit, reveal),
+                )
+                .await
+                .unwrap_err();
+
+                assert!(matches!(error, AppError::BadRequest(_)), "{error:?}");
+            }
+        }
     }
 
     /// A report must name real txids: a malformed one would be listed and fail every lookup.
