@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use crate::application::proposals::{
     broadcast_write_for_report, decide_additional_pair, exceeds_pair_limit, reports_tracked_pair,
-    AdditionalPair, AUTHORITY_IN_FLIGHT, PAIR_LIMIT_REACHED,
+    AdditionalPair, AUTHORITY_IN_FLIGHT, DROPPED_BUNDLE, PAIR_LIMIT_REACHED,
 };
 use crate::application::traits::ProposalRepository;
 use crate::domain::authority::Authority;
@@ -489,6 +489,34 @@ impl ProposalRepository for PostgresProposalRepository {
         Ok(proposal)
     }
 
+    async fn release_broadcast_if_unchanged(
+        &self,
+        observed: &Proposal,
+    ) -> Result<Option<Proposal>, AppError> {
+        sqlx::query(
+            r#"
+            UPDATE proposals SET broadcast_status = 'failed', broadcast_error = $2, updated_at = NOW()
+            WHERE action_id = $1 AND status = 'approved' AND broadcast_status = $3
+              AND commit_txid IS NOT DISTINCT FROM $4
+              AND reveal_txid IS NOT DISTINCT FROM $5
+              AND broadcast_claimed_at IS NOT DISTINCT FROM $6
+              AND updated_at = $7
+            "#,
+        )
+        .bind(&observed.action_id.0)
+        .bind(DROPPED_BUNDLE)
+        .bind(observed.broadcast_status.to_string())
+        .bind(&observed.commit_txid)
+        .bind(&observed.reveal_txid)
+        .bind(observed.broadcast_claimed_at)
+        .bind(observed.updated_at)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| AppError::Internal(anyhow::anyhow!("failed to release broadcast: {error}")))?;
+
+        self.find_by_action_id(&observed.action_id).await
+    }
+
     async fn register_additional_pair(
         &self,
         action_id: &ActionId,
@@ -938,6 +966,42 @@ mod tests {
             .iter()
             .map(|attempt| attempt.reveal_txid.as_str())
             .collect()
+    }
+
+    #[tokio::test]
+    #[ignore = "needs TEST_DATABASE_URL"]
+    async fn postgres_release_preserves_a_concurrent_claim_and_the_listed_pairs() {
+        let Some(repo) = repo().await else {
+            return;
+        };
+        let action_id = save_with_pair_of_a(&repo).await;
+        // A separate authority keeps concurrent integration tests independent.
+        sqlx::query("UPDATE proposals SET authority = 'security_council' WHERE action_id = $1")
+            .bind(&action_id.0)
+            .execute(&repo.pool)
+            .await
+            .unwrap();
+        let observed = repo.find_by_action_id(&action_id).await.unwrap().unwrap();
+        let released = repo
+            .release_broadcast_if_unchanged(&observed)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(released.broadcast_status, BroadcastStatus::Failed);
+        assert_eq!(released.broadcast_error.as_deref(), Some(DROPPED_BUNDLE));
+        assert_eq!(released.broadcast_attempts, observed.broadcast_attempts);
+
+        let fresh = repo.claim_broadcast(&action_id).await.unwrap();
+        let current = repo
+            .release_broadcast_if_unchanged(&observed)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.broadcast_status, fresh.broadcast_status);
+        assert_eq!(current.broadcast_claimed_at, fresh.broadcast_claimed_at);
+        assert_eq!(current.updated_at, fresh.updated_at);
+        assert!(current.commit_txid.is_none() && current.reveal_txid.is_none());
+        assert!(current.broadcast_error.is_none());
     }
 
     #[tokio::test]

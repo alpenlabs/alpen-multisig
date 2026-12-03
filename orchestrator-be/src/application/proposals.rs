@@ -460,6 +460,9 @@ pub struct ReportBroadcastProgressRequest {
 /// txid stored, never reached the network and may be taken again.
 pub(crate) const CLAIM_STALE_AFTER: chrono::Duration = chrono::Duration::seconds(600);
 
+pub(crate) const DROPPED_BUNDLE: &str =
+    "dropped: the bundle is no longer in the mempool or the chain";
+
 /// Stable conflict text for a refused claim. The desktop matches this sentence.
 pub(crate) const AUTHORITY_IN_FLIGHT: &str = "a broadcast for this authority is already in flight";
 
@@ -549,6 +552,14 @@ pub(crate) fn empty_claim_is_stale(
 /// proposal's action, sequence number and quorum signatures. (`confirm_reveal_if_mined`)
 /// If a report names a reveal that is in a block but does not carry the proposal, then the
 /// report is refused and nothing is stored. (`report_broadcast_progress`)
+/// If a row has been in flight for more than 10 minutes and the node answers, for every pair of
+/// the row, that the pair is abandoned or foreign (defined under commit 2), then the next read
+/// or claim sets the row to `failed`. (`release_abandoned_or_foreign_broadcast`)
+/// If the node cannot answer, then no row is released and no row is confirmed.
+/// (`release_abandoned_or_foreign_broadcast`, `first_mined_pair`)
+/// The orchestrator knows only TXIDs. Abandonment is a deliberate release. A holder of the signed
+/// commit or reveal can still broadcast after release and after another proposal claims the
+/// authority. Only a mined foreign reveal gives a final verdict for that pair.
 /// Rows confirmed before this change and chain reorganizations after the write are not re-checked.
 ///
 /// Same predicate as the `claim_broadcast` SQL in `postgres_repo`.
@@ -730,7 +741,7 @@ pub(crate) fn decide_additional_pair(
 
 /// Whether the node answered that a transaction is nowhere: neither in its mempool nor in a block.
 /// Only a node with `-txindex` can say so; without one the answer is not taken (#605).
-fn tx_nowhere(result: &Result<u64, AppError>) -> bool {
+fn tx_nowhere<T>(result: &Result<T, AppError>) -> bool {
     match result {
         Err(AppError::BadRequest(message)) => {
             let message = message.to_ascii_lowercase();
@@ -741,6 +752,120 @@ fn tx_nowhere(result: &Result<u64, AppError>) -> bool {
     }
 }
 
+/// A mined reveal settles the ownership of the pair. Otherwise, release requires an explicit
+/// absence answer for the commit, or for the reveal when its commit has been mined.
+async fn pair_is_abandoned_or_foreign(
+    proposal: &Proposal,
+    commit: Option<&str>,
+    reveal: Option<&str>,
+    btc_client: &dyn BitcoinRpcClient,
+    network: bitcoin::Network,
+) -> bool {
+    let mut reveal_nowhere = false;
+
+    if let Some(reveal) = reveal {
+        let lookup = btc_client.get_mined_reveal(reveal).await;
+        reveal_nowhere = tx_nowhere(&lookup);
+
+        match classify_reveal_height(lookup) {
+            RevealHeight::Mined {
+                tx: Some(transaction),
+                ..
+            } => {
+                return !mined_reveal_carries_proposal(&transaction, commit, proposal, network);
+            }
+            RevealHeight::Unmined => {}
+            _ => return false,
+        }
+    }
+
+    let Some(commit) = commit else {
+        return false;
+    };
+    let lookup = btc_client.get_block_height_for_txid(commit).await;
+
+    tx_nowhere(&lookup) || (lookup.is_ok() && reveal_nowhere)
+}
+
+async fn release_abandoned_or_foreign_broadcast(
+    repo: &dyn ProposalRepository,
+    proposal: Proposal,
+    btc_client: &dyn BitcoinRpcClient,
+    network: bitcoin::Network,
+) -> Proposal {
+    let claimed = proposal.broadcast_claimed_at;
+    let tracked = (
+        proposal.commit_txid.as_deref(),
+        proposal.reveal_txid.as_deref(),
+    );
+
+    if proposal.status != ProposalStatus::Approved
+        || !matches!(
+            proposal.broadcast_status,
+            BroadcastStatus::CommitBroadcasted
+                | BroadcastStatus::CommitConfirmed
+                | BroadcastStatus::RevealBroadcasted
+        )
+        || chrono::Utc::now().signed_duration_since(claimed.unwrap_or(proposal.updated_at))
+            <= CLAIM_STALE_AFTER
+        || (tracked == (None, None) && claimed.is_some())
+        || !btc_client
+            .transaction_lookups_ready()
+            .await
+            .unwrap_or(false)
+    {
+        return proposal;
+    }
+
+    let pairs = proposal
+        .broadcast_attempts
+        .iter()
+        .map(|attempt| {
+            (
+                Some(attempt.commit_txid.as_str()),
+                Some(attempt.reveal_txid.as_str()),
+            )
+        })
+        .filter(|pair| *pair != tracked)
+        .chain((tracked != (None, None)).then_some(tracked));
+
+    for (commit, reveal) in pairs {
+        if !pair_is_abandoned_or_foreign(&proposal, commit, reveal, btc_client, network).await {
+            return proposal;
+        }
+    }
+
+    match repo.release_broadcast_if_unchanged(&proposal).await {
+        Ok(Some(current)) => current,
+        Ok(None) => proposal,
+        Err(error) => {
+            tracing::warn!(%error, action_id = %proposal.action_id.0, "could not release broadcast");
+            proposal
+        }
+    }
+}
+
+pub(crate) async fn release_abandoned_broadcasts_for_authority(
+    repo: &dyn ProposalRepository,
+    authority: Authority,
+    btc_client: &dyn BitcoinRpcClient,
+    network: bitcoin::Network,
+) {
+    match repo
+        .list_by_status(authority, Some(ProposalStatus::Approved))
+        .await
+    {
+        Ok(proposals) => {
+            for proposal in proposals {
+                release_abandoned_or_foreign_broadcast(repo, proposal, btc_client, network).await;
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, ?authority, "could not look up broadcasts for release")
+        }
+    }
+}
+
 /// The reveal txids of `signer`'s own listed pairs whose commit the node finds nowhere (#605): a
 /// registration whose session died before broadcasting, or a pair dropped from the mempool.
 async fn abandoned_pairs_of(
@@ -748,6 +873,14 @@ async fn abandoned_pairs_of(
     signer: &str,
     btc_client: &dyn BitcoinRpcClient,
 ) -> Vec<String> {
+    if !btc_client
+        .transaction_lookups_ready()
+        .await
+        .unwrap_or(false)
+    {
+        return Vec::new();
+    }
+
     let own = proposal.broadcast_attempts.iter().filter(|kept| {
         kept.broadcaster_pubkey
             .as_deref()
@@ -769,9 +902,21 @@ async fn abandoned_pairs_of(
 
 /// The reveal txids of the listed pairs that may still be on their way (#605): every pair except
 /// one whose commit the node answers is nowhere — neither in its mempool nor in a block. A node
-/// that could not answer (a timeout, an index still syncing) does not make a pair dead: marking the
+/// that could not answer leaves the pair on its way. Marking the
 /// row `failed` beside a live pair would stop its watchers and reopen the authority's claim gate.
 async fn live_pairs(proposal: &Proposal, btc_client: &dyn BitcoinRpcClient) -> Vec<String> {
+    if !btc_client
+        .transaction_lookups_ready()
+        .await
+        .unwrap_or(false)
+    {
+        return proposal
+            .broadcast_attempts
+            .iter()
+            .map(|attempt| attempt.reveal_txid.clone())
+            .collect();
+    }
+
     let lookups = proposal
         .broadcast_attempts
         .iter()
@@ -1049,8 +1194,7 @@ fn signed_by_quorum(
 /// What a progress report writes. A `failed` report for the pair the row tracks puts the row back
 /// on the newest other pair the node still has (#605): that pair may yet be mined, and marking the
 /// proposal `failed` would offer a fresh claim beside it. `live` lists the reveals whose commit the
-/// node had in its mempool or in a block just before the write; a pair not in it is dead or
-/// unknown, and the row is marked `failed` as reported.
+/// node could not establish was absent. With no such alternative the row is marked `failed`.
 pub(crate) struct BroadcastWrite {
     pub status: BroadcastStatus,
     pub commit_txid: Option<String>,
@@ -1402,6 +1546,9 @@ async fn reconcile_one(
     // sweep below read the broadcast status, so a missed confirmation would make an executed
     // proposal look dead.
     let proposal = confirm_reveal_if_mined(repo, proposal, btc_client, network, asm_rpc_url).await;
+
+    let proposal =
+        release_abandoned_or_foreign_broadcast(repo, proposal, btc_client, network).await;
 
     // A cancel that is already on chain owns this proposal's outcome — see `cancel_reached_chain`.
     if !proposal.is_cancel() && cancel_reached_chain(repo, &proposal.action_id).await? {
@@ -5586,10 +5733,15 @@ mod tests {
         mined: std::collections::HashMap<&'static str, (u64, usize)>,
         mempool: Vec<&'static str>,
         without_txindex: bool,
+        mempool_loading: bool,
     }
 
     #[async_trait::async_trait]
     impl BitcoinRpcClient for NodeView {
+        async fn transaction_lookups_ready(&self) -> Result<bool, AppError> {
+            Ok(!self.mempool_loading && !self.without_txindex)
+        }
+
         async fn estimate_fee_rate_sats_per_vb(
             &self,
             _target_blocks: u16,
@@ -6170,10 +6322,9 @@ mod tests {
         assert_eq!(after.reveal_txid.as_deref(), Some(REVEAL_A));
     }
 
-    /// The earlier pair is gone from the mempool too (or the node cannot say): the row is marked
-    /// `failed`, and a fresh claim may send again, instead of tracking a pair nothing will mine.
+    /// The node reports the earlier commit absent, so the failed second send allows a fresh claim.
     #[tokio::test]
-    async fn a_failed_second_pair_beside_a_dead_first_marks_the_row_failed() {
+    async fn a_failed_second_pair_beside_an_abandoned_first_marks_the_row_failed() {
         let repo = new_repo();
         let action_id = save_with_pair_of_a(&repo).await;
         register_pair_of_b(&repo, &action_id).await.unwrap();
@@ -6239,7 +6390,19 @@ mod tests {
         repo.update_broadcast_status(&action_id, BroadcastStatus::Failed, None, None, None, None)
             .await
             .unwrap();
-        let claimed = repo.claim_broadcast(&action_id).await.unwrap();
+        repo.claim_broadcast(&action_id).await.unwrap();
+        // Advance the empty claim past the normal signing window before the late report.
+        repo.stage_broadcast_claim(
+            &action_id,
+            BroadcastStatus::CommitBroadcasted,
+            None,
+            None,
+            Some(stale_claim_time()),
+            None,
+        )
+        .unwrap();
+        let claimed = repo.find_by_action_id(&action_id).await.unwrap().unwrap();
+        let other = save_approved(&repo, 2).await;
         let node = MinedReveals(vec![(
             REVEAL_B,
             100,
@@ -6262,10 +6425,8 @@ mod tests {
         assert_eq!(stored.updated_at, claimed.updated_at);
         assert_eq!(stored.broadcast_attempts, claimed.broadcast_attempts);
         assert!(stored.commit_txid.is_none() && stored.reveal_txid.is_none());
-        assert!(empty_claim_is_stale(
-            &stored,
-            claimed.updated_at + CLAIM_STALE_AFTER
-        ));
+        let next = repo.claim_broadcast(&other).await.unwrap();
+        assert_eq!(next.broadcast_status, BroadcastStatus::CommitBroadcasted);
     }
 
     #[tokio::test]
@@ -6328,6 +6489,224 @@ mod tests {
             .unwrap();
         assert_eq!(stored.broadcast_status, cancel.broadcast_status);
         assert!(stored.broadcast_attempts.is_empty());
+    }
+
+    async fn stale_pair(repo: &InMemoryProposalRepository) -> ActionId {
+        let action_id = save_with_pair_of_a(repo).await;
+        repo.stage_broadcast_claim(
+            &action_id,
+            BroadcastStatus::RevealBroadcasted,
+            Some(COMMIT_A),
+            Some(REVEAL_A),
+            Some(stale_claim_time()),
+            None,
+        )
+        .unwrap();
+
+        action_id
+    }
+
+    async fn read_broadcast(
+        repo: &InMemoryProposalRepository,
+        action_id: &ActionId,
+        node: &dyn BitcoinRpcClient,
+    ) -> Proposal {
+        reconcile_enacted_for_action(
+            repo,
+            MOCK_MEMBERSHIP_URL,
+            node,
+            NETWORK,
+            Authority::StrataAdmin,
+            action_id,
+        )
+        .await
+        .unwrap();
+
+        repo.find_by_action_id(action_id).await.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_stale_in_flight_row_fails_only_when_every_pair_is_abandoned_or_foreign() {
+        let repo = new_repo();
+        let action_id = save_with_pair_of_a(&repo).await;
+        register_pair_of_b(&repo, &action_id).await.unwrap();
+        repo.stage_broadcast_claim(
+            &action_id,
+            BroadcastStatus::CommitBroadcasted,
+            Some(COMMIT_B),
+            Some(REVEAL_B),
+            Some(stale_claim_time()),
+            None,
+        )
+        .unwrap();
+        let node = NodeView {
+            mempool: vec![COMMIT_A],
+            ..Default::default()
+        };
+        let in_flight = read_broadcast(&repo, &action_id, &node).await;
+        assert_eq!(
+            in_flight.broadcast_status,
+            BroadcastStatus::CommitBroadcasted
+        );
+
+        let released = read_broadcast(&repo, &action_id, &NodeView::default()).await;
+        assert_eq!(released.broadcast_status, BroadcastStatus::Failed);
+        assert_eq!(released.broadcast_error.as_deref(), Some(DROPPED_BUNDLE));
+        assert_eq!(released.broadcast_attempts, in_flight.broadcast_attempts);
+    }
+
+    #[tokio::test]
+    async fn a_mined_commit_with_a_missing_reveal_is_abandoned() {
+        let repo = new_repo();
+        let action_id = stale_pair(&repo).await;
+        let mut node = NodeView {
+            mined: [(COMMIT_A, (100, 1))].into(),
+            mempool: vec![REVEAL_A],
+            ..Default::default()
+        };
+        assert_eq!(
+            read_broadcast(&repo, &action_id, &node)
+                .await
+                .broadcast_status,
+            BroadcastStatus::RevealBroadcasted
+        );
+
+        node.mempool.clear();
+        assert_eq!(
+            read_broadcast(&repo, &action_id, &node)
+                .await
+                .broadcast_status,
+            BroadcastStatus::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mined_foreign_reveal_releases_a_stale_row() {
+        let repo = new_repo();
+        let action_id = stale_pair(&repo).await;
+        let foreign = MinedReveals(vec![(
+            REVEAL_A,
+            100,
+            envelope_reveal(COMMIT_A, 2, &ACTION_HEX),
+        )]);
+        assert_eq!(
+            read_broadcast(&repo, &action_id, &foreign)
+                .await
+                .broadcast_status,
+            BroadcastStatus::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn if_the_node_cannot_answer_no_row_is_released_or_confirmed() {
+        let repo = new_repo();
+        let action_id = stale_pair(&repo).await;
+        let loading = NodeView {
+            mempool_loading: true,
+            ..Default::default()
+        };
+        let missing = NodeView {
+            without_txindex: true,
+            ..Default::default()
+        };
+
+        for node in [&NodeDown as &dyn BitcoinRpcClient, &loading, &missing] {
+            assert_eq!(
+                read_broadcast(&repo, &action_id, node)
+                    .await
+                    .broadcast_status,
+                BroadcastStatus::RevealBroadcasted
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_claim_younger_than_ten_minutes_stays_in_flight() {
+        let repo = new_repo();
+        let action_id = save_with_pair_of_a(&repo).await;
+        assert_eq!(
+            read_broadcast(&repo, &action_id, &NodeView::default())
+                .await
+                .broadcast_status,
+            BroadcastStatus::RevealBroadcasted
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_claim_time_uses_updated_at_including_for_an_empty_claim() {
+        for empty in [false, true] {
+            let repo = new_repo();
+            let source = new_repo();
+            let action_id = save_with_pair_of_a(&source).await;
+            let mut row = source.find_by_action_id(&action_id).await.unwrap().unwrap();
+            row.broadcast_claimed_at = None;
+            row.updated_at = stale_claim_time();
+
+            if empty {
+                row.broadcast_status = BroadcastStatus::CommitBroadcasted;
+                row.commit_txid = None;
+                row.reveal_txid = None;
+                row.broadcast_attempts.clear();
+            }
+
+            repo.save_proposal(row).await.unwrap();
+            assert_eq!(
+                read_broadcast(&repo, &action_id, &NodeView::default())
+                    .await
+                    .broadcast_status,
+                BroadcastStatus::Failed
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn another_proposal_can_claim_after_an_abandoned_broadcast_is_released() {
+        let repo = new_repo();
+        let abandoned = stale_pair(&repo).await;
+        let next = save_approved(&repo, 2).await;
+        release_abandoned_broadcasts_for_authority(
+            &repo,
+            Authority::StrataAdmin,
+            &NodeView::default(),
+            NETWORK,
+        )
+        .await;
+        let claimed =
+            claim_broadcast_coordination(&repo, Authority::StrataAdmin, MOCK_MEMBERSHIP_URL, &next)
+                .await
+                .unwrap();
+
+        assert_eq!(claimed.broadcast_status, BroadcastStatus::CommitBroadcasted);
+        assert_eq!(
+            repo.find_by_action_id(&abandoned)
+                .await
+                .unwrap()
+                .unwrap()
+                .broadcast_status,
+            BroadcastStatus::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fresh_claim_between_the_read_and_the_release_write_survives() {
+        let repo = new_repo();
+        let action_id = stale_pair(&repo).await;
+        let observed = repo.find_by_action_id(&action_id).await.unwrap().unwrap();
+        repo.update_broadcast_status(&action_id, BroadcastStatus::Failed, None, None, None, None)
+            .await
+            .unwrap();
+        let fresh = repo.claim_broadcast(&action_id).await.unwrap();
+        let current = repo
+            .release_broadcast_if_unchanged(&observed)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(current.updated_at, fresh.updated_at);
+        assert_eq!(current.broadcast_claimed_at, fresh.broadcast_claimed_at);
+        assert_eq!(current.broadcast_status, BroadcastStatus::CommitBroadcasted);
+        assert!(current.commit_txid.is_none() && current.reveal_txid.is_none());
+        assert!(current.broadcast_error.is_none());
     }
 
     /// A signer whose pairs keep turning up nowhere may send again, but only up to
@@ -7053,7 +7432,7 @@ mod tests {
         }
     }
 
-    /// A node that cannot answer does not make the earlier pair dead: the row goes back to it
+    /// A node that cannot answer keeps the earlier pair on its way. The row goes back to it
     /// rather than `failed`, which would stop its watchers and reopen the claim gate.
     #[tokio::test]
     async fn a_node_that_cannot_answer_keeps_the_earlier_pair() {

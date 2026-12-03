@@ -366,10 +366,45 @@ settled by **one rule**, by asking every configured source whether it holds the 
 
 1. If a row is set to `reveal_confirmed`, then at the moment of that write the orchestrator's node had the reveal in a block, and the reveal spends the row's commit and carries the proposal's action, sequence number and quorum signatures.
 2. If a report names a reveal that is in a block but does not carry the proposal, then the report is refused and nothing is stored.
+3. If a row has been in flight for more than 10 minutes and the node answers, for every pair of the row, that the pair is abandoned or foreign (defined under commit 2), then the next read or claim sets the row to `failed`.
+4. If the node cannot answer, then no row is released and no row is confirmed.
 
 Rows confirmed before this change are not re-checked. A chain reorganization after the write is not re-checked either.
 The production node supplies the decoded transaction. Only test doubles can return `tx: None`,
 in which case `first_mined_pair` skips `reveal_carries_proposal`.
+
+An approved row is in flight at `commit_broadcasted`, `commit_confirmed` or `reveal_broadcasted`.
+A read checks for a mined winner before considering release. A claim considers release for the
+authority's approved rows before running the claim gate. Age is measured from `broadcast_claimed_at`,
+or from `updated_at` when only reports have been received. Reports never set the claim time.
+
+- A pair is **abandoned** when the indexed node finds the commit in neither mempool nor block,
+  or finds the commit in a block and the reveal in neither mempool nor block.
+- A pair is **foreign** when the node finds the reveal in a block and it fails `reveal_carries_proposal`.
+  Only this verdict is final for the pair.
+- Release checks the row's own TXIDs and every pair in `broadcast_attempts`. An RPC failure,
+  timeout, syncing index or mempool still loading keeps the row in flight. An empty row without a
+  claim time follows the same age and node-readiness checks. An empty claim with a timestamp stays
+  under the existing claim gate.
+- The conditional write checks approval, broadcast status, both TXIDs, claim time and `updated_at`.
+  A fresh claim or a pair recorded during the lookups survives. Release keeps the attempts and sets
+  `broadcast_error` to `dropped: the bundle is no longer in the mempool or the chain`.
+
+**Known limits**
+
+- The orchestrator knows only TXIDs and cannot prove an abandoned pair can no longer be mined.
+  A sender who still holds the signed reveal, or the signed commit and reveal, can broadcast after
+  release and after another proposal claims the authority. The proposals race for the sequence
+  number. The loser pays fees and may need new signatures. While the proposal remains approved,
+  reconciliation can correct the row's labels when a late listed reveal is mined. The release
+  accepts this race deliberately to avoid blocking the authority indefinitely. A wrong “nowhere”
+  from the single node leads to the same race.
+- An unanswered node lookup, repeated empty claims or fake reports (up to ten minutes each),
+  a commit left unmined in the mempool (including a report naming someone else's unmined
+  transaction), a signer who really broadcasts pairs, or an unavailable ASM RPC can still block
+  the authority.
+- A proposal sent through the Manual proposal screen while its row is stuck can end as
+  `superseded` although it executed.
 
 `claim_broadcast` is still one conditional `UPDATE`. It takes the row only when both are true:
 
@@ -384,14 +419,13 @@ in which case `first_mined_pair` skips `reveal_carries_proposal`.
 
 An empty `commit_broadcasted` claim older than the window does not block the authority. If it did,
 an app that died between the claim and the pre-registration would wedge every later proposal. A
-row that already has either txid is never re-claimed; phase 2 settles that bundle. `failed`,
+row with a TXID must first leave its in-flight status. `failed`,
 `idle` and `reveal_confirmed` do not block. Taking the row sets `broadcast_claimed_at` to now and
 clears `broadcast_error` and both txids. A `failed` row keeps its txids until that claim, so a
 mined reveal is still promoted; once the retry starts, a crash before the new pre-registration is
 an empty claim again. Once that empty claim is past the window, the desktop treats it as a retry:
 Send comes back, and it does not say the commit was broadcast. Inside the window the claimer may
-still be at the device, so every desktop shows the row in flight. A row with either txid stays in
-flight.
+still be at the device, so every desktop shows the row in flight.
 The conflict text is `a broadcast for this authority is already in flight`.
 
 The column is nullable and is not part of the API payload. The response carries
@@ -456,13 +490,12 @@ acts on; the others are refused on the sequence number and cost only their fees.
   `parse_envelope_payload`, SSZ `SignedPayload`) — to this proposal's sequence number and action,
   signed over its sighash by at least `required_signatures` distinct approvers of the proposal, each
   checked with the ASM's own verifier (`reveal_carries_proposal`, `signed_by_quorum`). A mined transaction that does not is ignored, however low its block,
-  and the row stays in flight. A pair first reported after it was mined (the manual fallback,
+  and a stale row can be released if all its pairs are abandoned or foreign. A pair first reported after it was mined (the manual fallback,
   imported later) still counts: what it carries decides, not when it was registered.
 - **A failed pair falls back only to a live one.** A `failed` report for the pair the row tracks,
   when another pair is listed, sets the row back to the newest other pair that may still be on its
-  way, at `commit_broadcasted`, and clears the error. Only a pair whose commit the node answers is
-  nowhere — neither in its mempool nor in a block — is dead; a node that could not answer (a timeout,
-  an index still syncing) does not make a pair dead, since `failed` beside a live pair would stop its
+  way, at `commit_broadcasted`, and clears the error. A pair whose commit the node finds nowhere
+  is abandoned. An inconclusive lookup keeps the pair on its way, since `failed` beside a live pair would stop its
   watchers and reopen the authority's claim gate. With no other pair left, the row becomes `failed`,
   and a fresh claim may send again. A `failed` report never lists its pair: a pair that reached the
   orchestrator is listed already, and one whose pre-registration never landed was never broadcast.
@@ -529,10 +562,8 @@ acts on; the others are refused on the sequence number and cost only their fees.
   the device signed. The per-signer limit counts every pair listed, including a pre-registered pair
   whose broadcast the node refused: a signer whose sends failed three times cannot send this proposal
   again, and another signer has to. A bundle import reports with the importer's session: on an empty claim it tags the
-  row and lists the pair under the importer. Without `-txindex` the node cannot answer that a commit is nowhere, so a signer
-  whose pair was dropped cannot send another: when the row tracks a pair whose sender's desktop died
-  before broadcasting it and every other pair was dropped, only a signer who has sent no pair can move
-  the proposal until that desktop returns and reports `failed`.
+  row and lists the pair under the importer. If the node cannot establish absence,
+  a signer whose pair has dropped can remain blocked from registering another pair.
 - **Execution checks outside this contract.** The orchestrator does not yet ask the ASM whether a reveal executed.
   - The quorum check uses the proposal's approvers, not the role's `ThresholdConfig` in index order,
     so a member can get a reveal mined with approvals the ASM rejects, and it is confirmed.

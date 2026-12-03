@@ -41,6 +41,13 @@ pub(crate) trait ProposalRepository: Send + Sync {
     /// `Err(Conflict)` carries `AUTHORITY_IN_FLIGHT`.
     async fn claim_broadcast(&self, action_id: &ActionId) -> Result<Proposal, AppError>;
 
+    /// Set an observed broadcast to failed only if its approved row still matches the snapshot.
+    /// Return the current row even when a concurrent write prevented release.
+    async fn release_broadcast_if_unchanged(
+        &self,
+        observed: &Proposal,
+    ) -> Result<Option<Proposal>, AppError>;
+
     /// Register another signer's pair beside the one in flight and make it the pair the row
     /// tracks (`commit_broadcasted`, claim time now, error cleared) (#605).
     ///

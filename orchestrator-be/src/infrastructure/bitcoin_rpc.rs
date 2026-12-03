@@ -12,6 +12,11 @@ use crate::infrastructure::{http_client, rpc_timeout};
 pub(crate) trait BitcoinRpcClient: Send + Sync {
     async fn estimate_fee_rate_sats_per_vb(&self, target_blocks: u16) -> Result<u64, AppError>;
 
+    /// Whether absence lookups can rely on the node's transaction index and restored mempool.
+    async fn transaction_lookups_ready(&self) -> Result<bool, AppError> {
+        Ok(true)
+    }
+
     /// Return the block height at which `txid` was confirmed.
     ///
     /// Fails if the transaction is not yet in a block.
@@ -190,6 +195,16 @@ impl HttpBitcoinRpcClient {
 
 #[async_trait]
 impl BitcoinRpcClient for HttpBitcoinRpcClient {
+    async fn transaction_lookups_ready(&self) -> Result<bool, AppError> {
+        if self.txindex().await? != TxIndex::Synced {
+            return Ok(false);
+        }
+
+        let info = self.call("getmempoolinfo", json!([])).await?;
+
+        Ok(info.get("loaded").and_then(Value::as_bool) == Some(true))
+    }
+
     async fn estimate_fee_rate_sats_per_vb(&self, target_blocks: u16) -> Result<u64, AppError> {
         let result = self
             .call("estimatesmartfee", json!([target_blocks]))

@@ -3,7 +3,7 @@
 use crate::application::proposals::{
     broadcast_claim_allowed, broadcast_write_for_report, decide_additional_pair,
     exceeds_pair_limit, reports_tracked_pair, row_still_has_reveal, AdditionalPair,
-    BroadcastClaimFacts, AUTHORITY_IN_FLIGHT, PAIR_LIMIT_REACHED,
+    BroadcastClaimFacts, AUTHORITY_IN_FLIGHT, DROPPED_BUNDLE, PAIR_LIMIT_REACHED,
 };
 use crate::application::traits::ProposalRepository;
 use crate::domain::authority::Authority;
@@ -187,6 +187,38 @@ impl ProposalRepository for InMemoryProposalRepository {
         proposal.updated_at = now;
         proposal.broadcast_claimed_at = Some(now);
         Ok(proposal.clone())
+    }
+
+    async fn release_broadcast_if_unchanged(
+        &self,
+        observed: &Proposal,
+    ) -> Result<Option<Proposal>, AppError> {
+        let mut proposals = self
+            .proposals
+            .write()
+            .map_err(|_| AppError::Internal(anyhow::anyhow!("repo lock poisoned")))?;
+        let Some(current) = proposals.get_mut(&observed.action_id) else {
+            return Ok(None);
+        };
+
+        if current.status == ProposalStatus::Approved
+            && current.broadcast_status == observed.broadcast_status
+            && current.commit_txid == observed.commit_txid
+            && current.reveal_txid == observed.reveal_txid
+            && current.broadcast_claimed_at == observed.broadcast_claimed_at
+            && current.updated_at == observed.updated_at
+        {
+            apply_broadcast_status(
+                current,
+                BroadcastStatus::Failed,
+                None,
+                None,
+                None,
+                Some(DROPPED_BUNDLE),
+            );
+        }
+
+        Ok(Some(current.clone()))
     }
 
     async fn register_additional_pair(
