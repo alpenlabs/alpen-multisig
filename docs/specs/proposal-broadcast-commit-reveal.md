@@ -126,13 +126,15 @@ Request body:
 {
   "broadcastStatus": "commit_confirmed",
   "proposalStatus": null,
-  "commitTxid": "hex",
-  "revealTxid": null,
+  "commitTxid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "revealTxid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "broadcastError": null
 }
 ```
 
-- Desktop reports each phase after local Bitcoin steps.
+- Desktop reports each phase after local Bitcoin steps. A `proposalStatus` other than `enacted`
+  returns HTTP 400. A valid report for a non-approved proposal returns the current row with HTTP 200.
+  Enactment requires a confirmed reveal and the existing ASM check.
 - Returns updated `Proposal` JSON.
 
 ### 3) Read proposal status
@@ -368,6 +370,8 @@ settled by **one rule**, by asking every configured source whether it holds the 
 2. If a report names a reveal that is in a block but does not carry the proposal, then the report is refused and nothing is stored.
 3. If a row has been in flight for more than 10 minutes and the node answers, for every pair of the row, that the pair is abandoned or foreign (defined under commit 2), then the next read or claim sets the row to `failed`.
 4. If the node cannot answer, then no row is released and no row is confirmed.
+5. If a proposal is not approved, then a report changes nothing.
+6. If a report asks for a proposal status other than `enacted`, then the report is refused.
 
 Rows confirmed before this change are not re-checked. A chain reorganization after the write is not re-checked either.
 The production node supplies the decoded transaction. Only test doubles can return `tx: None`,
@@ -509,7 +513,8 @@ acts on; the others are refused on the sequence number and cost only their fees.
   row still tracks the reveal observed on that read (`confirm_tracked_reveal`); a pair registered in between
   waits for the next read. The activation height and the queue id come from the winner.
 - **Confirmation comes from the node.** On an unconfirmed row, the orchestrator checks a reported
-  reveal before storing the report. A mined foreign reveal gets HTTP 409 and no attempt is listed.
+  reveal before storing the report. A mined foreign reveal gets HTTP 409 and no attempt is listed,
+  including a different reveal reported for an already confirmed row.
   A `reveal_confirmed` report for the tracked pair (or a new pair on an empty row) records
   `reveal_broadcasted`. If the reported reveal is mined and carries the proposal, reconciliation
   selects the first mined pair. An unmined reveal or inconclusive lookup waits for a later read.
@@ -570,7 +575,6 @@ acts on; the others are refused on the sequence number and cost only their fees.
   - A reveal without the administration tag, or beyond `max_seqno_gap`, can be confirmed.
   - A read that cannot judge a reveal can still let the sweep retire the proposal.
   - A cancel of a target can lose the race against its target's read.
-
 
 ### Frontend (`desktop-app/src`)
 

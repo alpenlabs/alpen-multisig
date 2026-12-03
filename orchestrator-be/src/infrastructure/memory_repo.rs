@@ -300,7 +300,10 @@ impl ProposalRepository for InMemoryProposalRepository {
         let Some(proposal) = proposals.get_mut(action_id) else {
             return Ok(None);
         };
-        if (status != BroadcastStatus::RevealConfirmed || proposal.broadcast_status == status)
+        if proposal.status == ProposalStatus::Approved
+            && (proposal_status != Some(ProposalStatus::Enacted)
+                || proposal.broadcast_status == BroadcastStatus::RevealConfirmed)
+            && (status != BroadcastStatus::RevealConfirmed || proposal.broadcast_status == status)
             && reports_tracked_pair(reveal_txid, proposal.reveal_txid.as_deref())
         {
             if attempt
@@ -355,7 +358,10 @@ impl ProposalRepository for InMemoryProposalRepository {
                 | BroadcastStatus::RevealBroadcasted
                 | BroadcastStatus::Failed
         );
-        if !confirmable || !row_still_has_reveal(observed_reveal, proposal.reveal_txid.as_deref()) {
+        if proposal.status != ProposalStatus::Approved
+            || !confirmable
+            || !row_still_has_reveal(observed_reveal, proposal.reveal_txid.as_deref())
+        {
             return Ok(None);
         }
         proposal.broadcast_status = BroadcastStatus::RevealConfirmed;

@@ -36,3 +36,7 @@ paths:
 - Add integration tests for auth/session flows and multisig-scoped access control
 - Prefer deterministic serialization/hash fixtures for protocol payload compatibility checks
 - Keep observability structured (request IDs, authority scope, action IDs) without logging sensitive signing material
+
+## Broadcast coordination
+
+Preserve the six invariants in [One broadcast in flight per authority](../../docs/specs/proposal-broadcast-commit-reveal.md#one-broadcast-in-flight-per-authority-orchestrator-516) when changing broadcast claims, reports or reconciliation.

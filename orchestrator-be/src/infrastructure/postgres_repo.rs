@@ -663,7 +663,10 @@ impl ProposalRepository for PostgresProposalRepository {
         };
         let mut current = row_to_proposal_no_sigs(&row, action_id.0.clone())?;
         current.broadcast_attempts = load_broadcast_attempts(&mut *tx, &action_id.0).await?;
-        if (status == BroadcastStatus::RevealConfirmed && current.broadcast_status != status)
+        if current.status != ProposalStatus::Approved
+            || (proposal_status == Some(ProposalStatus::Enacted)
+                && current.broadcast_status != BroadcastStatus::RevealConfirmed)
+            || (status == BroadcastStatus::RevealConfirmed && current.broadcast_status != status)
             || !reports_tracked_pair(reveal_txid, current.reveal_txid.as_deref())
         {
             drop(tx);
@@ -745,7 +748,7 @@ impl ProposalRepository for PostgresProposalRepository {
                 reveal_txid = LOWER($3),
                 broadcast_error = NULL,
                 updated_at = NOW()
-            WHERE action_id = $1
+            WHERE action_id = $1 AND status = 'approved'
               AND broadcast_status IN (
                     'commit_broadcasted', 'commit_confirmed', 'reveal_broadcasted', 'failed'
                   )
@@ -1002,6 +1005,38 @@ mod tests {
         assert_eq!(current.updated_at, fresh.updated_at);
         assert!(current.commit_txid.is_none() && current.reveal_txid.is_none());
         assert!(current.broadcast_error.is_none());
+
+        // A report that read the fresh claim before expiry must also lose its write.
+        let expired = repo
+            .update_broadcast_status(
+                &action_id,
+                current.broadcast_status,
+                Some(ProposalStatus::Expired),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let after = repo
+            .update_reported_pair_status(
+                &action_id,
+                BroadcastStatus::CommitConfirmed,
+                None,
+                Some(COMMIT_B),
+                Some(REVEAL_B),
+                None,
+                Some(attempt(SIGNER_B, COMMIT_B, REVEAL_B)),
+                &[],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(after.status, ProposalStatus::Expired);
+        assert_eq!(after.updated_at, expired.updated_at);
+        assert_eq!(after.broadcast_attempts, expired.broadcast_attempts);
     }
 
     #[tokio::test]
