@@ -553,8 +553,8 @@ pub(crate) fn empty_claim_is_stale(
 /// If a report names a reveal that is in a block but does not carry the proposal, then the
 /// report is refused and nothing is stored. (`report_broadcast_progress`)
 /// If a row has been in flight for more than 10 minutes and the node answers, for every pair of
-/// the row, that the pair is abandoned or foreign (defined under commit 2), then the next read
-/// or claim sets the row to `failed`. (`release_abandoned_or_foreign_broadcast`)
+/// the row, that the pair is abandoned or foreign (see [`pair_is_abandoned_or_foreign`]), then
+/// the next read or claim sets the row to `failed`. (`release_abandoned_or_foreign_broadcast`)
 /// If the node cannot answer, then no row is released and no row is confirmed.
 /// (`release_abandoned_or_foreign_broadcast`, `first_mined_pair`)
 /// If a proposal is not approved, then a report changes nothing. (`report_broadcast_progress`)
@@ -1935,10 +1935,6 @@ pub(crate) async fn report_broadcast_progress(
     require_proposal_authority(&raw, session.authority)?;
     let proposal_status = requested_proposal_status(body.proposal_status.as_deref())?;
 
-    if raw.status != ProposalStatus::Approved {
-        return Ok(raw);
-    }
-
     // A malformed txid would be listed and then fail every node lookup, which holds back the
     // reconcile of every pair of the proposal (#605).
     if let Some(txid) = body.commit_txid.as_deref() {
@@ -1988,11 +1984,16 @@ pub(crate) async fn report_broadcast_progress(
         BroadcastStatus::CommitBroadcasted
             | BroadcastStatus::CommitConfirmed
             | BroadcastStatus::RevealBroadcasted
+            | BroadcastStatus::RevealConfirmed
     ) && (body.commit_txid.is_none() || body.reveal_txid.is_none())
     {
         return Err(AppError::BadRequest(format!(
             "{broadcast_status} requires both commit_txid and reveal_txid"
         )));
+    }
+
+    if raw.status != ProposalStatus::Approved {
+        return Ok(raw);
     }
 
     let confirmed = raw.broadcast_status == BroadcastStatus::RevealConfirmed;
@@ -2037,6 +2038,7 @@ pub(crate) async fn report_broadcast_progress(
     } else {
         broadcast_status
     };
+
     if proposal_status == Some(ProposalStatus::Enacted) {
         if raw.broadcast_status != BroadcastStatus::RevealConfirmed {
             return Err(AppError::Conflict(format!(
@@ -2089,6 +2091,7 @@ pub(crate) async fn report_broadcast_progress(
         )
         .await?
         .ok_or(AppError::NotFound)?;
+
     if updated.status != ProposalStatus::Approved {
         return Ok(updated);
     }
@@ -3972,6 +3975,25 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
+            for malformed in [
+                report("failed", Some("invalid"), None),
+                report("unknown", None, None),
+                report("reveal_confirmed", None, Some(REVEAL_A)),
+            ] {
+                let result = report_broadcast_progress(
+                    &repo,
+                    MOCK_MEMBERSHIP_URL,
+                    session_of(&sig_b()),
+                    &action_id,
+                    &NodeDown,
+                    NETWORK,
+                    malformed,
+                )
+                .await;
+
+                assert!(matches!(result, Err(AppError::BadRequest(_))));
+            }
+
             let mut request = report("failed", Some(COMMIT_A), Some(REVEAL_A));
             request.proposal_status = Some("enacted".into());
             let returned = report_broadcast_progress(
@@ -5691,6 +5713,7 @@ mod tests {
             "commit_broadcasted",
             "commit_confirmed",
             "reveal_broadcasted",
+            "reveal_confirmed",
         ] {
             for (commit, reveal) in [(None, None), (Some(COMMIT_A), None), (None, Some(REVEAL_A))] {
                 let error = report_broadcast_progress(
@@ -5708,6 +5731,47 @@ mod tests {
                 assert!(matches!(error, AppError::BadRequest(_)), "{error:?}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_confirmation_leaves_an_expired_empty_claim_available() {
+        let repo = new_repo();
+        let action_id = save_approved(&repo, 1).await;
+        let other = save_approved(&repo, 2).await;
+        let claimed_at = Some(stale_claim_time());
+        repo.stage_broadcast_claim(
+            &action_id,
+            BroadcastStatus::CommitBroadcasted,
+            None,
+            None,
+            claimed_at,
+            None,
+        )
+        .unwrap();
+        let before = repo.find_by_action_id(&action_id).await.unwrap().unwrap();
+
+        for (commit, reveal) in [(None, None), (None, Some(REVEAL_A)), (Some(COMMIT_A), None)] {
+            let result = report_broadcast_progress(
+                &repo,
+                MOCK_MEMBERSHIP_URL,
+                session_of(&sig_a()),
+                &action_id,
+                &NodeDown,
+                NETWORK,
+                report("reveal_confirmed", commit, reveal),
+            )
+            .await;
+            assert!(matches!(result, Err(AppError::BadRequest(_))));
+            let stored = repo.find_by_action_id(&action_id).await.unwrap().unwrap();
+            assert_eq!(stored.broadcast_status, before.broadcast_status);
+            assert_eq!(stored.broadcast_claimed_at, claimed_at);
+            assert_eq!(stored.updated_at, before.updated_at);
+            assert!(stored.commit_txid.is_none() && stored.reveal_txid.is_none());
+            assert!(stored.broadcast_attempts.is_empty());
+        }
+
+        let claimed = repo.claim_broadcast(&other).await.unwrap();
+        assert_eq!(claimed.broadcast_status, BroadcastStatus::CommitBroadcasted);
     }
 
     /// A report must name real txids: a malformed one would be listed and fail every lookup.
@@ -6787,6 +6851,25 @@ mod tests {
         let repo = new_repo();
         let action_id = stale_pair(&repo).await;
         let observed = repo.find_by_action_id(&action_id).await.unwrap().unwrap();
+        let claimed_at = Some(Utc::now());
+        repo.stage_broadcast_claim(
+            &action_id,
+            observed.broadcast_status,
+            observed.commit_txid.as_deref(),
+            observed.reveal_txid.as_deref(),
+            claimed_at,
+            observed.broadcast_error.as_deref(),
+        )
+        .unwrap();
+        let current = repo
+            .release_broadcast_if_unchanged(&observed)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.broadcast_status, observed.broadcast_status);
+        assert_eq!(current.broadcast_claimed_at, claimed_at);
+        assert_eq!(current.updated_at, observed.updated_at);
+
         repo.update_broadcast_status(&action_id, BroadcastStatus::Failed, None, None, None, None)
             .await
             .unwrap();

@@ -985,8 +985,25 @@ mod tests {
             .await
             .unwrap();
         let observed = repo.find_by_action_id(&action_id).await.unwrap().unwrap();
-        let released = repo
+        let claimed_at = sqlx::query_scalar::<_, chrono::DateTime<Utc>>(
+            "UPDATE proposals SET broadcast_claimed_at = NOW() WHERE action_id = $1 RETURNING broadcast_claimed_at",
+        )
+        .bind(&action_id.0)
+        .fetch_one(&repo.pool)
+        .await
+        .unwrap();
+        assert_ne!(Some(claimed_at), observed.broadcast_claimed_at);
+        let current = repo
             .release_broadcast_if_unchanged(&observed)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.broadcast_status, observed.broadcast_status);
+        assert_eq!(current.broadcast_claimed_at, Some(claimed_at));
+        assert_eq!(current.updated_at, observed.updated_at);
+
+        let released = repo
+            .release_broadcast_if_unchanged(&current)
             .await
             .unwrap()
             .unwrap();
