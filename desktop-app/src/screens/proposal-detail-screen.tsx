@@ -130,7 +130,7 @@ export function ProposalDetailScreen() {
 								onBroadcast={() => navigate(`/proposals/${actionId}/broadcast`)}
 								holdsBundle={holdsBundle}
 								onSendAdditionalPair={() => navigate(`/proposals/${actionId}/broadcast?pair=additional`)}
-								checkBundleActionId
+								checkBundleProposal
 								onPasteSignatures={handlePasteSignatures}
 								onManualExecute={() =>
 									navigate('/manual', {

@@ -1,18 +1,17 @@
 import { useState } from 'react'
 import { broadcastStatusSchema } from '@/api/ipc-schemas'
-import type { BroadcastStatus, ProposalStatus } from '@/api/proposals'
+import type { BroadcastStatus } from '@/api/proposals'
 import { resolveBroadcastStatus } from '@/api/proposals'
 import { SignerAdminId } from '@/components/signer-admin-id'
-import { importedTxid } from '@/domain/proposal-detail/model/imported-pair'
 import type { PastedSignature } from '@/domain/proposal-detail/model/pasted-signature'
+import {
+	parseBundleJson,
+	type ImportBroadcastState,
+	type ParseResult,
+	type ProposalIdentity,
+} from '../model/parse-bundle-json'
 
-export type ImportBroadcastState = {
-	namesProposal: boolean
-	broadcastStatus: Exclude<BroadcastStatus, 'idle' | 'failed'> | null
-	commitTxid: string | null
-	revealTxid: string | null
-	proposalStatus: ProposalStatus | null
-}
+export type { ImportBroadcastState } from '../model/parse-bundle-json'
 
 type Props = {
 	existingSignatures: Array<{ signerPubkey: string; signatureHex: string }>
@@ -20,120 +19,11 @@ type Props = {
 	existingRevealTxid: string | null
 	onImport: (newSigs: PastedSignature[], broadcastState: ImportBroadcastState) => void
 	onClose: () => void
-	/** When set, a bundle that names a different action id is refused instead of imported. */
-	expectedActionId?: string
+	/** When set, an object bundle must identify this proposal. */
+	expectedProposal?: ProposalIdentity
 }
-
-type ParseResult =
-	| {
-			ok: true
-			newSigs: PastedSignature[]
-			skipped: number
-			broadcastState: ImportBroadcastState
-	  }
-	| { ok: false; error: string }
 
 type VerifyState = { status: 'idle' } | { status: 'loading' } | { status: 'error'; message: string }
-
-const PROPOSAL_STATUSES: ProposalStatus[] = ['pending', 'approved', 'enacted', 'canceled', 'expired', 'superseded']
-
-function parseBundleJson(
-	raw: string,
-	existingSignatures: Array<{ signerPubkey: string; signatureHex: string }>,
-	existingCommitTxid: string | null,
-	existingRevealTxid: string | null,
-	expectedActionId?: string,
-): ParseResult {
-	let parsed: unknown
-	try {
-		parsed = JSON.parse(raw)
-	} catch {
-		return { ok: false, error: 'Invalid JSON — paste a proposal bundle or signatures array.' }
-	}
-
-	let candidates: unknown[] = []
-	let namesProposal = false
-	let broadcastStatus: ImportBroadcastState['broadcastStatus'] = null
-	let commitTxid: string | null = null
-	let revealTxid: string | null = null
-	let proposalStatus: ProposalStatus | null = null
-
-	if (Array.isArray(parsed)) {
-		candidates = parsed
-	} else if (typeof parsed === 'object' && parsed !== null) {
-		const obj = parsed as Record<string, unknown>
-		if (!Array.isArray(obj['signatures'])) {
-			return { ok: false, error: 'Expected a signatures array or an object with a "signatures" field.' }
-		}
-		candidates = obj['signatures'] as unknown[]
-
-		const actionIds = [obj['actionId'], obj['action_id']].filter(
-			(actionId) => actionId !== undefined && actionId !== null,
-		)
-
-		if (
-			expectedActionId !== undefined &&
-			actionIds.some(
-				(actionId) => typeof actionId !== 'string' || actionId.toLowerCase() !== expectedActionId.toLowerCase(),
-			)
-		) {
-			return { ok: false, error: 'This bundle belongs to a different proposal.' }
-		}
-
-		namesProposal = expectedActionId !== undefined && 0 < actionIds.length
-		const bundleStatus = broadcastStatusSchema.safeParse(obj['broadcastStatus'] ?? obj['broadcast_status'])
-
-		if (bundleStatus.success && bundleStatus.data !== 'idle' && bundleStatus.data !== 'failed') {
-			broadcastStatus = bundleStatus.data
-		}
-
-		// Keep both bundle TXIDs for verification, even if the row already has them.
-		commitTxid = importedTxid(obj['commitTxid'] ?? obj['commit_txid'], existingCommitTxid, broadcastStatus !== null)
-		revealTxid = importedTxid(obj['revealTxid'] ?? obj['reveal_txid'], existingRevealTxid, broadcastStatus !== null)
-
-		// Parse proposal status
-		const rawStatus = obj['status']
-		if (typeof rawStatus === 'string' && (PROPOSAL_STATUSES as string[]).includes(rawStatus)) {
-			proposalStatus = rawStatus as ProposalStatus
-		}
-	} else {
-		return { ok: false, error: 'Unrecognized format — paste a proposal bundle or signatures array.' }
-	}
-
-	const validSigs: PastedSignature[] = []
-	for (const item of candidates) {
-		const entry = item as Record<string, unknown>
-		if (
-			typeof item === 'object' &&
-			item !== null &&
-			typeof entry['signerPubkey'] === 'string' &&
-			typeof entry['signatureHex'] === 'string'
-		) {
-			validSigs.push({
-				signerPubkey: entry['signerPubkey'] as string,
-				signatureHex: entry['signatureHex'] as string,
-			})
-		}
-	}
-
-	if (validSigs.length === 0 && broadcastStatus === null && commitTxid === null && revealTxid === null) {
-		return {
-			ok: false,
-			error: 'No valid signatures found and no new broadcast state detected. Nothing to sync.',
-		}
-	}
-
-	const existingKeys = new Set(existingSignatures.map((s) => s.signerPubkey.toLowerCase()))
-	const newSigs = validSigs.filter((s) => !existingKeys.has(s.signerPubkey.toLowerCase()))
-	const skipped = validSigs.length - newSigs.length
-
-	return {
-		ok: true,
-		newSigs,
-		skipped,
-		broadcastState: { namesProposal, broadcastStatus, commitTxid, revealTxid, proposalStatus },
-	}
-}
 
 const BROADCAST_LABELS: Record<BroadcastStatus, string> = {
 	idle: 'Idle',
@@ -150,7 +40,7 @@ export function ImportBundleModal({
 	existingRevealTxid,
 	onImport,
 	onClose,
-	expectedActionId,
+	expectedProposal,
 }: Props) {
 	const [raw, setRaw] = useState('')
 	const [parseResult, setParseResult] = useState<ParseResult | null>(null)
@@ -172,7 +62,7 @@ export function ImportBundleModal({
 		if (raw.trim().length === 0) return
 		setVerifyState({ status: 'idle' })
 		setVerifiedStatus(null)
-		setParseResult(parseBundleJson(raw, existingSignatures, existingCommitTxid, existingRevealTxid, expectedActionId))
+		setParseResult(parseBundleJson(raw, existingSignatures, existingCommitTxid, existingRevealTxid, expectedProposal))
 	}
 
 	async function handleVerifyOnBitcoin() {
@@ -230,9 +120,7 @@ export function ImportBundleModal({
 
 				<textarea
 					className="h-40 w-full resize-none rounded-xl border border-[#e5e7eb] bg-bg-base px-4 py-3 font-mono text-label text-[#0a0a0a] outline-none transition focus:border-[#0a0a0a] focus:bg-white"
-					placeholder={
-						'Paste JSON bundle here…\n{ "signatures": [...], "broadcastStatus": "reveal_confirmed", "commitTxid": "…" }'
-					}
+					placeholder="Paste a JSON proposal bundle or its signatures list here…"
 					value={raw}
 					onChange={(e) => handleChange(e.target.value)}
 					spellCheck={false}

@@ -9,11 +9,11 @@ import { isTerminalProposalStatus } from '@/lib/proposal-status'
 type Props = {
 	proposal: Proposal
 	onPasteSignatures?: (signatures: PastedSignature[], broadcastState: ImportBroadcastState) => void
-	/** Refuse a pasted bundle that names a different action id than `proposal`. */
-	checkBundleActionId?: boolean
+	/** Require object bundles to identify the displayed proposal. */
+	checkBundleProposal?: boolean
 }
 
-export function ProposalBundleActions({ proposal, onPasteSignatures, checkBundleActionId = false }: Props) {
+export function ProposalBundleActions({ proposal, onPasteSignatures, checkBundleProposal = false }: Props) {
 	const [bundleCopied, setBundleCopied] = useState(false)
 	const [bundleDownloaded, setBundleDownloaded] = useState(false)
 	const [showImportModal, setShowImportModal] = useState(false)
@@ -97,7 +97,11 @@ export function ProposalBundleActions({ proposal, onPasteSignatures, checkBundle
 					existingRevealTxid={proposal.revealTxid ?? null}
 					onImport={onPasteSignatures}
 					onClose={() => setShowImportModal(false)}
-					expectedActionId={checkBundleActionId ? proposal.actionId : undefined}
+					expectedProposal={
+						checkBundleProposal
+							? { actionHex: proposal.actionHex, seqNo: proposal.seqNo, authority: proposal.authority }
+							: undefined
+					}
 				/>
 			)}
 		</>
