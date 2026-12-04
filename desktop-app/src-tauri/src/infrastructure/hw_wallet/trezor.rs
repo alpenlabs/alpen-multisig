@@ -599,6 +599,24 @@ pub fn get_account_xpub(path: &str, network: Network) -> Result<String, String> 
     Ok(xpub.to_string())
 }
 
+/// Reads the account xpub and root fingerprint from one locked device connection.
+///
+/// Keeping both reads on the same [`TrezorDevice`] prevents session initialization from
+/// combining key material from different devices or passphrase wallets between IPC calls.
+pub fn get_account_identity(path: &str, network: Network) -> Result<(String, u32), String> {
+    let derivation_path = parse_path(path)?;
+    let mut trezor = open_trezor()?;
+    let xpub = resolve(get_xpub(
+        &mut trezor,
+        &derivation_path,
+        InputScriptType::SPENDTAPROOT,
+        trezor_coin_network(network),
+        false,
+    )?)?;
+    let master_fingerprint = read_root_fingerprint(&mut trezor)?;
+    Ok((xpub.to_string(), master_fingerprint))
+}
+
 /// Returns the master fingerprint (first 4 bytes of hash160 of master public key) from the Trezor.
 /// Obtained by requesting the master xpub at path `m/` and reading the root_fingerprint from the response.
 pub fn get_master_fingerprint() -> Result<u32, String> {

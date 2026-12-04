@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { walletSessionInit, walletSessionInitWatchOnly } from '@/api/admin-wallet'
+import { walletSessionInit, walletSessionInitHardware } from '@/api/admin-wallet'
 import { initAdminWalletForAdapter } from '@/contexts/session-provider-vendor-branch'
 import type { WalletAdapter } from '@/wallet/types'
 
@@ -19,7 +19,7 @@ export function useEnsureAdminWalletSession(adapter: WalletAdapter): UseEnsureAd
 	const [attempt, setAttempt] = useState(0)
 
 	useEffect(() => {
-		void initAdminWalletForAdapter(adapter, walletSessionInitWatchOnly, walletSessionInit).then((result) => {
+		void initAdminWalletForAdapter(adapter, walletSessionInitHardware, walletSessionInit).then((result) => {
 			if (!result.ok) {
 				console.warn('[admin-wallet] ensure session on mount failed:', result.error)
 			}

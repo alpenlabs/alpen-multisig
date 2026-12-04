@@ -117,6 +117,18 @@ impl HwDeviceType {
         }
     }
 
+    /// Reads the account xpub and fingerprint atomically from one locked device connection.
+    pub fn get_account_identity(
+        self,
+        path: &str,
+        network: Network,
+    ) -> Result<(String, u32), String> {
+        match self {
+            HwDeviceType::Trezor => trezor::get_account_identity(path, network),
+            HwDeviceType::Ledger => ledger::get_account_identity(path),
+        }
+    }
+
     /// Renders the address at `derivation_path` on the device and returns the exact
     /// string the device displayed, so the caller can compare it with what the app shows.
     pub fn verify_address(

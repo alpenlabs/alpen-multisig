@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
-import { verifyAddressOnDevice } from '@/api/admin-wallet'
-import type { HwDeviceType, VerifyScriptType } from '@/api/admin-wallet'
+import { verifyAddressOnDevice, verifyAdminWalletReceiveAddress } from '@/api/admin-wallet'
+import type { HwDeviceType } from '@/api/admin-wallet'
 import { matchesDeviceAddress } from '@/lib/admin-id'
 
 export type VerifyOnDeviceState =
@@ -14,15 +14,18 @@ export type VerifyOnDeviceState =
 
 type Params = {
 	deviceType: HwDeviceType
-	network: string
 	/** When set, the address the device shows is compared against this value. */
 	expectedAddress?: string
 }
 
+export type VerifyOnDeviceRequest =
+	| { kind: 'address'; derivationPath: string; network: string; scriptType: 'p2wpkh' }
+	| { kind: 'admin-wallet-receive'; index: number }
+
 type UseVerifyOnDeviceReturn = {
 	state: VerifyOnDeviceState
-	/** Prompts the connected device to display the address at `derivationPath`. */
-	verify(derivationPath: string, scriptType: VerifyScriptType): Promise<void>
+	/** Prompts the connected device through the boundary appropriate for this address. */
+	verify(request: VerifyOnDeviceRequest): Promise<void>
 	reset(): void
 }
 
@@ -34,13 +37,21 @@ type UseVerifyOnDeviceReturn = {
  * `mismatch` instead of silently reading as success. A device rejection or timeout
  * lands on `failed`. Presentation only — never touches signing material.
  */
-export function useVerifyOnDevice({ deviceType, network, expectedAddress }: Params): UseVerifyOnDeviceReturn {
+export function useVerifyOnDevice({ deviceType, expectedAddress }: Params): UseVerifyOnDeviceReturn {
 	const [state, setState] = useState<VerifyOnDeviceState>({ status: 'idle' })
 
 	const verify = useCallback(
-		async (derivationPath: string, scriptType: VerifyScriptType) => {
+		async (request: VerifyOnDeviceRequest) => {
 			setState({ status: 'verifying' })
-			const result = await verifyAddressOnDevice({ derivationPath, deviceType, scriptType, network })
+			const result =
+				request.kind === 'admin-wallet-receive'
+					? await verifyAdminWalletReceiveAddress(request.index)
+					: await verifyAddressOnDevice({
+							derivationPath: request.derivationPath,
+							deviceType,
+							scriptType: request.scriptType,
+							network: request.network,
+						})
 			if (!result.ok) {
 				setState({ status: 'failed', message: result.error })
 				return
@@ -53,7 +64,7 @@ export function useVerifyOnDevice({ deviceType, network, expectedAddress }: Para
 			}
 			setState({ status: 'verified', address: shown })
 		},
-		[deviceType, network, expectedAddress],
+		[deviceType, expectedAddress],
 	)
 
 	const reset = useCallback(() => setState({ status: 'idle' }), [])

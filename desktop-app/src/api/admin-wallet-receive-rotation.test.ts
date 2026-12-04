@@ -17,7 +17,7 @@ const calls: Array<{ cmd: string; args: unknown }> = []
 	},
 }
 
-const { nextAdminWalletReceiveAddress } = await import('./admin-wallet.ts')
+const { nextAdminWalletReceiveAddress, verifyAdminWalletReceiveAddress } = await import('./admin-wallet.ts')
 
 assert.equal(typeof nextAdminWalletReceiveAddress, 'function', 'nextAdminWalletReceiveAddress must be exported')
 
@@ -32,6 +32,12 @@ if (result.ok) {
 	assert.equal(result.data.isUsed, false)
 }
 console.log('admin-wallet-receive-rotation: command name + args OK')
+
+await verifyAdminWalletReceiveAddress(7)
+const verifyCall = calls[calls.length - 1]
+assert.equal(verifyCall.cmd, 'admin_wallet_verify_receive_address')
+assert.deepEqual(verifyCall.args, { index: 7 }, 'receive verification accepts only the wallet child index')
+console.log('admin-wallet-receive-rotation: verification is session bound OK')
 
 // The hook must be exported from the hooks barrel.
 const hooks = await import('@/domain/admin-wallet/hooks/index.ts')

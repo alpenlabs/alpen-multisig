@@ -4,18 +4,10 @@ import { useVerifyOnDevice } from '../hooks/use-verify-on-device'
 import { verifyOnDeviceAppearance, verifyOnDeviceClassName } from '../model/verify-on-device-appearance'
 import { deviceCopy } from '@/lib/device-copy'
 
-export type VerifyOnDeviceButtonProps = {
+type VerifyOnDeviceButtonBaseProps = {
 	deviceType: HwDeviceType
-	network: string
-	derivationPath: string
-	scriptType: VerifyScriptType
 	/** Short label of what is being verified (e.g. 'receive address', 'Admin ID'). */
 	subject: string
-	/**
-	 * Address the app expects the device to render. When set, the address the device
-	 * actually shows is compared against it and a difference is surfaced as an alarm.
-	 */
-	expectedAddress?: string
 	/** Idle label. Defaults to the compact wording used beside a receive address. */
 	label?: string
 	/**
@@ -26,6 +18,32 @@ export type VerifyOnDeviceButtonProps = {
 	variant?: 'chip' | 'primary'
 }
 
+type GenericAddressVerificationProps = {
+	network: string
+	derivationPath: string
+	scriptType: Extract<VerifyScriptType, 'p2wpkh'>
+	expectedAddress?: string
+	receiveIndex?: never
+}
+
+type ReceiveAddressVerificationProps = {
+	receiveIndex: number
+	/** Defense in depth after the native session-script comparison succeeds. */
+	expectedAddress: string
+	network?: never
+	derivationPath?: never
+	scriptType?: never
+}
+
+export type VerifyOnDeviceButtonProps = VerifyOnDeviceButtonBaseProps &
+	(GenericAddressVerificationProps | ReceiveAddressVerificationProps)
+
+function isReceiveAddressVerification(
+	props: VerifyOnDeviceButtonProps,
+): props is VerifyOnDeviceButtonBaseProps & ReceiveAddressVerificationProps {
+	return props.receiveIndex !== undefined
+}
+
 /**
  * Verify-on-device affordance (Phase 8, PRD §4.2 / §4.3.4.2): asks the connected
  * device to display the address so the signer can compare it on the device screen.
@@ -33,20 +51,21 @@ export type VerifyOnDeviceButtonProps = {
  * device rendered a different address than the app expected, which is a security
  * alarm, not a transport error. Never renders signing material.
  */
-export function VerifyOnDeviceButton({
-	deviceType,
-	network,
-	derivationPath,
-	scriptType,
-	subject,
-	expectedAddress,
-	label = 'Verify on device',
-	variant = 'chip',
-}: VerifyOnDeviceButtonProps) {
-	const { state, verify } = useVerifyOnDevice({ deviceType, network, expectedAddress })
+export function VerifyOnDeviceButton(props: VerifyOnDeviceButtonProps) {
+	const { deviceType, subject, expectedAddress, label = 'Verify on device', variant = 'chip' } = props
+	const { state, verify } = useVerifyOnDevice({ deviceType, expectedAddress })
 
 	function handleVerify() {
-		void verify(derivationPath, scriptType)
+		if (isReceiveAddressVerification(props)) {
+			void verify({ kind: 'admin-wallet-receive', index: props.receiveIndex })
+			return
+		}
+		void verify({
+			kind: 'address',
+			derivationPath: props.derivationPath,
+			network: props.network,
+			scriptType: props.scriptType,
+		})
 	}
 
 	// A confirmed verification ends green, like the certificate's `Signed` chip — but it stays a
