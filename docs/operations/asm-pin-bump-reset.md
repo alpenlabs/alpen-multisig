@@ -63,8 +63,8 @@ For a deployment with history worth keeping, mark instead of truncating, and rec
 boundary so the rows are never re-decoded:
 
 ```sql
-UPDATE proposals SET proposal_status = 'expired'
-WHERE proposal_status IN ('pending', 'approved');
+UPDATE proposals SET status = 'expired'
+WHERE status IN ('pending', 'approved');
 ```
 
 ### 2. ASM runner binary and its database

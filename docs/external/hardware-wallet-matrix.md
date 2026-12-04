@@ -6,15 +6,15 @@
 
 The Strata Multisig application supports hardware wallets that provide the following capabilities required by the Strata/Alpen protocol:
 
-- **Taproot key derivation** — BIP-86 compliant derivation path `m/86'/0'/73'/0/n`
-- **Raw ECDSA signing** — secp256k1 signatures over SPS-65 sighash (no Bitcoin message prefix)
+- **Key derivation** — BIP-84 for the Admin ID (`m/84'/{0|1}'/73'/0/0`) and BIP-86 Taproot for the Admin Wallet (`m/86'/{0|1}'/73'`)
+- **Message signing** — standard Bitcoin `signMessage` (BIP-137) over a human-readable message
 - **On-device display** — Signer must review action details before signing
 - **HID interface** — USB communication for desktop integration
 
 ## Out of scope: `block_payout` `AdminBurn`
 
-The Supported rows below cover the flows this application signs today: taproot key-path spends and raw ECDSA
-message signing (SPS-65). They do not cover a Payout Administrator signing the bridge `AdminBurn` leaf.
+The Supported rows below cover the flows this application signs today: taproot key-path spends and Bitcoin
+message signing. They do not cover a Payout Administrator signing the bridge `AdminBurn` leaf.
 
 That leaf is a taproot script-path spend. Desk research on 2026-10-07 found that stock Trezor firmware, including
 Safe 7 at core 2.12.5, and the Ledger Bitcoin app through 2.5.1 (with or without miniscript) cannot sign it. An
@@ -29,13 +29,15 @@ admin can still sign the same leaf with software keys. The disassembled script a
 |-------|--------|-------|
 | Trezor Model T | **Supported** | Full Taproot support, on-device display, message signing |
 | Trezor Safe 3 | **Supported** | Full Taproot support, on-device display, message signing |
+| Trezor Safe 5 | **Expected to work** | Same USB interface and protocol as Safe 3; not separately tested |
+| Trezor Safe 7 | **Supported** | Connects over the Trezor Host Protocol (THP). The first connection in each app run shows a 6-digit code on the device; type it into the app to pair |
 | Trezor One | **Not supported** | Lacks Taproot support |
 
 **Trezor Integration:**
 - Connected via USB HID
-- Firmware version 2.6.0 or later recommended for full Taproot support
+- Firmware version 2.6.0 or later recommended for full Taproot support (not checked by the app)
 - On-device verification of addresses and transaction details
-- Raw ECDSA signing for SPS-65 protocol compliance
+- Signs with Bitcoin `signMessage`
 
 ### Ledger
 
@@ -52,7 +54,7 @@ admin can still sign the same leaf with software keys. The disassembled script a
   the application speaks (earlier 2.0.x apps use a legacy protocol; see the app's
   [changelog](https://github.com/LedgerHQ/app-bitcoin-new/blob/develop/CHANGELOG.md))
 - On-device verification of addresses and transaction details
-- Raw ECDSA signing for SPS-65 protocol compliance
+- Signs with Bitcoin `signMessage`
 
 **Ledger app per network:** each Ledger app only accepts keys for its own coin type, so the app must
 match the network.
@@ -108,7 +110,7 @@ open cannot be picked up by whoever uses the machine next.
 **Model support**
 
 On-device passphrase entry needs a device keypad. Every supported model has one (Model T,
-Safe 3, Safe 5). Trezor One does not — and is not supported by this app for other reasons (no
+Safe 3, Safe 5, Safe 7). Trezor One does not — and is not supported by this app for other reasons (no
 Taproot); if one is connected with a passphrase enabled, the app says so rather than failing
 with a protocol error.
 
@@ -131,35 +133,22 @@ offer.
 
 ## Signing Format
 
-The application uses **raw ECDSA** over the SPS-65 sighash, which differs from standard Bitcoin message signing (BIP-137). This is required because the Strata/Alpen protocol expects bare ECDSA signatures without the Bitcoin-specific prefix.
+Devices sign with standard Bitcoin message signing (`signMessage`, BIP-137). The message is the canonical, human-readable text the ASM defines for each action (`SigningMessage::for_action`). It names the action, its parameters, the sequence number and the network (`Network:` line), so the signer can read what they approve on the device. Signatures are 65-byte recoverable signatures, checked against the signer's P2WPKH Admin ID.
 
-**Sighash computation:**
-```
-sighash = SHA256(
-    SHA256(tag)           ← 32 bytes, tag = "strata/admin/<type_name>"
-    ‖ seqno_be            ← 8 bytes, big-endian u64
-    ‖ sighash_payload     ← variable, encoded action-specific data
-)
-```
-
-Both Trezor and Ledger devices support this signing mode through their message signing capabilities.
+The exact message format per action, and how to check its SHA-256 yourself, are in [Verifying What You Sign](./verifying-what-you-sign.md).
 
 ## Address Derivation
 
-All hardware wallets use the same derivation path for the Alpen/Strata multisig:
+Each signer uses two keys from the same seed:
 
-```
-m/86'/0'/73'/0/n
-```
+| Key | Purpose | Path (Trezor, all networks; Ledger on mainnet) | Path (Ledger on Local, testnet, signet) |
+|---|---|---|---|
+| **Admin ID** | Signs governance actions and session challenges. It is the signer's identity in the multisig. | `m/84'/0'/73'/0/0` (BIP-84, P2WPKH) | `m/84'/1'/73'/0/0` |
+| **Admin Wallet** | Pays broadcast fees (commit funding). | `m/86'/0'/73'` account (BIP-86, Taproot) | `m/86'/1'/73'` account |
 
-Where:
-- `86'` — BIP-86 Taproot account (hardened)
-- `0'` — Coin type for Bitcoin (hardened)
-- `73'` — Alpen/Strata account (hardened)
-- `0` — Change index
-- `n` — Address index (0-19 for the first 20 addresses)
+Path components: `84'` / `86'` is the BIP purpose, `0'` / `1'` the coin type, and `73'` the Alpen/Strata account. Ledger uses coin type `1'` off mainnet because the Bitcoin Test app only accepts it (see [Ledger app per network](#ledger)); Trezor uses `0'` everywhere.
 
-The application displays the first 20 addresses from this path, and users can verify each address on their hardware wallet screen.
+The Admin ID is a single address, not a range. Verify it on the device as described in [Verifying the Admin ID](#verifying-the-admin-id).
 
 ## Device Verification
 
@@ -223,8 +212,11 @@ disabled with the reason — there is no device screen to compare against.
 |--------|------------------|---------------------|
 | Trezor Model T | 2.6.0 | Latest stable |
 | Trezor Safe 3 | 2.6.0 | Latest stable |
+| Trezor Safe 7 | — | Latest stable |
 | Ledger Nano X | 2.1.0 (Bitcoin / Bitcoin Test app) | Latest stable |
 | Ledger Nano S Plus | 2.1.0 (Bitcoin / Bitcoin Test app) | Latest stable |
+
+The app enforces the Ledger minimum: it refuses a Bitcoin or Bitcoin Test app older than 2.1.0. The Trezor minimums are recommendations; the app does not read the firmware version, and it does not block a Trezor One by model.
 
 ## Troubleshooting
 
@@ -246,15 +238,15 @@ disabled with the reason — there is no device screen to compare against.
 ### Signing Fails
 
 - Ensure firmware is up to date
-- Verify that the device supports Taproot (BIP-86)
-- Check that the Bitcoin app (Ledger) or firmware (Trezor) supports raw message signing
+- Verify that the device supports Taproot (BIP-86), needed for the Admin Wallet
+- On a Trezor Safe 7, check the pairing code was entered for this app run
 - Ensure the device is unlocked and ready to sign
 
 ### Address Mismatch
 
 - If the address shown in the application does not match the device display, **do not sign**
 - Disconnect and reconnect the device
-- Verify the derivation path is correct: `m/86'/0'/73'/0/n`
+- Verify the derivation paths match [Address Derivation](#address-derivation): the Admin ID is `m/84'/{0|1}'/73'/0/0`
 - Contact support if the issue persists
 
 ## Related Documents

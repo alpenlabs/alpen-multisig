@@ -4,9 +4,10 @@ Written for [#402](https://github.com/wakeuplabs-io/alpen-multisig/issues/402) s
 confirm, without trusting the application, that the message their hardware signer is about to sign is
 the governance action they intended.
 
-> **Pending review.** SPS-65 has no public specification to reference, so the message format below is
-> documented from the ASM source at the revision this release pins
-> (`e0461f8f520e9be814541d1f76fb961fd847e4ae`). Confirm it before treating it as canonical.
+> SPS-65 has no public specification to reference, so the message format below is documented from
+> the ASM source at the revision this release pins: `v0.5.0-rc.1`
+> (`7ada090580ac12af9cd411254415090725efcec1`), `SigningMessage::for_action`. Checked against that
+> source on 2026-12-04. Check it again after any ASM pin bump.
 
 ## The short version
 

@@ -4,45 +4,52 @@ This document provides a comprehensive technical assessment of the Strata Multis
 
 ## 1. Alpen Protocol Integration Assessment
 
-The Alpen/Strata ecosystem publishes its protocol types as Rust crates that define the canonical SSZ encoding, sighash computation, and transaction format required by the onchain State Machine (ASM).
+The Alpen/Strata ecosystem publishes its protocol types as Rust crates that define the canonical SSZ encoding, signing message, and transaction format required by the onchain State Machine (ASM). This application pins them at `alpenlabs/asm` `v0.5.0-rc.1` (see [Alpen Protocol Dependencies and Upgrades](./alpen-protocol-dependencies.md)).
 
-The central constraint of this integration is **SSZ serialization compatibility**. The canonical wire format for `MultisigAction`, `SignedPayload`, and all admin transaction types must match, byte-for-byte, what the ASM onchain subprotocol expects. A single discriminant, field-ordering, or sighash-tag difference produces a transaction the ASM will reject.
+The central constraint of this integration is **SSZ serialization compatibility**. The canonical wire format for `MultisigAction`, `SignedPayload`, and all admin transaction types must match, byte-for-byte, what the ASM onchain subprotocol expects. A single discriminant, field-ordering, or signing-message difference produces a transaction the ASM will reject.
 
 ### 1.1 Core Protocol Crates
 
 The system depends on a set of non-replaceable Alpen protocol crates:
 
-- `strata-asm-txs-admin` — action model and sighash computation
-- `strata-crypto` — signature validation and threshold logic
-- `strata-asm-params` — role definitions
-- `strata-l1-txfmt` — SPS-50 transaction parsing
+- `strata-asm-txs-admin` (published as `strata-asm-proto-admin-txs`) — action model (`MultisigAction`, `UpdateAction`) and the signing message
+- `strata-asm-admin-threshold-sig`, `strata-crypto` — signature validation and threshold logic
+- `strata-asm-params` — role definitions and ASM parameters
+- `strata-l1-txfmt`, `strata-l1-envelope-fmt` — SPS-50 header and SPS-51 envelope
 - `ssz` — serialization layer
 
 These crates are tightly coupled to the protocol and must match upstream byte-for-byte.
 
 ### 1.2 Implemented Update Types
 
-The `AdminTxType` enum defines the supported update types:
+Actions are `MultisigAction` values: either `Update(UpdateAction)` or `Cancel`. The application builds, signs, broadcasts and tracks to enactment these variants:
 
-| Update Type | Authority | Execution |
-|-------------|-----------|-----------|
-| Strata Administrator Signer update | Strata Admin | Queued (~2016 blocks) |
-| Strata verification key update | Strata Admin | Queued |
-| Operator update | Strata Admin | Queued |
-| Sequencer Manager Signer update | Sequencer Manager | Queued |
-| Sequencer update | Sequencer Manager | Immediate |
-| Cancel action | Admin / Sequencer Manager | Consumes a seqno; removes a queued update |
+| `UpdateAction` variant | Update type | Authority |
+|------------------------|-------------|-----------|
+| `StrataAdminMultisig` | Strata Administrator signer update | Strata Admin |
+| `OlStfVk` | Strata verification key update | Strata Admin |
+| `OperatorSet` | Operator update | Strata Admin |
+| `StrataSecurityCouncilMultisig` | Security Council signer update | Strata Admin |
+| `SafeHarborAddress` | Safe Harbor address update | Strata Admin |
+| `StrataSeqManagerMultisig` | Sequencer Manager signer update | Sequencer Manager |
+| `Sequencer` | Sequencer update | Sequencer Manager |
+| `AlpenAdminMultisig` | Alpen Administrator signer update | Alpen Admin |
+| `EeStfVk` | Alpen Administrator VK update | Alpen Admin |
+| `Defcon` | Defcon 1 and Defcon 3 | Security Council |
 
-### 1.3 Update Types Not Yet Built
+`Cancel` consumes a sequence number and removes a queued update of the same authority.
 
-**Partially supported:**
-- Alpen Administrator VK update (`EeStfVk`) — Action encoding and signing supported; enactment detection on ASM not yet implemented. Signer updates (`AlpenAdminMultisigUpdate`) are fully supported.
+Whether an update is queued or applies at once comes from its confirmation depth in the ASM parameters. Updates with depth 0, such as Sequencer Manager updates and Defcon 1, apply in the block the reveal is mined and cannot be cancelled.
+
+`AsmStfVk` is deliberately not supported: the codec rejects it.
+
+### 1.3 Update Types Not Built
 
 **Withdrawn:**
 - Soft bridge update and hard bridge update — no longer relevant concepts; they have no counterpart upstream at any revision.
 
-**Separate protocol:**
-- `block_payout` — This is a native Bitcoin UTXO spend requiring PSBT construction, bridge script knowledge, and Bitcoin RPC integration. It operates independently from the admin subprotocol.
+**Not implemented (UI mock only):**
+- `block_payout` — a native Bitcoin UTXO spend of the bridge's AdminBurn taproot script, independent of the admin subprotocol. The ASM defines no Payout Administrator role, and no stock Ledger or Trezor can sign that script path. The app ships its screens as a mock with sample data.
 
 ### 1.4 Coverage Summary
 
@@ -50,9 +57,9 @@ The `AdminTxType` enum defines the supported update types:
 |-----------|------------------------|
 | Strata Sequencer Manager | 2/2 |
 | Strata Administrator | 5/5 (signer, VK, operator, Security Council signer, Safe Harbor address) |
-| Alpen Administrator | 1/2 (signer supported; VK update pending enactment detection) |
+| Alpen Administrator | 2/2 (signer, VK update) |
 | Security Council | 2/2 (Defcon 1; Defcon 3, with its cancel) |
-| Payout Administrator | Separate protocol implementation |
+| Payout Administrator | Not implemented (UI mock only) |
 
 ## 2. Hardware Wallet Compatibility
 
@@ -62,21 +69,25 @@ Hardware wallet integration supports the required signing operations for the mul
 
 | Capability | Protocol Requirement |
 |------------|---------------------|
-| Taproot key derivation | `m/86'/0'/73'/0/n` (first 20 addresses) — BIP-86 |
-| secp256k1 ECDSA signing | SPS-65 raw sighash (no prefix) |
-| On-device payload display | Signer must review action before signing |
+| Admin ID key | BIP-84 P2WPKH at `m/84'/0'/73'/0/0` (`m/84'/1'/73'/0/0` on a Ledger off mainnet) |
+| Admin Wallet key | BIP-86 Taproot account at `m/86'/0'/73'` (`m/86'/1'/73'` on a Ledger off mainnet), for fee funding |
+| Message signing | Bitcoin `signMessage` (BIP-137), recoverable 65-byte signatures |
+| On-device payload display | Signer must review the action before signing |
 
 ### 2.2 Signing Format
 
-The system uses raw ECDSA over the SPS-65 sighash with no prefix. This differs from standard Bitcoin message signing (BIP-137), which applies a prefix before hashing.
+Signers sign the ASM's canonical, human-readable signing message for the action (`SigningMessage::for_action(action, seqno, network)`) with standard Bitcoin message signing. The message names the action, its parameters, the sequence number and the network (`Network:` line), and lists signers by their bech32 address. The device therefore shows readable text, not an opaque hash. Signatures are checked against the signer's P2WPKH Admin ID.
+
+The exact format per action is in [Verifying What You Sign](./verifying-what-you-sign.md).
 
 ### 2.3 Supported Devices
 
-The system supports all hardware wallets that provide:
-- Taproot input support
-- Raw ECDSA message signing capability
-- On-device display for payload verification
-- HID interface for desktop communication
+Trezor (Model T, Safe 3, Safe 5, Safe 7) and Ledger (Nano S Plus, Nano X), with these capabilities:
+- Bitcoin message signing with on-device display
+- Taproot (BIP-86) input signing for the Admin Wallet
+- USB communication with the desktop app
+
+See the [Hardware Wallet Matrix](./hardware-wallet-matrix.md).
 
 ## 3. System Architecture
 
@@ -98,21 +109,26 @@ flowchart LR
     subgraph OFFCHAIN["Offchain Coordination"]
         ORCH["Orchestrator Backend<br/>Proposals • Signatures • Lifecycle"]
         ORCH -->|"RPC / state sync"| STRATA
+        ORCH -->|"Read-only RPC"| BTC
     end
 
     subgraph CLIENT["Client Layer"]
         subgraph DESKTOP["Desktop Application"]
             UI["React UI"]
-            CORE["Tauri / Rust Core<br/>Sighash • Encoding • Device I/O<br/>Tx building • Signing • Broadcast"]
+            CORE["Tauri / Rust Core<br/>Signing message • Encoding • Device I/O<br/>Tx building • Signing • Broadcast"]
             UI <--> CORE
         end
 
         HW["Hardware Wallets<br/>Ledger • Trezor"]
-        CORE -->|"HID"| HW
+        CORE -->|"USB"| HW
     end
+
+    ELECTRUM["Electrum server<br/>Fee wallet sync"]
 
     CORE -->|"HTTP API"| ORCH
     CORE -->|"Bitcoin RPC / raw tx broadcast"| BTC
+    CORE -->|"ASM RPC / read state"| STRATA
+    CORE -->|"Electrum protocol"| ELECTRUM
 
     classDef onchain fill:#fef3c7,stroke:#f59e0b,stroke-width:2px,color:#92400e;
     classDef infra fill:#e0f2fe,stroke:#0284c7,stroke-width:2px,color:#075985;
@@ -120,7 +136,7 @@ flowchart LR
     classDef wallet fill:#f3e8ff,stroke:#9333ea,stroke-width:2px,color:#6b21a8;
 
     class BTC onchain;
-    class STRATA,ORCH infra;
+    class STRATA,ORCH,ELECTRUM infra;
     class UI,CORE client;
     class HW wallet;
 
@@ -133,10 +149,11 @@ flowchart LR
 |-----------|-----------------|------|
 | **Bitcoin Network** | Final settlement. Validates and confirms admin transactions. | Finality |
 | **Strata Node (ASM)** | Executes the admin subprotocol STF. Canonical source for signer sets, enacted actions, and sequence numbers. | Protocol validity |
-| **Orchestrator Backend** | Proposal creation, signature collection, lifecycle tracking, authority-scoped access control. Derives signer sets from ASM state. | Offchain coordination |
-| **Tauri / Rust Core** | Sighash computation, device communication (HID), API client, session key management. Security boundary between UI and signing operations. | Signing integrity |
-| **React UI** | Signer-facing flows: wallet connect → address select → multisig select → auth → dashboard. Displays quorum progress, action details, lifecycle status. | User interaction |
-| **Hardware Wallets** | Key storage and ECDSA signing. On-device display of action details before signing. Never exposed to raw private keys in software. | Key custody |
+| **Orchestrator Backend** | Proposal creation, signature collection, lifecycle tracking, authority-scoped access control. Reads signer sets and thresholds from the ASM. | Offchain coordination |
+| **Tauri / Rust Core** | Signing message and transaction construction, device communication (USB), orchestrator client, session token, Admin Wallet sync over Electrum, broadcast over Bitcoin RPC. Security boundary between UI and signing operations. | Signing integrity |
+| **React UI** | Signer-facing flows: wallet connect → authority select → sign-in → dashboard. Displays quorum progress, action details, lifecycle status. | User interaction |
+| **Hardware Wallets** | Key storage and signing. On-device display of the signing message before signing. Private keys never leave the device. | Key custody |
+| **Electrum server** | Indexes the chain so the desktop can sync the Admin Wallet that pays broadcast fees. | Fee wallet data |
 
 ### 3.2 Data Model
 
@@ -146,9 +163,9 @@ The orchestrator backend does not own protocol state. It coordinates around it. 
 
 ```
 Authority
-├── role: Authority            (StrataAdmin | StrataSequencerManager |
-│                               AlpenAdmin | SecurityCouncil | PayoutAdmin)
-├── signer_set: Vec<CompressedPublicKey>
+├── role: Authority            (strata_admin | sequencer_manager |
+│                               alpen_admin | security_council | payout_admin)
+├── signer_set                 P2WPKH signer programs (bech32 Admin IDs)
 ├── threshold: NonZero<u8>
 └── last_seqno: u64            last sequence number confirmed onchain
 ```
@@ -162,50 +179,52 @@ Proposal
 ├── seq_no: u64
 ├── authority: Authority
 ├── status: ProposalStatus
-├── action_hex: String         Serialized MultisigAction, hex-encoded,
-│                              opaque to the backend
-└── signatures: Vec<ProposalSignature>
+├── required_signatures: u16   threshold read from the ASM at creation
+├── action_hex: String         Serialized MultisigAction, hex-encoded
+├── signatures: Vec<ProposalSignature>
+├── broadcast_status: BroadcastStatus
+├── commit_txid, reveal_txid   the commit/reveal pair currently tracked
+└── broadcast_attempts         every pair registered by any signer
 
 ProposalSignature
-├── signer_pubkey: String      signer canonical pubkey, hex-encoded
-└── signature_hex: String      raw secp256k1 ECDSA over the SPS-65 sighash
+├── signer_pubkey: String      signer compressed pubkey, hex-encoded
+└── signature_hex: String      Bitcoin message signature over the signing message
 
-ProposalStatus = Pending | Approved | Enacted | Canceled | Expired
+ProposalStatus  = Pending | Approved | Enacted | Canceled | Expired | Superseded
+BroadcastStatus = Idle | CommitBroadcasted | CommitConfirmed
+                | RevealBroadcasted | RevealConfirmed | Failed
 ```
+
+The full field list is in the [API Reference](./api-reference.md#proposal-object).
 
 **Design Principles:**
 
-- `action_hex` stays opaque to the backend. The backend never re-interprets semantics, keeping the service inside the "coordination only" boundary.
+- The backend decodes `action_hex` only with the ASM crates, to check that the action belongs to the session's authority and to track enactment. It never defines protocol rules of its own.
 - `ActionId` is content-addressed: `sha256(seq_no_be_bytes ‖ action_hex_bytes)`. The same `(MultisigAction, SeqNo)` pair always produces the same id, providing duplicate rejection and API idempotency.
-- Session state uses ephemeral-key authentication. A signer authenticates with their canonical key, receives a short-lived session bound to a single authority, and signs subsequent requests with the session key.
+- Sessions are bearer tokens. A signer signs a one-time challenge with their Admin ID key. The backend checks with the ASM that the key is in the authority's signer set and issues a token bound to that authority (24 hours by default). Later requests carry the token; they are not signed.
 
 ### 3.3 API Contract
 
-The backend exposes a versioned HTTP API under `/api/v1`:
+The backend exposes a versioned HTTP API under `/api/v1`. It covers:
 
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/api/v1/health` | Liveness probe |
-| GET | `/api/v1/proposals` | List proposals, optionally filtered by status |
-| POST | `/api/v1/proposals` | Create a proposal with the creator's first signature |
-| GET | `/api/v1/proposals/:action_id` | Fetch a proposal by its deterministic action id |
-| POST | `/api/v1/proposals/:action_id/approve` | Append an approval signature |
+- health and readiness;
+- sign-in;
+- proposals;
+- broadcast coordination;
+- cancel proposals.
 
-**Authentication:** Uses an ephemeral-key session model. A signer authenticates with their canonical key, receives a short-lived session bound to a single authority, and signs subsequent requests with the session key.
+The full list is in the [API Reference](./api-reference.md).
 
-**Access Control:** The session's authority scope must match the proposal's authority. The caller's canonical pubkey must exist in the onchain signer set for that authority. Non-signers cannot infer proposal existence from status codes, response shape, or timing differences.
+**Authentication:** bearer token from a challenge signed with the signer's Admin ID key, bound to one authority (see above).
 
-### 3.4 Sighash Computation (SPS-65)
+**Access Control:**
+- **Authority scope.** The session's authority must match the proposal's authority.
+- **Membership.** The signer's key must be in the ASM signer set for that authority. This is checked at sign-in, not on each request.
+- **Visibility.** Reading another authority's proposal returns `404`, so its existence is not revealed.
 
-```
-sighash = SHA256(
-    SHA256(tag)           ← 32 bytes, tag = "strata/admin/<type_name>"
-    ‖ seqno_be            ← 8 bytes, big-endian u64
-    ‖ sighash_payload     ← variable, encoded action-specific data
-)
-```
+### 3.4 Signing Message (SPS-65)
 
-Each signer signs this 32-byte hash with raw secp256k1 ECDSA.
+Each action is signed as a human-readable message built by the ASM crates (`SigningMessage::for_action(action, seqno, network)`), not as a raw tagged hash. Its contents are listed in [Signing Format](#22-signing-format). Each signer signs it with Bitcoin `signMessage`. The ASM verifies the threshold of signatures at enactment.
 
 ### 3.5 Technology Stack
 
@@ -214,8 +233,8 @@ Each signer signs this 32-byte hash with raw secp256k1 ECDSA.
 | Backend | Rust, Axum, PostgreSQL |
 | Desktop shell | Tauri 2 |
 | Frontend | React 18, TypeScript, TailwindCSS, Vite |
-| Signing | `strata-asm-txs-admin`, `strata-crypto` |
-| Hardware wallet | Trezor, Ledger (HID interface) |
+| Signing | `strata-asm-txs-admin`, `strata-asm-admin-threshold-sig`, `strata-crypto` |
+| Hardware wallet | Trezor, Ledger (USB) |
 | Bitcoin | `bitcoin` crate |
 
 ## 4. Protocol References
@@ -224,4 +243,4 @@ Each signer signs this 32-byte hash with raw secp256k1 ECDSA.
 |------|-------------|
 | SPS-50 | Bitcoin transaction format — `OP_RETURN` header structure and magic bytes |
 | SPS-51 | Witness envelope format — chunked payload inside `OP_FALSE OP_IF ... OP_ENDIF` |
-| SPS-65 | Admin sighash computation — tagged SHA256 over seqno + action payload |
+| SPS-65 | Administration subprotocol — actions, signing message, threshold verification |

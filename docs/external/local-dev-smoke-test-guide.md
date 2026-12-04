@@ -98,7 +98,7 @@ Before opening the app, confirm every service is up:
 ./scripts/local-stack.sh --status
 ```
 
-**What you should see** — every line healthy:
+**What you should see** — every line healthy, except `regtest-dev-api`:
 
 ```
   bitcoin              ✅ healthy   (:18443)
@@ -106,8 +106,11 @@ Before opening the app, confirm every service is up:
   asm                  ✅ healthy   (:8080)
   postgres             ✅ healthy   (:5432)
   orchestrator         ✅ healthy   (:3000)
-  regtest-dev-api      ✅ healthy   (:3001)
+  regtest-dev-api      ⚠️  running (endpoint failed)   (:3001)
 ```
+
+The `regtest-dev-api` warning is expected: the status check calls an endpoint that only accepts
+POST, so it reports a failure even when the service is up.
 
 If anything shows `🔄 starting`, wait a minute and run it again — the `asm` service can take a
 little while on first boot.
@@ -222,6 +225,8 @@ then broadcast.
    bcrt1q86edcefehpvevtaaqm8acjtxkakj04nska9c5y
    ```
 
+   The form takes an Admin ID (a P2WPKH address), not a public key.
+
 5. Click **Preview and Create**, then on the review screen click **Sign with Software Wallet**.
 
 **You should see:** a signature success message. The proposal now has **1 of 2** signatures.
@@ -235,9 +240,9 @@ then broadcast.
 **You should see:** the proposal reaches **2 of 2** — **Quorum reached** — and a **Send**
 button appears.
 
-### Step 4 — Broadcast it
+### Step 4 — Send it
 
-Broadcasting needs a tiny amount of test coins for fees. You'll fund the wallet, then broadcast.
+Sending needs a tiny amount of test coins for fees. You'll fund the wallet, then send.
 
 > **Prefer buttons over the terminal?** Open **`faucet-ui/index.html`** (double‑click it, or
 > open the file in your browser) for a small page with **Send BTC** and **Mine Blocks** buttons —
@@ -257,7 +262,8 @@ Broadcasting needs a tiny amount of test coins for fees. You'll fund the wallet,
 3. Back in the app, open the **wallet panel**, click **Refresh**, wait for it to finish, and close the
    panel.
 4. The **Confirm & Send** button becomes enabled — click it.
-5. A progress view shows **Commit → Reveal → Sent**. These steps wait for blocks, and on this
+5. A progress view shows **Commit → Reveal → Sent**. Commit and reveal are sent together, then
+   the last step waits for a block and for the ASM to enact the change. These steps wait for blocks, and on this
    test network **you** create blocks. In your second terminal, mine a few (repeat as the steps
    advance):
 
@@ -290,7 +296,7 @@ was committed and revealed on your local network.
 | `Cannot connect to the Docker daemon` | Start Docker (Docker Desktop on macOS, or `colima start` if you use [Colima](#9-optional-colima-instead-of-docker-desktop); `sudo systemctl start docker` on Linux), then re‑check with `docker ps`. |
 | With Colima, the build stops with `exit code: 137`, `Killed` or `SIGKILL` | Colima's virtual machine ran out of memory (by default it has 2 CPUs and 2 GiB). Give it more, then start the network again: `colima stop`, then `colima start --cpus 4 --memory 6`. Colima remembers the size, so a plain `colima start` keeps it from then on. |
 | `asm submodule not populated` / `MISSING` | Run `git submodule update --init asm`. If it's a permission error, set up GitHub SSH access. |
-| **"port already in use"** on startup | Something else uses a needed port (`18443`, `60401`, `8080`, `3000`, `3001`, `5432`). Find it with `lsof -i :3000` (swap the port) and stop it — or clear a previous run with `./scripts/local-stack.sh --stop`. |
+| **"port already in use"** on startup | Something else uses a needed port (`18443`, `60401`, `8080`, `3000`, `3001`). Find it with `lsof -i :3000` (swap the port) and stop it — or clear a previous run with `./scripts/local-stack.sh --stop`. |
 | A service shows `🔄 starting` or `❌` | Wait a minute and re‑run `--status`. Still failing? View logs: `docker compose -f staging/docker-compose.local.yml logs <service>` (e.g. `asm`). |
 | AppImage won't start (Linux) | Make it executable: `chmod +x Strata.Multisig_*_amd64.AppImage`, then run `./Strata.Multisig_*_amd64.AppImage`. |
 | **Mnemonic** option missing on the connect screen | The app was launched from the apps menu / file manager. Close it and relaunch from a terminal with `ALLOW_DEV_MNEMONIC_SIGNING=1` (commands at the end of [section 4](#4-download-and-open-the-app)). |
@@ -298,7 +304,7 @@ was committed and revealed on your local network.
 | **Strata Administrator** never turns **Available** at login | The network needs a block: `./scripts/local-stack.sh --mine 1`, then retry the login. |
 | Wallet balance stays **0** after funding | Mine a block so the funding confirms (`--mine 1`), then click **Refresh** again and wait. |
 | **Confirm & Send** stays disabled | Make sure you funded the address shown on screen, then **Refresh** in the wallet panel and wait for it to finish. |
-| Broadcast seems **stuck** on Commit or Reveal | Those steps wait for confirmations — mine more blocks: `./scripts/local-stack.sh --mine 1` (repeat). |
+| Sending seems **stuck** on Commit or Reveal | Those steps wait for confirmations — mine more blocks: `./scripts/local-stack.sh --mine 1` (repeat). |
 | App can't reach the network | Click the gear button, select **Local node**, make sure **Orchestrator URL** is empty, and save. Re‑check the stack with `./scripts/local-stack.sh --status`. |
 | Ledger: **"The Bitcoin app is open, but this network … needs the Bitcoin Test app"** | Local runs on a test network, so a Ledger must use the **Bitcoin Test** app (2.1.0 or later), not the Bitcoin app. Install it from Ledger Live after enabling **Settings → Experimental features → Developer mode**, open it on the device, and connect again. The Bitcoin app is for mainnet only. |
 | App won't open (Linux) — missing system library error | The app needs the WebKit/GTK system libraries. Install them (see below) and try again. |

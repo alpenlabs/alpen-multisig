@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 760" width="980" font-family="Helvetica, Arial, sans-serif" role="img" aria-label="Keys stay with the signer; Bitcoin and the ASM decide what is valid">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#343a40"/></marker>
+<marker id="dot" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6"><circle cx="5" cy="5" r="4" fill="#343a40"/></marker></defs>
+<rect width="980" height="760" fill="#ffffff"/>
+<rect x="40" y="70" width="560" height="260" rx="10" fill="none" stroke="#343a40" stroke-dasharray="6 5"/>
+<text x="56" y="94.0" font-size="14" fill="#343a40">Desktop app (Tauri), one per signer</text>
+<polyline points="290,175 350,175" fill="none" stroke="#343a40" stroke-width="2" stroke-linejoin="round" marker-start="url(#dot)" marker-end="url(#ah)"/>
+<polyline points="400,230 400,415 300,415" fill="none" stroke="#343a40" stroke-width="2" stroke-linejoin="round" marker-start="url(#dot)" marker-end="url(#ah)"/>
+<polyline points="580,175 700,175" fill="none" stroke="#343a40" stroke-width="2" stroke-linejoin="round" marker-start="url(#dot)" marker-end="url(#ah)"/>
+<rect x="40" y="490" width="900" height="200" rx="10" fill="none" stroke="#343a40" stroke-dasharray="6 5"/>
+<text x="56" y="514.0" font-size="14" fill="#343a40">Bitcoin (L1)</text>
+<polyline points="500,230 500,470 260,470 260,540" fill="none" stroke="#343a40" stroke-width="2" stroke-linejoin="round" marker-start="url(#dot)" marker-end="url(#ah)"/>
+<polyline points="450,605 530,605" fill="none" stroke="#343a40" stroke-width="2" stroke-linejoin="round" marker-start="url(#dot)" marker-end="url(#ah)"/>
+<polyline points="900,230 900,540" fill="none" stroke="#343a40" stroke-width="2" stroke-linejoin="round" marker-start="url(#dot)" marker-end="url(#ah)"/>
+<text x="24" y="40.0" font-size="20" font-weight="600" fill="#1e1e1e">Keys stay with the signer; Bitcoin and the ASM decide what is valid</text>
+<rect x="60" y="120" width="230" height="110" rx="10" fill="#e7f5ff" stroke="#1971c2" stroke-width="2"/>
+<text x="175.0" y="155.2" text-anchor="middle" font-size="15" font-weight="600" fill="#1e1e1e">React UI</text>
+<text x="175.0" y="177.2" text-anchor="middle" font-size="13" fill="#495057">proposal management</text>
+<text x="175.0" y="194.8" text-anchor="middle" font-size="13" fill="#495057">signature collection</text>
+<text x="175.0" y="212.3" text-anchor="middle" font-size="13" fill="#495057">wallet connect</text>
+<rect x="350" y="120" width="230" height="110" rx="10" fill="#e7f5ff" stroke="#1971c2" stroke-width="2"/>
+<text x="465.0" y="155.2" text-anchor="middle" font-size="15" font-weight="600" fill="#1e1e1e">Tauri Rust shell</text>
+<text x="465.0" y="177.2" text-anchor="middle" font-size="13" fill="#495057">signing library</text>
+<text x="465.0" y="194.8" text-anchor="middle" font-size="13" fill="#495057">backend proxy</text>
+<text x="465.0" y="212.3" text-anchor="middle" font-size="13" fill="#495057">HW wallet adapters</text>
+<text x="302" y="165.0" font-size="13" fill="#868e96" paint-order="stroke" stroke="#ffffff" stroke-width="4">IPC</text>
+<text x="60" y="268.0" font-size="13" fill="#495057">Key material stays in Rust and on the device.</text>
+<text x="60" y="288.0" font-size="13" fill="#495057">React only receives non-secret fields.</text>
+<rect x="100" y="380" width="200" height="70" rx="10" fill="#fff4e6" stroke="#e8590c" stroke-width="2"/>
+<text x="200.0" y="412.8" text-anchor="middle" font-size="15" font-weight="600" fill="#1e1e1e">Hardware wallet</text>
+<text x="200.0" y="434.8" text-anchor="middle" font-size="13" fill="#495057">keys never leave it</text>
+<text x="340" y="407.0" font-size="13" fill="#868e96" paint-order="stroke" stroke="#ffffff" stroke-width="4">USB</text>
+<rect x="700" y="120" width="240" height="110" rx="10" fill="#e7f5ff" stroke="#1971c2" stroke-width="2"/>
+<text x="820.0" y="155.2" text-anchor="middle" font-size="15" font-weight="600" fill="#1e1e1e">orchestrator-be</text>
+<text x="820.0" y="177.2" text-anchor="middle" font-size="13" fill="#495057">proposal CRUD</text>
+<text x="820.0" y="194.8" text-anchor="middle" font-size="13" fill="#495057">signature aggregation</text>
+<text x="820.0" y="212.3" text-anchor="middle" font-size="13" fill="#495057">lifecycle tracking</text>
+<text x="612" y="165.0" font-size="13" fill="#868e96" paint-order="stroke" stroke="#ffffff" stroke-width="4">HTTP(S)</text>
+<text x="700" y="258.0" font-size="13" fill="#868e96">Never signs or broadcasts.</text>
+<rect x="70" y="540" width="380" height="130" rx="10" fill="#f1f3f5" stroke="#495057" stroke-width="2"/>
+<text x="260.0" y="585.2" text-anchor="middle" font-size="15" font-weight="600" fill="#1e1e1e">Admin transaction</text>
+<text x="260.0" y="607.2" text-anchor="middle" font-size="13" fill="#495057">OP_RETURN tag (SPS-50)</text>
+<text x="260.0" y="624.8" text-anchor="middle" font-size="13" fill="#495057">witness envelope (SPS-51)</text>
+<text x="260.0" y="642.4" text-anchor="middle" font-size="13" fill="#495057">broadcast as commit + reveal</text>
+<rect x="530" y="540" width="380" height="130" rx="10" fill="#f1f3f5" stroke="#495057" stroke-width="2"/>
+<text x="720.0" y="576.5" text-anchor="middle" font-size="15" font-weight="600" fill="#1e1e1e">Strata node: ASM</text>
+<text x="720.0" y="598.5" text-anchor="middle" font-size="13" fill="#495057">parses admin txs from blocks</text>
+<text x="720.0" y="616.0" text-anchor="middle" font-size="13" fill="#495057">verifies threshold signatures (SPS-65)</text>
+<text x="720.0" y="633.6" text-anchor="middle" font-size="13" fill="#495057">queues updates until confirmation depth</text>
+<text x="720.0" y="651.1" text-anchor="middle" font-size="13" fill="#495057">enacts changes deterministically</text>
+<text x="508" y="360.0" font-size="13" fill="#868e96" paint-order="stroke" stroke="#ffffff" stroke-width="4">broadcast</text>
+<text x="462" y="595.0" font-size="13" fill="#868e96" paint-order="stroke" stroke="#ffffff" stroke-width="4">mined</text>
+<text x="820" y="360.0" font-size="13" fill="#868e96" paint-order="stroke" stroke="#ffffff" stroke-width="4">reads state</text>
+<rect x="24" y="712" width="16" height="16" rx="3" fill="#e7f5ff" stroke="#1971c2" stroke-width="2"/>
+<text x="48" y="725.0" font-size="13" fill="#343a40">Delivered</text>
+<rect x="143.5" y="712" width="16" height="16" rx="3" fill="#f1f3f5" stroke="#495057" stroke-width="2"/>
+<text x="167.5" y="725.0" font-size="13" fill="#343a40">Existing infrastructure</text>
+<rect x="368" y="712" width="16" height="16" rx="3" fill="#fff4e6" stroke="#e8590c" stroke-width="2"/>
+<text x="392" y="725.0" font-size="13" fill="#343a40">Signer&#x27;s device</text>
+<text x="24" y="748.0" font-size="13" fill="#868e96">If the backend is down, signers can aggregate signatures and broadcast by hand (manual fallback).</text>
+</svg>
