@@ -63,10 +63,10 @@ impl TxLookup for NodeTxLookup {
 /// mempool and mined transactions): the txid listed → found (mined when its height is positive);
 /// not listed → not found. That is an answer, not an error, whatever the server's error format.
 ///
-/// With only the txid, `blockchain.transaction.get` is used: a transaction → found (depth
-/// unknown); an error relaying bitcoind's -5 → not found (see `relayed_bitcoind_code`); any other
-/// error → unanswered. romanz/electrs relays that -5 without its code, so there only the history
-/// answers "not found".
+/// With only the txid, a successful `blockchain.transaction.get` proves presence. A positive
+/// height in the output script's history confirms the transaction. An error relaying bitcoind's
+/// -5 means not found (see `relayed_bitcoind_code`). Other errors leave the lookup unanswered.
+/// romanz/electrs relays -5 without its code, so there only the history answers "not found".
 pub struct ElectrumTxLookup {
     electrum_url: String,
 }
@@ -113,15 +113,24 @@ fn electrum_lookup(url: &str, tracked: &TrackedTx) -> Lookup {
     let Ok(client) = connect_electrum(url) else {
         return Lookup::Unanswered;
     };
-    match tracked.tx.as_ref().and_then(watched_script) {
-        Some(script) => match client.script_get_history(&script) {
-            Ok(history) => history_answer(tracked.txid, &history),
-            Err(_) => Lookup::Unanswered,
-        },
-        None => match client.transaction_get(&tracked.txid) {
-            Ok(_) => Lookup::Found { confirmed: false },
-            Err(e) => transaction_get_failure(&e),
-        },
+    let lookup_script = |script: &bitcoin::Script| match client.script_get_history(script) {
+        Ok(history) => history_answer(tracked.txid, &history),
+        Err(_) => Lookup::Unanswered,
+    };
+
+    if let Some(script) = tracked.tx.as_ref().and_then(watched_script) {
+        return lookup_script(&script);
+    }
+
+    match client.transaction_get(&tracked.txid) {
+        Ok(transaction) => {
+            // Fetching the transaction proves presence even if its history is unavailable.
+            let confirmed = watched_script(&transaction)
+                .is_some_and(|script| lookup_script(&script) == Lookup::Found { confirmed: true });
+
+            Lookup::Found { confirmed }
+        }
+        Err(error) => transaction_get_failure(&error),
     }
 }
 

@@ -122,6 +122,7 @@ export function ProposalDetailScreen() {
 					{proposal && (
 						<>
 							<ProposalDetail
+								key={proposal.actionId}
 								proposal={proposal}
 								signerPubkey={signerPubkey}
 								decodedData={decodedData}
@@ -129,6 +130,7 @@ export function ProposalDetailScreen() {
 								onBroadcast={() => navigate(`/proposals/${actionId}/broadcast`)}
 								holdsBundle={holdsBundle}
 								onSendAdditionalPair={() => navigate(`/proposals/${actionId}/broadcast?pair=additional`)}
+								checkBundleActionId
 								onPasteSignatures={handlePasteSignatures}
 								onManualExecute={() =>
 									navigate('/manual', {

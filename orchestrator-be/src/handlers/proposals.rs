@@ -375,6 +375,14 @@ pub async fn claim_broadcast(
     Path(action_id): Path<String>,
 ) -> Result<Json<ProposalResponse>> {
     let action_id = ActionId(action_id);
+    proposals::release_abandoned_broadcasts_for_authority(
+        state.repo.as_ref(),
+        auth.authority,
+        state.btc_client.as_ref(),
+        state.network,
+    )
+    .await;
+
     let proposal = proposals::claim_broadcast_coordination(
         state.repo.as_ref(),
         auth.authority,

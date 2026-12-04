@@ -3,7 +3,7 @@
 use crate::application::proposals::{
     broadcast_claim_allowed, broadcast_write_for_report, decide_additional_pair,
     exceeds_pair_limit, reports_tracked_pair, row_still_has_reveal, AdditionalPair,
-    BroadcastClaimFacts, AUTHORITY_IN_FLIGHT, PAIR_LIMIT_REACHED,
+    BroadcastClaimFacts, AUTHORITY_IN_FLIGHT, DROPPED_BUNDLE, PAIR_LIMIT_REACHED,
 };
 use crate::application::traits::ProposalRepository;
 use crate::domain::authority::Authority;
@@ -189,6 +189,38 @@ impl ProposalRepository for InMemoryProposalRepository {
         Ok(proposal.clone())
     }
 
+    async fn release_broadcast_if_unchanged(
+        &self,
+        observed: &Proposal,
+    ) -> Result<Option<Proposal>, AppError> {
+        let mut proposals = self
+            .proposals
+            .write()
+            .map_err(|_| AppError::Internal(anyhow::anyhow!("repo lock poisoned")))?;
+        let Some(current) = proposals.get_mut(&observed.action_id) else {
+            return Ok(None);
+        };
+
+        if current.status == ProposalStatus::Approved
+            && current.broadcast_status == observed.broadcast_status
+            && current.commit_txid == observed.commit_txid
+            && current.reveal_txid == observed.reveal_txid
+            && current.broadcast_claimed_at == observed.broadcast_claimed_at
+            && current.updated_at == observed.updated_at
+        {
+            apply_broadcast_status(
+                current,
+                BroadcastStatus::Failed,
+                None,
+                None,
+                None,
+                Some(DROPPED_BUNDLE),
+            );
+        }
+
+        Ok(Some(current.clone()))
+    }
+
     async fn register_additional_pair(
         &self,
         action_id: &ActionId,
@@ -268,7 +300,12 @@ impl ProposalRepository for InMemoryProposalRepository {
         let Some(proposal) = proposals.get_mut(action_id) else {
             return Ok(None);
         };
-        if reports_tracked_pair(reveal_txid, proposal.reveal_txid.as_deref()) {
+        if proposal.status == ProposalStatus::Approved
+            && (proposal_status != Some(ProposalStatus::Enacted)
+                || proposal.broadcast_status == BroadcastStatus::RevealConfirmed)
+            && (status != BroadcastStatus::RevealConfirmed || proposal.broadcast_status == status)
+            && reports_tracked_pair(reveal_txid, proposal.reveal_txid.as_deref())
+        {
             if attempt
                 .as_ref()
                 .is_some_and(|attempt| exceeds_pair_limit(proposal, attempt))
@@ -321,7 +358,10 @@ impl ProposalRepository for InMemoryProposalRepository {
                 | BroadcastStatus::RevealBroadcasted
                 | BroadcastStatus::Failed
         );
-        if !confirmable || !row_still_has_reveal(observed_reveal, proposal.reveal_txid.as_deref()) {
+        if proposal.status != ProposalStatus::Approved
+            || !confirmable
+            || !row_still_has_reveal(observed_reveal, proposal.reveal_txid.as_deref())
+        {
             return Ok(None);
         }
         proposal.broadcast_status = BroadcastStatus::RevealConfirmed;
