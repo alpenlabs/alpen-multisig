@@ -165,7 +165,7 @@ export function CancelProposalScreen() {
 									key={cancelDetails.cancelProposal.actionId}
 									proposal={cancelDetails.cancelProposal}
 									onPasteSignatures={handlePasteSignatures}
-									checkBundleActionId
+									checkBundleProposal
 								/>
 							)}
 

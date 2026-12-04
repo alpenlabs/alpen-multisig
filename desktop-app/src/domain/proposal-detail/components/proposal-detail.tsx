@@ -38,7 +38,7 @@ type Props = {
 	/** Whether this desktop still keeps a bundle for the proposal; `null` when unknown (#605). */
 	holdsBundle?: boolean | null
 	onPasteSignatures?: (sigs: PastedSignature[], broadcastState: ImportBroadcastState) => void
-	checkBundleActionId?: boolean
+	checkBundleProposal?: boolean
 	onManualExecute?: () => void
 }
 
@@ -99,7 +99,7 @@ export function ProposalDetail({
 	onSendAdditionalPair,
 	holdsBundle = null,
 	onPasteSignatures,
-	checkBundleActionId,
+	checkBundleProposal,
 	onManualExecute: _onManualExecute,
 }: Props) {
 	const collectedSignatures = proposal.signatures.length
@@ -367,7 +367,7 @@ export function ProposalDetail({
 				<ProposalBundleActions
 					proposal={proposal}
 					onPasteSignatures={onPasteSignatures}
-					checkBundleActionId={checkBundleActionId}
+					checkBundleProposal={checkBundleProposal}
 				/>
 			</div>
 		</div>

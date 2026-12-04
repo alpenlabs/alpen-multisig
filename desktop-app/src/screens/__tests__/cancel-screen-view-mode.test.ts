@@ -75,9 +75,12 @@ for (const report of importHook.matchAll(/reportBroadcastProgress\(\{([^}]*)\}\)
 }
 assert.match(
 	cancelScreen,
-	/<ProposalBundleActions[^>]*\bcheckBundleActionId\b/,
+	/<ProposalBundleActions[^>]*\bcheckBundleProposal\b/,
 	'cancel import must refuse other bundles',
 )
-assert.match(bundleActions, /expectedActionId=\{checkBundleActionId \? proposal.actionId : undefined\}/)
+assert.match(bundleActions, /expectedProposal=\{\s*checkBundleProposal\s*\? \{[^}]*\}\s*: undefined\s*\}/)
+assert.ok(
+	bundleActions.includes('{ actionHex: proposal.actionHex, seqNo: proposal.seqNo, authority: proposal.authority }'),
+)
 assert.match(importHook, /reveal_confirmed' && proposal.kind !== 'cancel'/, 'a cancel import must never write Enacted')
 console.log('cancel bundle controls, import destination, and refresh OK')
