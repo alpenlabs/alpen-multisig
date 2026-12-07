@@ -165,22 +165,60 @@ the requirement applies to all roles described above.
       to disconnect the selected address and go back to the wallet connection screen.
       
 1.
-   1. After signing-in to the application, the user MUST be able to view their Admin ID, generate an Admin ID Verification Certificate, and view their Admin ID on their hardware signer screen, as described in Requirement (3.c.i) above and shown in wireframes [here](https://drive.google.com/drive/folders/1O9wgZ-UwvJ03VRuaaDadKnSpcW0ySnr1?usp=drive_link).
-    2. The user MUST be able to manage their Admin Wallet using the application, including:
-        1. Balance: The user MUST be able to see the total BTC balance of the wallet (net of unconfirmed send and receive transactions) and the net balance of all unconfirmed send and receive transactions.
-        2. Addresses: The user MUST be able to see each address in the wallet that holds a balance along with the current balance of each address (net of unconfirmed transactions).
-        3. Transactions: The user MUST be able to see each unconfirmed transaction sent from the Admin Wallet and have the ability to bump the fee rate.
-        4. Receive: see the first unused address in the wallet’s `address` index, in both text and QR code formats.
-            1. Clicking on the address text or QR code MUST copy the address to the user’s clipboard.
-            2. The user MUST be able to click a button to view their receive address on their hardware signer screen to verify that the address they see in the UI was actually derived from the seed phrase loaded in their connected hardware signer.
-            3. Each address SHOULD be “one-time use” i.e. after the user has received BTC in a given address, the app MUST automatically rotate the address on the “receive” screen to show a different, unused address.
-        5. Send BTC:
-            1. Send to: The user MUST be able to enter any standard bitcoin address to send to i.e. P2PK, P2PKH, P2SH, P2WPKH, P2WSH, P2TR. If the user enters an output type that is not standard or consensus valid, then the user MUST be shown a critical error message: "Destination must be a bitcoin address." If the user enters a destination address that is not a bitcoin address on the correct network (e.g. the user enters a testnet bitcoin address when the wallet is currently connected to bitcoin mainnet) then the user MUST be shown a critical error message: "Destination must be a [correct network] bitcoin address." where [correct network] says `mainnet` or `testnet`, depending on which network the wallet is connected to.
-            2. Amount: The user MUST be able to specify any valid amount of BTC to send. A “valid amount” is any amount where `amount` ≤ `wallet balance - (fee rate s/vB * transaction size vB)` , or click a “Max” button to automatically enter the maximum allowed amount. If the user enters a send amount that results in `send amount + mining fee > wallet balance` , then the user MUST be shown a critical error message: “Insufficient funds”.
-            3. The user MUST be able to manually specify the fee rate of their send transaction in s/vB, in increments of 0.1 s/vB up to 10,000 s/vB. The default fee rate shown MUST be the “next block” fee rate provided by the Bitcoin Core node that the application is connected to.
-            4. Change from the send transaction (if any) MUST be sent to the first unused address in the wallet’s `change` index.
-            5. There MUST be a "Confirm" button that is disabled by default, and is only enabled when all send form text entry fields are correctly filled.
-                1. Clicking the "Confirm" button when it is enabled MUST send a bitcoin transaction to the user’s connected hardware signer; if the user confirms the transaction on their hardware signer, then the transaction MUST be sent to the bitcoin network for confirmation and the user MUST be shown the transaction ID; if the user rejects the transaction in their hardware signer then nothing should happen in the UI and the user can either click “Confirm” to try again or else back out of the “send” screen.
+   1. After signing-in to the application, the user MUST be able to view their Admin ID, generate an 
+      Admin ID Verification Certificate, and view their Admin ID on their hardware signer screen, as 
+      described in Requirement (3.iii.a) above and shown in wireframes 
+      [here](https://drive.google.com/drive/folders/1O9wgZ-UwvJ03VRuaaDadKnSpcW0ySnr1?usp=drive_link).
+   1. The user MUST be able to manage their Admin Wallet using the application, including:
+      1. Balance: The user MUST be able to see the total BTC balance of the wallet 
+         (net of unconfirmed send and receive transactions) and the net balance of 
+         all unconfirmed send and receive transactions.
+      1. Addresses: The user MUST be able to see each address in the wallet that holds 
+         a balance along with the current balance of each address (net of unconfirmed 
+         transactions).
+      1. Transactions: The user MUST be able to see each unconfirmed transaction sent 
+         from the Admin Wallet and have the ability to bump the fee rate.
+      1. Receive: see the first unused address in the wallet’s `address` index, in both 
+         text and QR code formats.
+         1. Clicking on the address text or QR code MUST copy the address to the user’s 
+            clipboard.
+         1. The user MUST be able to click a button to view their receive address on their 
+            hardware signer screen to verify that the address they see in the UI was actually 
+            derived from the seed phrase loaded in their connected hardware signer.
+         1. Each address SHOULD be “one-time use” i.e. after the user has received BTC in a 
+            given address, the app MUST automatically rotate the address on the “receive” 
+            screen to show a different, unused address.
+      1. Send BTC:
+         1. Send to: The user MUST be able to enter any standard bitcoin address to send to 
+            i.e. P2PK, P2PKH, P2SH, P2WPKH, P2WSH, P2TR. If the user enters an output type 
+            that is not standard or consensus valid, then the user MUST be shown a critical 
+            error message: "Destination must be a bitcoin address." If the user enters a 
+            destination address that is not a bitcoin address on the correct network 
+            (e.g. the user enters a testnet bitcoin address when the wallet is currently 
+            connected to bitcoin mainnet) then the user MUST be shown a critical error message: 
+            "Destination must be a [correct network] bitcoin address." where [correct network] 
+            says `mainnet` or `testnet`, depending on which network the wallet is connected to.
+         1. Amount: The user MUST be able to specify any valid amount of BTC to send. 
+            A “valid amount” is any amount where `amount` ≤ `wallet balance - (fee rate s/vB * transaction size vB)` , 
+            or click a “Max” button to automatically enter the maximum allowed amount. 
+            If the user enters a send amount that results in `send amount + mining fee > wallet balance` , 
+            then the user MUST be shown a critical error message: “Insufficient funds”.
+            For the avoidance of doubt, the user MUST be able to spend unconfirmed UTXOs.
+         1. The user MUST be able to manually specify the fee rate of their send transaction 
+            in s/vB, in increments of 0.1 s/vB up to 10,000 s/vB. The default fee rate shown 
+            MUST be the “next block” fee rate provided by the Bitcoin Core node that the 
+            application is connected to.
+         1. Change from the send transaction (if any) MUST be sent to the first unused address 
+            in the wallet’s `change` index.
+         1. There MUST be a "Confirm" button that is disabled by default, and is only enabled 
+            when all send form text entry fields are correctly filled.
+            1. Clicking the "Confirm" button when it is enabled MUST send a bitcoin transaction 
+               to the user’s connected hardware signer; if the user confirms the transaction on 
+               their hardware signer, then the transaction MUST be sent to the bitcoin network 
+               for confirmation and the user MUST be shown the transaction ID; if the user rejects 
+               the transaction in their hardware signer then nothing should happen in the UI and 
+               the user can either click “Confirm” to try again or else back out of the “send” screen.
+               
 6. 1. The requirements in this section MUST only apply to the following multisigs, unless explicitly stated otherwise:
         - Alpen Administrator multisig
         - Strata Administrator multisig
