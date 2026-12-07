@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { proposalSendState, showsSendButton } from '../../../../lib/proposal-send-state.ts'
-import { buildSyntheticProposal } from '../synthetic-proposal.ts'
+import { parseBundleJson } from '../../../proposal-detail/model/parse-bundle-json.ts'
+import { buildManualBundle, buildSyntheticProposal } from '../synthetic-proposal.ts'
 
 const importData = {
 	actionHex: '00',
@@ -37,5 +38,15 @@ assert.deepEqual(
 	],
 	'the detail view gets the signatures without their local/pasted source',
 )
+
+const bundle = buildManualBundle(atQuorum)
+assert.deepEqual(Object.keys(bundle), ['actionHex', 'seqNo', 'authority', 'status', 'signatures'])
+assert.equal(bundle.status, 'approved')
+assert.equal(buildManualBundle(belowQuorum).status, 'pending')
+
+const imported = parseBundleJson(JSON.stringify(bundle), [], null, null, atQuorum)
+assert.ok(imported.ok, 'accept the short manual bundle for the matching proposal')
+assert.deepEqual(imported.newSigs, atQuorum.signatures)
+assert.equal(imported.broadcastState.namesProposal, true)
 
 console.log('synthetic-proposal: ok')

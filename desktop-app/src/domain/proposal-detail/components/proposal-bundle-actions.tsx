@@ -6,28 +6,36 @@ import { ImportBundleModal, type ImportBroadcastState } from './import-bundle-mo
 import type { PastedSignature } from '../model/pasted-signature'
 import { isTerminalProposalStatus } from '@/lib/proposal-status'
 
+export type ProposalBundle = Pick<Proposal, 'actionHex' | 'seqNo' | 'authority' | 'status' | 'signatures'>
+
 type Props = {
 	proposal: Proposal
+	bundle?: ProposalBundle
 	onPasteSignatures?: (signatures: PastedSignature[], broadcastState: ImportBroadcastState) => void
 	/** Require object bundles to identify the displayed proposal. */
 	checkBundleProposal?: boolean
 }
 
-export function ProposalBundleActions({ proposal, onPasteSignatures, checkBundleProposal = false }: Props) {
+export function ProposalBundleActions({
+	proposal,
+	bundle = proposal,
+	onPasteSignatures,
+	checkBundleProposal = false,
+}: Props) {
 	const [bundleCopied, setBundleCopied] = useState(false)
 	const [bundleDownloaded, setBundleDownloaded] = useState(false)
 	const [showImportModal, setShowImportModal] = useState(false)
 	const isTerminal = isTerminalProposalStatus(proposal.status)
 
 	function handleCopyBundle() {
-		void writeClipboard(JSON.stringify(proposal, null, 2)).then(() => {
+		void writeClipboard(JSON.stringify(bundle, null, 2)).then(() => {
 			setBundleCopied(true)
 			setTimeout(() => setBundleCopied(false), 2000)
 		})
 	}
 
 	function handleDownloadBundle() {
-		void saveJsonFile(JSON.stringify(proposal, null, 2), `proposal-${proposal.seqNo}.json`).then(() => {
+		void saveJsonFile(JSON.stringify(bundle, null, 2), `proposal-${proposal.seqNo}.json`).then(() => {
 			setBundleDownloaded(true)
 			setTimeout(() => setBundleDownloaded(false), 2000)
 		})
