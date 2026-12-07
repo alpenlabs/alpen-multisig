@@ -10,7 +10,7 @@ Every release is signed using a manifest-and-keyring model, the same approach us
 
 Each release publishes:
 
-- **Platform artifacts** — `.deb`, `.rpm`, `.AppImage` (Linux), `.dmg` (macOS), `.exe` (Windows)
+- **Platform artifacts** — `.deb`, `.rpm`, `.AppImage` (Linux x86_64 and ARM), `.dmg` (macOS on Apple Silicon)
 - **`SHA256SUMS`** — SHA-256 checksums of all artifacts (integrity verification)
 - **`SHA256SUMS.<signer>.asc`** — Detached OpenPGP signature(s) over the manifest (authenticity verification)
 

@@ -16,7 +16,7 @@ Every release publishes a `SHA256SUMS` manifest and at least one detached signat
 
 ## 1. Import the Signing Keys
 
-The authorized public keys are published in the [`release-keys/`](https://github.com/wakeuplabs-io/alpen-multisig/tree/main/release-keys/) directory of the project repository. Import them once:
+The authorized public keys are published in the [`release-keys/`](https://github.com/alpenlabs/alpen-multisig/tree/main/release-keys/) directory of the project repository. Import them once:
 
 ```bash
 gpg --import release-keys/*.asc

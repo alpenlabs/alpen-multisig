@@ -10,11 +10,12 @@ This document describes the build, packaging, signing, and distribution process 
 
 | Platform | Artifact | Installation |
 |----------|----------|--------------|
-| **Linux (Debian/Ubuntu)** | `.deb` | `dpkg -i` or double-click |
-| **Linux (RPM-based)** | `.rpm` | `rpm -i` or package manager |
-| **Linux (Universal)** | `.AppImage` | Double-click or `chmod +x` then run |
-| **macOS** | `.dmg` | Drag to Applications |
-| **Windows** | `.exe` | Double-click to launch (requires WebView2 runtime) |
+| **Linux (Debian/Ubuntu), x86_64 and ARM** | `.deb` | `dpkg -i` or double-click |
+| **Linux (RPM-based), x86_64 and ARM** | `.rpm` | `rpm -i` or package manager |
+| **Linux (Universal), x86_64 and ARM** | `.AppImage` | Double-click or `chmod +x` then run |
+| **macOS (Apple Silicon)** | `.dmg` | Drag to Applications |
+
+Windows and Intel Macs have no installer in this release.
 
 ## System Requirements
 
@@ -39,7 +40,7 @@ The release pipeline is automated via GitHub Actions and triggered on version ta
 
 Each release includes:
 
-- Platform-specific installers (`.deb`, `.rpm`, `.AppImage`, `.dmg`, `.exe`)
+- Platform-specific installers: `.deb`, `.rpm` and `.AppImage` for Linux x86_64 and ARM, `.dmg` for macOS on Apple Silicon
 - `SHA256SUMS` — SHA-256 checksums of all artifacts
 - `SHA256SUMS.<signer>.asc` — Detached PGP signature(s) from authorized signers
 - `REPRODUCIBLE-DIGESTS.txt` — SHA-256 digests of the binary and frontend bundle for reproducibility verification
@@ -70,15 +71,17 @@ See [Release Signing](./release-signing.md) for details on the signing approach 
 
 **Debian/Ubuntu:**
 ```bash
-sudo dpkg -i Strata.Multisig_*_amd64.deb
+sudo dpkg -i Strata.Multisig_*_amd64.deb    # x86_64
+sudo dpkg -i Strata.Multisig_*_arm64.deb    # ARM
 ```
 
 **RPM-based:**
 ```bash
-sudo rpm -i Strata.Multisig-*.x86_64.rpm
+sudo rpm -i Strata.Multisig-*.x86_64.rpm    # x86_64
+sudo rpm -i Strata.Multisig-*.aarch64.rpm   # ARM
 ```
 
-**AppImage:**
+**AppImage** (use `_aarch64` instead of `_amd64` on ARM):
 ```bash
 chmod +x Strata.Multisig_*_amd64.AppImage
 ./Strata.Multisig_*_amd64.AppImage
@@ -87,10 +90,6 @@ chmod +x Strata.Multisig_*_amd64.AppImage
 ### macOS
 
 Open the `.dmg` file and drag the application to the Applications folder.
-
-### Windows
-
-Double-click the `.exe` file to launch the application. The WebView2 runtime must be installed on the system.
 
 ## Verification
 

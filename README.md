@@ -8,7 +8,7 @@ Strata Multisig lets authorized signers prepare governance payloads, collect sig
 
 ## Download
 
-Signed installers for Linux, macOS, and Windows are published on the **[GitHub Releases page](https://github.com/wakeuplabs-io/alpen-multisig/releases/latest)**. Each release includes checksums, a detached GPG signature, and reproducible build digests — **verify artifacts before use** ([Verifying Releases](docs/external/verifying-releases.md)).
+Installers for Linux (x86_64 and ARM) and macOS (Apple Silicon) are published on the **[GitHub Releases page](https://github.com/alpenlabs/alpen-multisig/releases/latest)**. Each release includes checksums, a detached GPG signature, and reproducible build digests — **verify artifacts before use** ([Verifying Releases](docs/external/verifying-releases.md)).
 
 Installation steps per platform: [Setup Guide](docs/external/setup-guide.md).
 
@@ -18,7 +18,7 @@ Installation steps per platform: [Setup Guide](docs/external/setup-guide.md).
 - Off-chain signature collection; manual proposal flow (`/manual`) when the coordinator is down, with full US-H5 export/reconcile still open — see [manual-execution-flow.md](docs/specs/manual-execution-flow.md) and [deferred-backlog.md](docs/assessment/deferred-backlog.md#us-h5--manual-coordinator-down-fallback).
 - Admin Wallet: send and receive BTC, fee control, and fee-bump (RBF / CPFP).
 - Hardware wallet integration (Trezor, Ledger) — see the [compatibility matrix](docs/external/hardware-wallet-matrix.md).
-- Signed, reproducible builds for Linux, macOS, and Windows.
+- Reproducible builds for Linux (x86_64 and ARM) and macOS (Apple Silicon).
 
 ## Documentation
 
