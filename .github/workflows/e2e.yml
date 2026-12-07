@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           # local-stack.sh requires the asm/ submodule populated to build the asm image.
           submodules: recursive
@@ -41,7 +41,7 @@ jobs:
       # package list below changes. webkit2gtk-driver provides WebKitWebDriver; xvfb gives a
       # virtual display for the headless GUI; the rest are the Tauri build/runtime deps.
       - name: Cache apt packages
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/apt-cache
           key: apt-e2e-${{ runner.os }}-v1
@@ -61,7 +61,7 @@ jobs:
       - name: Install tauri-driver
         run: cargo install tauri-driver --locked
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
 
@@ -85,7 +85,7 @@ jobs:
 
       - name: Upload logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: e2e-logs
           path: |
