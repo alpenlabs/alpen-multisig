@@ -6,4 +6,9 @@ ignore = [
     # crypto-bigint 0.5, transitive only: strata-predicate -> k256 0.13 -> elliptic-curve 0.13. Remove once
     # strata-common moves off k256 0.13 (#635). Our direct use (trezor_thp/cpace.rs) is on 0.7.
     "RUSTSEC-2026-0387",
+    # curve25519-dalek 4.1.3, transitive via strata-bridge-key-deriv; see deny.toml for the reasoning.
+    "RUSTSEC-2026-0620",
+    # libsqlite3-sys 0.30.1 is only in Cargo.lock (sqlx's optional SQLite driver); it is not built for any
+    # target (`cargo tree --target all -i libsqlite3-sys` is empty), so cargo-deny does not report it.
+    "RUSTSEC-2026-0459",
 ]

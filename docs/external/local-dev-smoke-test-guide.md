@@ -38,8 +38,8 @@ This document is the single detailed walkthrough for trying the app locally.
 
 ## 1. Install the tools (once)
 
-You need a **Linux** or **macOS** machine with a graphical desktop. (On Windows, run the network
-commands inside **WSL2**; the app itself ships as a native Windows executable.)
+You need a **Linux** or **macOS** machine with a graphical desktop. (The app has no Windows
+build in this release.)
 
 The test network runs in Docker — that's the only heavy tool. Install each item below, then run
 its **Verify** line; if it prints a version, you're good.
@@ -118,17 +118,16 @@ little while on first boot.
 
 Go to the releases page and open the **latest** release:
 
-**<https://github.com/wakeuplabs-io/alpen-multisig/releases/latest>**
+**<https://github.com/alpenlabs/alpen-multisig/releases/latest>**
 
 Under **Assets**, download the file for your system, then open it:
 
 | Your system | Download | Open it |
 |---|---|---|
-| **Linux (AppImage)** | `Strata.Multisig_*_amd64.AppImage` | `chmod +x Strata.Multisig_*_amd64.AppImage` then `./Strata.Multisig_*_amd64.AppImage` |
-| **Linux (Ubuntu/Debian)** | `Strata.Multisig_*_amd64.deb` | `sudo apt install ./Strata.Multisig_*_amd64.deb`, then launch **Strata Multisig** from your apps menu |
-| **Linux (Fedora/RHEL)** | `Strata.Multisig-*.x86_64.rpm` | `sudo dnf install ./Strata.Multisig-*.x86_64.rpm`, then launch **Strata Multisig** |
+| **Linux (AppImage)** | `Strata.Multisig_*_amd64.AppImage` (ARM: `_aarch64.AppImage`) | `chmod +x Strata.Multisig_*_amd64.AppImage` then `./Strata.Multisig_*_amd64.AppImage` |
+| **Linux (Ubuntu/Debian)** | `Strata.Multisig_*_amd64.deb` (ARM: `_arm64.deb`) | `sudo apt install ./Strata.Multisig_*_amd64.deb`, then launch **Strata Multisig** from your apps menu |
+| **Linux (Fedora/RHEL)** | `Strata.Multisig-*.x86_64.rpm` (ARM: `.aarch64.rpm`) | `sudo dnf install ./Strata.Multisig-*.x86_64.rpm`, then launch **Strata Multisig** |
 | **macOS (Apple Silicon)** | `Strata.Multisig_*_aarch64.dmg` | Open the `.dmg`, drag the app to **Applications**, then open it. First time: right‑click the app → **Open** to get past the security prompt. |
-| **Windows** | `desktop-app-x86_64-windows.exe` | Run the downloaded `.exe` directly — it is a portable executable, there is no installer yet. |
 
 **What you should see:** the app opens on the welcome / connect screen. It already points at the
 local test network you started — no configuration needed.
@@ -161,12 +160,6 @@ local test network you started — no configuration needed.
 >
 > ```bash
 > ALLOW_DEV_MNEMONIC_SIGNING=1 "/Applications/Strata Multisig.app/Contents/MacOS/desktop-app"
-> ```
->
-> **Windows (PowerShell):**
->
-> ```powershell
-> $env:ALLOW_DEV_MNEMONIC_SIGNING = "1"; .\desktop-app-x86_64-windows.exe
 > ```
 >
 > Never set this flag on a machine that handles real funds — it exposes seed‑phrase signing, which
@@ -326,7 +319,7 @@ On **macOS**, if the app won't open due to missing developer tools, run `xcode-s
 
 ## 8. Quick reference
 
-**Get the app:** <https://github.com/wakeuplabs-io/alpen-multisig/releases/latest> (download the
+**Get the app:** <https://github.com/alpenlabs/alpen-multisig/releases/latest> (download the
 asset for your system).
 
 **Enable the Mnemonic option (development only):** launch the app from a terminal with

@@ -18,7 +18,10 @@ bump_cargo() {
     local file="$1"
     # Replace only the first `version = "..."` line (the [package] field)
     # — avoids touching dependency version constraints further down the file.
-    sed -i "0,/^version = /s|^version = ['\"][^'\"]*['\"]|version = \"$VERSION\"|" "$file"
+    # `1,/re/` instead of GNU-only `0,/re/`: line 1 is `[package]`, never the
+    # version line. `-i.bak` + rm works with both GNU sed and BSD sed (macOS).
+    sed -i.bak "1,/^version = /s|^version = ['\"][^'\"]*['\"]|version = \"$VERSION\"|" "$file"
+    rm "$file.bak"
     echo "  updated $file"
 }
 
@@ -26,7 +29,8 @@ bump_json_field() {
     local file="$1"
     # Replace top-level "version" JSON field (the first occurrence is sufficient
     # for both package.json and tauri.conf.json).
-    sed -i "s|\"version\": \"[^\"]*\"|\"version\": \"$VERSION\"|" "$file"
+    sed -i.bak "s|\"version\": \"[^\"]*\"|\"version\": \"$VERSION\"|" "$file"
+    rm "$file.bak"
     echo "  updated $file"
 }
 
@@ -40,10 +44,15 @@ echo "  syncing root package-lock.json …"
 npm install --prefix "$REPO_ROOT" --package-lock-only --silent
 echo "  updated package-lock.json"
 
+# Updates only the workspace crates' versions in Cargo.lock; every other
+# dependency stays at its locked version.
+echo "  syncing Cargo.lock …"
+cargo update --workspace --quiet
+echo "  updated Cargo.lock"
+
 echo ""
 echo "Done. Next steps:"
 echo "  1. Review: git diff"
-echo "  2. cargo generate-lockfile        (sync Cargo.lock)"
-echo "  3. ./scripts/check-version.sh $VERSION   (verify every file is in sync)"
-echo "  4. Commit, PR, merge to develop"
-echo "  5. git tag v$VERSION && git push origin v$VERSION"
+echo "  2. ./scripts/check-version.sh $VERSION   (verify every file is in sync)"
+echo "  3. Commit, PR, merge to main"
+echo "  4. git tag v$VERSION && git push origin v$VERSION"

@@ -19,8 +19,8 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
+      - uses: actions/checkout@v5
+      - uses: dorny/paths-filter@v4
         id: filter
         with:
           filters: |
@@ -57,7 +57,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # Default ubuntu-latest images reserve a lot of disk for unused toolchains; reclaim so
       # `cargo build` + `rust-cache` post-step (`cargo metadata`) do not hit ENOSPC.
@@ -79,7 +79,7 @@ jobs:
       # list below changes, so unrelated workflow edits don't evict the cache. restore-keys lets a new
       # tag warm-start from the previous cache by prefix, avoiding a fresh full download on bump.
       - name: Cache Tauri apt packages
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/apt-cache
           key: apt-tauri-${{ runner.os }}-v1
@@ -151,14 +151,14 @@ jobs:
     if: needs.detect-changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
 
       - name: Cache node_modules
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             node_modules

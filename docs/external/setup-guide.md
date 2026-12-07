@@ -14,17 +14,21 @@
 
 ## Download the Application
 
-Download the latest release from the [GitHub Releases page](https://github.com/wakeuplabs-io/alpen-multisig/releases).
+Download the latest release from the [GitHub Releases page](https://github.com/alpenlabs/alpen-multisig/releases).
 
 Choose the appropriate installer for your platform:
 
 | Platform | File | Installation Method |
 |----------|------|---------------------|
-| **Debian/Ubuntu** | `Strata.Multisig_*_amd64.deb` | Double-click or `dpkg -i` |
-| **Fedora/RHEL** | `Strata.Multisig-*.x86_64.rpm` | Double-click or `rpm -i` |
-| **Linux (Universal)** | `Strata.Multisig_*_amd64.AppImage` | `chmod +x` then run |
+| **Debian/Ubuntu (x86_64)** | `Strata.Multisig_*_amd64.deb` | Double-click or `dpkg -i` |
+| **Debian/Ubuntu (ARM)** | `Strata.Multisig_*_arm64.deb` | Double-click or `dpkg -i` |
+| **Fedora/RHEL (x86_64)** | `Strata.Multisig-*.x86_64.rpm` | Double-click or `rpm -i` |
+| **Fedora/RHEL (ARM)** | `Strata.Multisig-*.aarch64.rpm` | Double-click or `rpm -i` |
+| **Linux (Universal, x86_64)** | `Strata.Multisig_*_amd64.AppImage` | `chmod +x` then run |
+| **Linux (Universal, ARM)** | `Strata.Multisig_*_aarch64.AppImage` | `chmod +x` then run |
 | **macOS (Apple Silicon)** | `Strata.Multisig_*_aarch64.dmg` | Drag to Applications |
-| **Windows** | `desktop-app-x86_64-windows.exe` | Double-click to launch (portable executable, no installer) |
+
+Windows and Intel Macs have no installer in this release.
 
 ## Installation
 
@@ -35,9 +39,14 @@ Choose the appropriate installer for your platform:
 2. Double-click the file to open it in your package manager
 3. Click "Install"
 
-**Command Line:**
+**Command Line (x86_64):**
 ```bash
 sudo dpkg -i Strata.Multisig_*_amd64.deb
+```
+
+**Command Line (ARM):**
+```bash
+sudo dpkg -i Strata.Multisig_*_arm64.deb
 ```
 
 ### Linux (Fedora/RHEL)
@@ -47,9 +56,14 @@ sudo dpkg -i Strata.Multisig_*_amd64.deb
 2. Double-click the file to open it in your package manager
 3. Click "Install"
 
-**Command Line:**
+**Command Line (x86_64):**
 ```bash
 sudo rpm -i Strata.Multisig-*.x86_64.rpm
+```
+
+**Command Line (ARM):**
+```bash
+sudo rpm -i Strata.Multisig-*.aarch64.rpm
 ```
 
 ### Linux (AppImage)
@@ -66,6 +80,13 @@ chmod +x Strata.Multisig_*_amd64.AppImage
 ./Strata.Multisig_*_amd64.AppImage
 ```
 
+On ARM, use the `_aarch64.AppImage` file instead:
+
+```bash
+chmod +x Strata.Multisig_*_aarch64.AppImage
+./Strata.Multisig_*_aarch64.AppImage
+```
+
 ### macOS
 
 1. Download the `.dmg` file
@@ -74,15 +95,6 @@ chmod +x Strata.Multisig_*_amd64.AppImage
 4. Launch from Applications or Spotlight
 
 **Note:** On first launch, you may need to right-click the application and select "Open" to bypass Gatekeeper security.
-
-### Windows
-
-1. Download the `.exe` file
-2. Double-click the file to launch the application
-
-**Prerequisites:**
-- WebView2 runtime must be installed (included in Windows 10/11 by default)
-- If WebView2 is not installed, download it from [Microsoft's website](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
 
 ## First Run
 
@@ -145,7 +157,7 @@ Before running the application, verify that your download is authentic and has n
 
 ```bash
 # Download the release signing keys
-wget https://github.com/wakeuplabs-io/alpen-multisig/raw/main/release-keys/*.asc
+wget https://github.com/alpenlabs/alpen-multisig/raw/main/release-keys/*.asc
 
 # Import the keys
 gpg --import *.asc
@@ -155,8 +167,8 @@ gpg --import *.asc
 
 ```bash
 # Download the checksums and signature files
-wget https://github.com/wakeuplabs-io/alpen-multisig/releases/latest/download/SHA256SUMS
-wget https://github.com/wakeuplabs-io/alpen-multisig/releases/latest/download/SHA256SUMS.*.asc
+wget https://github.com/alpenlabs/alpen-multisig/releases/latest/download/SHA256SUMS
+wget https://github.com/alpenlabs/alpen-multisig/releases/latest/download/SHA256SUMS.*.asc
 
 # Verify the signature
 gpg --verify SHA256SUMS.*.asc SHA256SUMS
@@ -205,7 +217,6 @@ The application does not currently support automatic updates. To update:
 - Ensure your system meets the minimum requirements
 - On Linux, check that you have the required dependencies installed
 - On macOS, ensure you have granted the necessary permissions (Accessibility, Full Disk Access if needed)
-- On Windows, ensure WebView2 runtime is installed
 - Check the application logs for detailed error messages
 
 ### Signature Verification Fails
