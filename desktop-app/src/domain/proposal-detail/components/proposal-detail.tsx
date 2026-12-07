@@ -1,4 +1,4 @@
-import { ProposalBundleActions } from '@/domain/proposal-detail/components/proposal-bundle-actions'
+import { ProposalBundleActions, type ProposalBundle } from '@/domain/proposal-detail/components/proposal-bundle-actions'
 import type { Proposal } from '@/api/proposals'
 import { CheckCircleEmeraldIcon, SendIcon } from '@/assets/icons'
 import { ApprovalsList } from '@/components/approvals-list'
@@ -23,6 +23,7 @@ import { harborFrozeDestination } from '@/lib/safe-harbor-redundancy'
 
 type Props = {
 	proposal: Proposal
+	bundle?: ProposalBundle
 	signerPubkey: string | null
 	decodedData: DecodedProposalData
 	/**
@@ -90,6 +91,7 @@ function deriveProposalTitle(proposal: Proposal, decodedData: DecodedProposalDat
 
 export function ProposalDetail({
 	proposal,
+	bundle,
 	signerPubkey,
 	decodedData,
 	deviceDisplay,
@@ -366,6 +368,7 @@ export function ProposalDetail({
 
 				<ProposalBundleActions
 					proposal={proposal}
+					bundle={bundle}
 					onPasteSignatures={onPasteSignatures}
 					checkBundleProposal={checkBundleProposal}
 				/>
