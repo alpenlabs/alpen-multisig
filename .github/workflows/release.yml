@@ -66,9 +66,16 @@ jobs:
         run: cargo deny check
 
   build-linux:
-    name: Build Linux artifacts
+    name: Build Linux artifacts (${{ matrix.arch }})
     needs: [pre-release-checks]
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -129,26 +136,31 @@ jobs:
         run: |
           dist_digest="$(cd desktop-app/dist && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)"
           {
-            echo "# Tier 1 reproducibility digests — linux (x86_64)"
+            echo "# Tier 1 reproducibility digests — linux (${{ matrix.arch }})"
             echo "binary(desktop-app)  $(sha256sum target/release/desktop-app | cut -d' ' -f1)"
             echo "frontend(dist)       ${dist_digest}"
-          } > repro-digests-linux.txt
-          cat repro-digests-linux.txt
+          } > repro-digests-linux-${{ matrix.arch }}.txt
+          cat repro-digests-linux-${{ matrix.arch }}.txt
 
       - name: Upload Linux bundles
         uses: actions/upload-artifact@v4
         with:
-          name: linux-bundles
+          name: linux-bundles-${{ matrix.arch }}
           path: |
             target/release/bundle/deb/*.deb
             target/release/bundle/rpm/*.rpm
             target/release/bundle/appimage/*.AppImage
-            repro-digests-linux.txt
+            repro-digests-linux-${{ matrix.arch }}.txt
 
   build-macos:
-    name: Build macOS artifacts
+    name: Build macOS artifacts (${{ matrix.arch }})
     needs: [pre-release-checks]
-    runs-on: macos-latest
+    strategy:
+      matrix:
+        include:
+          - arch: aarch64
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -212,7 +224,7 @@ jobs:
             --volname "Strata Multisig" \
             --icon-size 80 \
             --app-drop-link 180 170 \
-            "target/release/bundle/dmg/Strata Multisig_${APP_VERSION}_aarch64.dmg" \
+            "target/release/bundle/dmg/Strata Multisig_${APP_VERSION}_${{ matrix.arch }}.dmg" \
             "target/release/bundle/macos/"
 
       - name: Record reproducibility digests
@@ -222,132 +234,34 @@ jobs:
         run: |
           dist_digest="$(cd desktop-app/dist && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1)"
           {
-            echo "# Tier 1 reproducibility digests — macos (unsigned .app payload)"
+            echo "# Tier 1 reproducibility digests — macos (${{ matrix.arch }}, unsigned .app payload)"
             echo "binary(desktop-app)  $(shasum -a 256 target/release/desktop-app | cut -d' ' -f1)"
             echo "frontend(dist)       ${dist_digest}"
-          } > repro-digests-macos.txt
-          cat repro-digests-macos.txt
+          } > repro-digests-macos-${{ matrix.arch }}.txt
+          cat repro-digests-macos-${{ matrix.arch }}.txt
 
       - name: Upload macOS bundles
         uses: actions/upload-artifact@v4
         with:
-          name: macos-bundles
+          name: macos-bundles-${{ matrix.arch }}
           path: |
             target/release/bundle/dmg/*.dmg
-            repro-digests-macos.txt
-
-  build-windows:
-    # Cross-compiled on Linux instead of a native windows-latest runner: the
-    # native build is blocked by upstream Windows incompatibilities in the Alpen
-    # dependencies (reserved `aux` dir + a path-separator bug in ssz-gen's
-    # codegen). Building on Linux sidesteps all of them — the checkout uses a
-    # Linux filesystem and the codegen runs with `/` separators. The trade-off is
-    # NSIS `.exe` only (WiX `.msi` is Windows-only). Full analysis:
-    # docs/operations/windows-build-incompatibilities.md
-    name: Build Windows artifacts (cross-compiled on Linux)
-    needs: [pre-release-checks]
-    runs-on: ubuntu-latest
-    env:
-      # cargo-xwin downloads the Windows SDK + CRT; accept Microsoft's license.
-      XWIN_ACCEPT_LICENSE: '1'
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set SOURCE_DATE_EPOCH for reproducible build
-        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)" >> "$GITHUB_ENV"
-
-      - name: Install cross-compile toolchain and NSIS
-        # clang/lld/llvm back cargo-xwin's clang-cl + lld-link; nsis is what Tauri
-        # shells out to for the Windows installer.
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang lld llvm nsis
-
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: nightly-2026-07-01
-          targets: x86_64-pc-windows-msvc
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          key: windows-xwin
-
-      - name: Cache xwin (Windows SDK/CRT)
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/cargo-xwin
-          key: xwin-cache
-
-      - name: Install cargo-xwin
-        run: cargo install --locked cargo-xwin
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-
-      - name: Cache node_modules
-        uses: actions/cache@v4
-        with:
-          path: |
-            node_modules
-            desktop-app/node_modules
-          key: node-modules-${{ hashFiles('package-lock.json') }}
-          restore-keys: node-modules-
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build Tauri app (cross-compile to Windows)
-        working-directory: desktop-app
-        # --no-bundle: Tauri's bundler validates --bundles against the *host* OS,
-        # so it cannot produce an NSIS/MSI installer from Linux (only deb/rpm/
-        # appimage are offered). We cross-compile the raw .exe here; producing a
-        # Windows installer from Linux is a separate problem tracked in
-        # docs/operations/windows-build-incompatibilities.md.
-        run: npm run tauri -- build --runner cargo-xwin --target x86_64-pc-windows-msvc --no-bundle
-
-      - name: Stage Windows executable with a descriptive name
-        # Tauri emits a bare `desktop-app.exe`; give the published asset a name
-        # that identifies the platform/arch (no installer yet — see follow-up in
-        # docs/operations/windows-build-incompatibilities.md).
-        run: |
-          mkdir -p dist-windows
-          cp target/x86_64-pc-windows-msvc/release/desktop-app.exe \
-            dist-windows/desktop-app-x86_64-windows.exe
-
-      - name: Upload Windows bundles
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-bundles
-          path: |
-            dist-windows/*.exe
+            repro-digests-macos-${{ matrix.arch }}.txt
 
   release:
     name: Publish GitHub release
-    needs: [build-linux, build-macos, build-windows]
+    needs: [build-linux, build-macos]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download Linux bundles
+      - name: Download platform bundles
         uses: actions/download-artifact@v4
         with:
-          name: linux-bundles
+          pattern: '*-bundles-*'
           path: artifacts
-
-      - name: Download macOS bundles
-        uses: actions/download-artifact@v4
-        with:
-          name: macos-bundles
-          path: artifacts
-
-      - name: Download Windows bundles
-        uses: actions/download-artifact@v4
-        with:
-          name: windows-bundles
-          path: artifacts
+          merge-multiple: true
 
       - name: Flatten artifacts
         working-directory: artifacts
@@ -357,7 +271,7 @@ jobs:
           # appimage/ subdirs. Flatten everything to the artifacts root so the
           # manifest, signature, and release attachments use bare filenames.
           find . -mindepth 2 -type f \
-            \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \) \
+            \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' \) \
             -exec mv -t . {} +
           find . -mindepth 1 -type d -empty -delete
           # GitHub Releases rewrites spaces in asset names to dots, which would
@@ -379,12 +293,12 @@ jobs:
             echo "# Reproducibility digests for this release (Tier 1: binary + frontend)."
             echo "# Independent rebuild + comparison recipe:"
             echo "#   docs/external/reproducible-builds.md"
-            echo
-            cat repro-digests-linux.txt
-            echo
-            cat repro-digests-macos.txt
+            for digest in repro-digests-linux-{x86_64,aarch64}.txt repro-digests-macos-aarch64.txt; do
+              echo
+              cat "$digest"
+            done
           } > REPRODUCIBLE-DIGESTS.txt
-          rm -f repro-digests-linux.txt repro-digests-macos.txt
+          rm -f repro-digests-*.txt
           cat REPRODUCIBLE-DIGESTS.txt
 
       - name: Generate SHA256SUMS manifest
@@ -393,9 +307,8 @@ jobs:
           # One manifest covers every platform artifact plus the reproducibility
           # digests; integrity ships unconditionally even before a signing key is
           # configured.
-          # Windows ships the NSIS .exe only (no .msi: WiX is Windows-only and the
-          # artifact is cross-compiled on Linux). See windows-build-incompatibilities.md.
-          sha256sum *.deb *.rpm *.AppImage *.dmg *.exe REPRODUCIBLE-DIGESTS.txt > SHA256SUMS
+          sha256sum *_{amd64,arm64}.deb *.{x86_64,aarch64}.rpm *_{amd64,aarch64}.AppImage \
+            *_aarch64.dmg REPRODUCIBLE-DIGESTS.txt > SHA256SUMS
           cat SHA256SUMS
 
       - name: Sign SHA256SUMS manifest
@@ -436,7 +349,6 @@ jobs:
             artifacts/*.rpm
             artifacts/*.AppImage
             artifacts/*.dmg
-            artifacts/*.exe
             artifacts/SHA256SUMS
             artifacts/REPRODUCIBLE-DIGESTS.txt
           )
