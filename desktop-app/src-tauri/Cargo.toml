@@ -1,6 +1,6 @@
 [package]
 name = 'desktop-app'
-version = "0.4.1"
+version = "0.5.0-rc.1"
 description = 'Strata Multisig desktop application (Tauri + React)'
 authors = ['WakeUp Labs']
 license = 'MIT OR Apache-2.0'
