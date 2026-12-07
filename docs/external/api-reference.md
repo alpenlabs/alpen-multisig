@@ -4,9 +4,9 @@
 
 ## Overview
 
-The orchestrator (`orchestrator-be`) exposes a versioned HTTP API under `/api/v1` for offchain coordination of multisig proposals: proposal creation, signature collection, broadcast coordination and lifecycle tracking. It does **not** enforce protocol validity rules. The ASM is the authority on what is valid, and it verifies every signature at enactment.
+The orchestrator (`orchestrator-be`) exposes a versioned HTTP API under `/api/v1` for offchain coordination of multisig proposals: proposal creation, signature collection, broadcast coordination and lifecycle tracking. It does **not** enforce protocol validity rules. The ASM is the authority on what is valid, and it verifies the governance signature set when it processes the reveal.
 
-The desktop app is the only client. Every endpoint except `/health`, `/ready` and the two sign-in calls needs a session token.
+Governance endpoints require a governance session token except for `/health`, `/ready` and the two sign-in calls. [Admin Block Payout](#admin-block-payout) has a separate sign-in and transaction API.
 
 ## Base URL
 
@@ -17,6 +17,8 @@ http://localhost:3000/api/v1
 In production, the orchestrator runs behind a reverse proxy that terminates TLS (see the [Backend Deployment Guide](./backend-deployment-guide.md)).
 
 ## Conventions
+
+These conventions apply to the governance API. Admin Block Payout uses `camelCase` fields and Unix seconds for its deadlines.
 
 - **Bodies** are JSON, with `snake_case` field names.
 - **Hex** values (`action_hex`, `signature_hex`, txids, `action_id`) carry no `0x` prefix.
@@ -36,9 +38,9 @@ Sign-in proves that the caller holds a key in the authority's signer set, then i
 Authorization: Bearer <token>
 ```
 
-Sessions are kept in memory. A restart of the orchestrator signs everyone out. Signer-set membership is checked only at sign-in, not on each request.
+Sessions are kept in memory. A restart of the orchestrator signs everyone out. The desktop keeps the bearer token in Rust and uses it only with the coordinator URL that issued it. Changing that URL requires a new sign-in. The coordinator checks current membership again for each governance signature it stores.
 
-A session sees only its own authority's proposals. Reading another authority's proposal returns `404`, so the response does not reveal that it exists. Writing to one returns `401`.
+A session sees only its own authority's proposals. Reading another authority's proposal returns `404`, so the response does not reveal that it exists. Writing to one returns `401`, as does the additional-broadcast pre-check.
 
 ### Request a challenge
 
@@ -95,7 +97,7 @@ A session sees only its own authority's proposals. Reading another authority's p
 }
 ```
 
-Any failure returns `401`: an unknown, used or expired challenge, a bad signature, an unknown format, or a key that is not in the signer set.
+The following authentication failures return `401`: an unknown, used or expired challenge, a bad signature, an unknown format, or a key that is not in the signer set.
 
 ### Sign out
 
@@ -193,7 +195,7 @@ Creates a proposal for the session authority, with the creator's signature as th
 | `signature_hex` | string | Yes | The signer's signature over the action's signing message (see [Verifying What You Sign](./verifying-what-you-sign.md)) |
 | `title` | string | No | Human label. Not signed and not part of `action_id`. |
 
-The authority comes from the session, not the body. The action must belong to that authority. The required signature count is read from the ASM at creation.
+The authority comes from the session, not the body. The action must be an update belonging to that authority. Before storing the first signature, the coordinator verifies the SPS-65 signature (64 compact ECDSA bytes, optionally followed by the recovery ID) over the action, sequence number and configured network and checks the signing key against the authority's current ASM membership. The required signature count is read from the ASM at creation.
 
 **Response (201):** a [Proposal object](#proposal-object).
 
@@ -201,7 +203,7 @@ The authority comes from the session, not the body. The action must belong to th
 
 | Status | When |
 |--------|------|
-| 400 | `action_hex` is not valid hex, does not decode as a `MultisigAction`, or is an action of another authority |
+| 400 | `action_hex` is not valid hex, does not decode as a `MultisigAction`, belongs to another authority, is a cancel, or the signature or current signer membership check fails |
 | 401 | `signer_pubkey` is not the session's signer |
 | 409 | A proposal with the same `(seq_no, action)` exists; the message names its `action_id` so the caller can approve it instead |
 
@@ -254,7 +256,7 @@ Adds a signature to a proposal.
 | 404 | The proposal does not exist |
 | 409 | This signer already signed |
 
-> The orchestrator does not check this signature, and does not check that `signer_pubkey` is the session's signer. The ASM verifies every signature at enactment. See [Handoff § Security posture](./handoff.md#7-security-posture).
+> A session can relay another member's signature. Before storing it, the coordinator verifies the SPS-65 signature for the supplied key, action, sequence number and network, and checks that the key is a current member of the proposal's authority. Invalid signatures and non-member keys return `400`.
 
 ### Mark Proposal Approved
 
@@ -284,7 +286,7 @@ Moves a proposal from `pending` to `approved` once it has enough signatures. Thi
 
 Called by the desktop before it builds and signs the commit/reveal pair, so two signers do not send the same proposal at once. On success the proposal's `broadcast_status` becomes `commit_broadcasted`, with no txids yet.
 
-A claim with no txids that is older than 10 minutes is treated as abandoned (`broadcast_claim_stale: true`) and can be claimed again.
+An empty `commit_broadcasted` claim older than 10 minutes can be reclaimed (`broadcast_claim_stale: true`). For a stale in-flight row with txids, reconciliation releases the slot only when the indexed node establishes that every tracked or registered pair is abandoned or foreign. A live pair or inconclusive lookup keeps the slot occupied.
 
 **Response (200):** the updated [Proposal object](#proposal-object).
 
@@ -300,7 +302,7 @@ A claim with no txids that is older than 10 minutes is treated as abandoned (`br
 
 **PATCH** `/proposals/:action_id/broadcast`
 
-The desktop reports what it did on Bitcoin. The orchestrator only records it; it never broadcasts.
+The desktop broadcasts the governance pair. The coordinator accepts progress only for an `approved` proposal. A well-formed report for any other proposal status returns the current row unchanged.
 
 **Request body:**
 ```json
@@ -316,11 +318,13 @@ The desktop reports what it did on Bitcoin. The orchestrator only records it; it
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `broadcast_status` | string | Yes | A [broadcast status](#broadcast-status) |
-| `commit_txid`, `reveal_txid` | string | No | 64-character hex txids |
-| `proposal_status` | string | No | `pending`, `enacted`, `canceled` or `expired`. `approved` is refused; use [Mark proposal approved](#mark-proposal-approved). `enacted` is accepted only after `reveal_confirmed` and once the ASM shows the change applied. |
+| `commit_txid`, `reveal_txid` | string | Conditional | 64-character hex txids. Both are required for `commit_broadcasted`, `commit_confirmed`, `reveal_broadcasted` and `reveal_confirmed`. |
+| `proposal_status` | string | No | Only `enacted`, and only after the stored row is `reveal_confirmed` and the ASM shows enactment. |
 | `broadcast_error` | string | No | Error text to show other signers |
 
-When several commit/reveal pairs exist for the proposal, a `reveal_confirmed` report is checked against the Bitcoin node (which pair was mined first). A report about a pair the proposal no longer tracks changes nothing.
+A `reveal_confirmed` report for a new or tracked pair records `reveal_broadcasted` pending node confirmation, even for a single pair. The mined reveal must spend the registered commit and carry the proposal's action, sequence number and a quorum of distinct valid approvers. The first qualifying reveal in chain order wins. An unmined reveal or inconclusive lookup waits for reconciliation. A mined foreign reveal returns `409` without recording an attempt. Other reports about a replaced pair leave the tracked row unchanged.
+
+Bundle import on the proposal and cancel screens matches the action payload, sequence number and authority. A bare signature list imports signatures only. For a matching bundle, signatures can be imported independently of broadcast progress. The desktop reports confirmation only with both txids and at least one reveal confirmation from its node or Electrum.
 
 **Response (200):** the updated [Proposal object](#proposal-object).
 
@@ -328,10 +332,10 @@ When several commit/reveal pairs exist for the proposal, a `reveal_confirmed` re
 
 | Status | When |
 |--------|------|
-| 400 | Unknown `broadcast_status` or `proposal_status`, `proposal_status: approved`, or a malformed txid |
+| 400 | Unknown `broadcast_status`, a `proposal_status` other than `enacted`, or a malformed or missing required txid |
 | 401 | The proposal belongs to another authority |
 | 404 | The proposal does not exist |
-| 409 | `enacted` requested before `reveal_confirmed`, or before the ASM shows enactment |
+| 409 | `enacted` requested before `reveal_confirmed`, before the ASM shows enactment, or a mined reveal does not carry this proposal |
 
 ### Check an Additional Broadcast
 
@@ -341,7 +345,7 @@ Asked before the device signs anything: may this signer send their own commit/re
 
 **Response (200):** the [Proposal object](#proposal-object) when the signer may proceed.
 
-**Errors:** `409` with the reason, e.g. no pair in flight, the signer already sent a pair, or the signer reached the limit of 3 pairs per proposal. `401`/`404` as above.
+**Errors:** `409` with the reason, e.g. no pair in flight, the signer already has a live pair, or the signer reached the limit of 3 pairs per proposal. `401`/`404` as above.
 
 ### Register an Additional Broadcast
 
@@ -359,7 +363,7 @@ Registers the signer's own pair before broadcasting it.
 
 **Response (200):** the updated [Proposal object](#proposal-object); the pair is added to `broadcast_attempts`.
 
-**Errors:** `400` for a malformed txid; `409` for the same reasons as the check, or when the pair is already listed. `401`/`404` as above.
+**Errors:** `400` for a malformed txid; `409` for the same reasons as the check, or when the pair is already listed under another signer. Re-registering the signer's own pair is idempotent. `401`/`404` as above.
 
 ### Create Cancel Proposal
 
@@ -377,7 +381,7 @@ Creates a proposal that cancels the queued update `:action_id`. The cancel is it
 }
 ```
 
-The target must be `approved`, its reveal must be confirmed (`reveal_confirmed`), and its action must have a non-zero confirmation depth on the ASM. Actions that apply immediately (Sequencer Manager updates, Defcon 1) cannot be cancelled. If a cancel for the target already exists, it is returned instead of a new one.
+The target must be `approved`, its reveal must be confirmed (`reveal_confirmed`), and its action must have a non-zero confirmation depth on the ASM. Actions that apply immediately (Sequencer Manager updates, Defcon 1) cannot be canceled. If a cancel for the target already exists, it is returned. A new cancel must embed the target's decoded update and its queue ID, and carry a valid SPS-65 signature from the session signer, who must still belong to the target authority.
 
 **Response (200):** the cancel's [Proposal object](#proposal-object), with `target_action_id` set.
 
@@ -385,7 +389,7 @@ The target must be `approved`, its reveal must be confirmed (`reveal_confirmed`)
 
 | Status | When |
 |--------|------|
-| 400 | The target is not `approved`, its reveal is not confirmed, or it cannot be cancelled |
+| 400 | The target is not `approved`, its reveal is not confirmed, it cannot be canceled, its update or queue ID does not match, or the signature or membership check fails |
 | 401 | `signer_pubkey` is not the session's signer, or the target belongs to another authority |
 | 404 | The target does not exist |
 
@@ -402,11 +406,15 @@ The target must be `approved`, its reveal must be confirmed (`reveal_confirmed`)
 
 **Errors:** `400` if `:action_id` is not a cancel proposal; `404` if it or its target does not exist or belongs to another authority.
 
+## Admin Block Payout
+
+The optional `/payout-admin` routes use a deployment roster (`signers.toml`) and separate bearer sessions. `POST /payout-admin/challenge` and `POST /payout-admin/verify` sign an admin in. `GET` and `POST /payout-admin/pending` list and submit block payouts transactions as PSBTs. A signer can attach a false-claim report or submit signatures with `POST /payout-admin/pending/:txid/report` or `POST /payout-admin/pending/:txid/signatures`. The desktop verifies the report before Ledger signing. The coordinator combines signatures and broadcasts the completed transaction via Electrum. The API also exposes past transactions, transaction export and rebroadcast. See the [Admin Block Payout guide](../payout-admin/guide.md).
+
 ## Data Types
 
 ### Proposal Object
 
-Returned by every proposal endpoint.
+Returned by the proposal list, creation, detail and mutation endpoints.
 
 ```json
 {
@@ -463,7 +471,7 @@ Returned by every proposal endpoint.
 | `created_at`, `updated_at` | Epoch milliseconds |
 | `expires_at` | Epoch milliseconds; when a `pending` proposal expires (`created_at` + `PROPOSAL_EXPIRY_DAYS`) |
 | `broadcast_attempts` | Every commit/reveal pair registered, oldest first |
-| `is_cancelable` | Whether the action can ever be cancelled on-chain: `true` when its confirmation depth is non-zero. `false` for actions that apply immediately, for cancels themselves, and when the depth cannot be read from the ASM. |
+| `is_cancelable` | Whether the action can ever be canceled on-chain: `true` when its confirmation depth is non-zero. `false` for actions that apply immediately, for cancels themselves, and when the depth cannot be read from the ASM. |
 | `broadcast_claim_stale` | `true` when a claim with no txids is older than 10 minutes, so Send is open again |
 
 ### Authority
@@ -474,7 +482,7 @@ Returned by every proposal endpoint.
 | `strata_admin` | Strata Administrator multisig |
 | `sequencer_manager` | Strata Sequencer Manager multisig |
 | `security_council` | Strata Security Council multisig |
-| `payout_admin` | Payout Administrator. Defined, but the ASM has no such role, so no proposal flow uses it. |
+| `payout_admin` | Payout Administrator. Defined, but the ASM has no such role, so no governance proposal flow uses it. Admin Block Payout uses the separate `/payout-admin` routes. |
 
 ### Proposal Status
 
@@ -483,9 +491,9 @@ Returned by every proposal endpoint.
 | `pending` | Collecting signatures off-chain |
 | `approved` | Quorum reached and marked approved by a client. It may not be broadcast yet; see `broadcast_status`. |
 | `enacted` | The ASM applied the change. Not the same as the reveal confirming on Bitcoin. |
-| `canceled` | A cancel proposal for it was enacted on the ASM, or a client reported it canceled |
-| `expired` | Still `pending` when its window (`PROPOSAL_EXPIRY_DAYS`, 7 by default) ran out. Only `pending` proposals expire. |
-| `superseded` | The authority's on-chain sequence number moved past this proposal's, so the ASM will refuse it. Terminal. |
+| `canceled` | A cancel proposal for it was enacted on the ASM |
+| `expired` | Still `pending` when its window (`PROPOSAL_EXPIRY_DAYS`, 7 by default) ran out. The timer applies only to `pending` proposals. A cancel also expires if its target enacts first. |
+| `superseded` | The ASM has consumed this sequence number or a higher one, and reconciliation finds neither enactment nor a matching queued update. Terminal. |
 
 For what each state means on screen, see [Proposal lifecycle states](./proposal-lifecycle-states.md).
 
@@ -515,7 +523,7 @@ The same `(seq_no, action)` always produces the same id, which is how duplicate 
 
 ## Error Handling
 
-Every error has the same body:
+Application errors use this body:
 
 ```json
 {

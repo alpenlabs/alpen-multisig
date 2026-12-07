@@ -10,7 +10,7 @@ project.
 
 ## Trust model
 
-Each release ships a `SHA256SUMS` manifest covering every platform artifact, plus one detached
+Each release ships a `SHA256SUMS` manifest covering every platform artifact, with an optional detached
 signature **per signer**: `SHA256SUMS.<signer>.asc`. Verification is a manifest-and-keyring model (the
 same approach used by Bitcoin Core, Tor, and Debian):
 
@@ -50,8 +50,7 @@ The mechanism does not change between D3 and D7. D7 only adds more keys to this 
 Until `PGP_PRIVATE_KEY` is set, releases still publish `SHA256SUMS` (integrity) but no signature
 (authenticity), and the release workflow logs a warning.
 
-PGP covers the checksums only. Platform code signing (Apple Developer ID with notarization for macOS,
-Authenticode for Windows) is separate and not configured yet.
+PGP covers the checksums only. Platform code signing (Apple Developer ID with notarization for macOS) is separate and not configured yet.
 
 ## Verifying a release
 

@@ -19,7 +19,7 @@ Windows and Intel Macs have no installer in this release.
 
 ## System Requirements
 
-- **OS:** Latest LTS release of Debian Linux, macOS, or Windows
+- **OS:** Linux on x86_64 or ARM64, or macOS on Apple Silicon
 - **RAM:** 8 GB minimum
 - **CPU:** 2 cores, 4 threads
 - **Storage:** 1 TB SSD
@@ -30,7 +30,7 @@ Windows and Intel Macs have no installer in this release.
 The release pipeline is automated via GitHub Actions and triggered on version tags (`v*`). The pipeline:
 
 1. **Builds** the Tauri application from source on each target platform
-2. **Packages** the application for each platform. Windows is cross-compiled on Linux and ships as a bare `.exe`
+2. **Packages** the application for each platform
 3. **Generates** checksums (`SHA256SUMS`) for all artifacts
 4. **Signs** the checksums with the PGP key in the CI secrets. If the secret is not set, it publishes the checksums unsigned, with a warning
 5. **Publishes** reproducible build digests (`REPRODUCIBLE-DIGESTS.txt`)
@@ -56,7 +56,6 @@ The application supports reproducible builds at the binary and frontend level. A
 **What is not reproducible:**
 - Installer wrappers (`.deb`, `.rpm`, `.AppImage`) — wrapper metadata may not be deterministic
 - The macOS `.dmg` — the signature is not deterministic; reproduce the unsigned `.app` payload instead
-- The Windows `.exe`
 
 See [Reproducible Builds](./reproducible-builds.md) for verification instructions.
 
@@ -66,11 +65,10 @@ Releases are signed with OpenPGP: CI signs the `SHA256SUMS` manifest. The design
 
 **State at handover:**
 
-- **PGP.** No real release key is set up. The only key in `release-keys/` is `test-signer.asc`, a test key. Until a real key is in the CI secrets, releases ship without a signature.
+- **PGP.** No real release key is set up. The only key in `release-keys/` is `test-signer.asc`, a test key. When `PGP_PRIVATE_KEY` is unset, CI publishes unsigned checksums.
 - **macOS.** The app is signed ad-hoc and not notarized, because no Apple Developer ID is configured. Gatekeeper blocks the first launch; open it with right-click > Open.
-- **Windows.** The `.exe` has no Authenticode signature, so SmartScreen warns on first launch.
 
-**Before production:** real PGP release keys, an Apple Developer ID (signing and notarization), and an Authenticode certificate.
+**Before production:** real PGP release keys and an Apple Developer ID for signing and notarization.
 
 See [Release Signing](./release-signing.md) for details on the signing approach and [Verifying Releases](./verifying-releases.md) for verification instructions.
 

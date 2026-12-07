@@ -17,9 +17,9 @@ Helper scripts for development and testing of the Strata Multisig project.
 
 ## Local Docker Stack
 
-Manages a complete local development stack via Docker Compose: Bitcoin, ASM, PostgreSQL, Orchestrator, and Regtest Dev API.
+Manages a complete local development stack via Docker Compose: Bitcoin, Electrum, ASM, PostgreSQL, Orchestrator, and Regtest Dev API.
 
-**Compose file:** `staging/docker-compose.local.yml`
+**Compose file:** `staging/docker-compose.local.yml`. The Bitcoin entrypoint runs `bitcoind` as a child process and forwards shutdown signals to it.
 
 ### Prerequisites
 
@@ -93,7 +93,7 @@ electrs runs alongside bitcoind and exposes the Electrum protocol on port **6040
 
 # Terminal 2: run orchestrator from source (in-memory storage: the stack's
 # Postgres is not reachable from the host)
-cargo run -p orchestrator-be
+BITCOIN_RPC_USER=user BITCOIN_RPC_PASS=password cargo run -p orchestrator-be
 
 # Terminal 3: (optional) watch logs
 docker compose -f staging/docker-compose.local.yml logs -f
@@ -116,7 +116,7 @@ These commands need the stack running; they call the `regtest-dev-api` container
 ./scripts/local-stack.sh --fund bcrt1q... 0.5
 
 # Mine 1 block
-./scripts/local-stack.sh --mine
+./scripts/local-stack.sh --mine 1
 ```
 
 ### Endpoints
@@ -239,7 +239,7 @@ End-to-end UI tests for the Tauri desktop app using WebdriverIO + `tauri-driver`
 | Requirement | How |
 |---|---|
 | Docker + Docker Compose | Already installed |
-| Node 18+ | `nvm install 18` |
+| Node version in `.nvmrc` | From the repository root, `nvm install` |
 | `tauri-driver` | `cargo install tauri-driver --locked` |
 | `WebKitWebDriver` | `sudo apt install webkit2gtk-driver` |
 | Graphical session | Run from desktop (not SSH-only) |
@@ -392,7 +392,7 @@ Starts `bitcoind` in regtest mode with RPC and ZMQ settings that match `asm-conf
 
 ### Mine blocks
 
-Use this to advance the chain (e.g. reach the genesis height of 101, or confirm transactions):
+With a Bitcoin Core wallet loaded, use this to advance the chain (e.g. reach the genesis height of 101, or confirm transactions):
 
 ```bash
 bitcoin-cli -regtest -datadir="$HOME/.bitcoin/asm-runner-regtest" \
@@ -431,7 +431,7 @@ Reads `trezor_repo` and `mnemonic` from `config.json`, then:
 
 1. Kills any existing emulator processes
 2. Starts `trezord-go` (bridge)
-3. Starts the T2B1 emulator via `emu.py`
+3. Starts the selected emulator (T2B1 by default) via `emu.py`
 4. Loads the mnemonic and PIN (`1234`) into the device
 
 #### Options
@@ -530,7 +530,7 @@ For most work, `./scripts/local-stack.sh` starts everything. The flow below runs
 # 1. Start Bitcoin node
 ./scripts/bitcoind-asm-runner.sh start
 
-# 2. Mine enough blocks to reach genesis height
+# 2. With a Bitcoin Core wallet loaded, mine enough blocks to reach genesis height
 bitcoin-cli -regtest -datadir="$HOME/.bitcoin/asm-runner-regtest" \
   -rpcconnect=127.0.0.1 -rpcport=18443 -rpcuser=user -rpcpassword=password \
   generatetoaddress 101 "$(bitcoin-cli -regtest -datadir="$HOME/.bitcoin/asm-runner-regtest" \

@@ -39,17 +39,17 @@ Actions are `MultisigAction` values: either `Update(UpdateAction)` or `Cancel`. 
 
 `Cancel` consumes a sequence number and removes a queued update of the same authority.
 
-Whether an update is queued or applies at once comes from its confirmation depth in the ASM parameters. Updates with depth 0, such as Sequencer Manager updates and Defcon 1, apply in the block the reveal is mined and cannot be cancelled.
+Whether an update is queued or applies at once comes from its confirmation depth in the ASM parameters. Updates with depth 0, such as Sequencer Manager updates and Defcon 1, apply in the block the reveal is mined and cannot be canceled.
 
 `AsmStfVk` is deliberately not supported: the codec rejects it.
 
-### 1.3 Update Types Not Built
+### 1.3 Outside the governance update flow
 
 **Withdrawn:**
 - Soft bridge update and hard bridge update — no longer relevant concepts; they have no counterpart upstream at any revision.
 
-**Not implemented (UI mock only):**
-- `block_payout` — a native Bitcoin UTXO spend of the bridge's AdminBurn taproot script, independent of the admin subprotocol. The ASM defines no Payout Administrator role, and no stock Ledger or Trezor can sign that script path. The app ships its screens as a mock with sample data.
+**Separate from SPS-65:**
+- Admin Block Payout spends the bridge's payout connectors. The desktop checks the false-claim report and signs the block payouts transaction with Ledger wallet policies. The coordinator loads `signers.toml`, combines signatures and broadcasts at quorum.
 
 ### 1.4 Coverage Summary
 
@@ -59,7 +59,7 @@ Whether an update is queued or applies at once comes from its confirmation depth
 | Strata Administrator | 5/5 (signer, VK, operator, Security Council signer, Safe Harbor address) |
 | Alpen Administrator | 2/2 (signer, VK update) |
 | Security Council | 2/2 (Defcon 1; Defcon 3, with its cancel) |
-| Payout Administrator | Not implemented (UI mock only) |
+| Admin Block Payout | Bitcoin payout connector spend |
 
 ## 2. Hardware Wallet Compatibility
 
@@ -76,13 +76,13 @@ Hardware wallet integration supports the required signing operations for the mul
 
 ### 2.2 Signing Format
 
-Signers sign the ASM's canonical, human-readable signing message for the action (`SigningMessage::for_action(action, seqno, network)`) with standard Bitcoin message signing. The message names the action, its parameters, the sequence number and the network (`Network:` line), and lists signers by their bech32 address. The device therefore shows readable text, not an opaque hash. Signatures are checked against the signer's P2WPKH Admin ID.
+Signers sign the ASM's canonical, human-readable signing message for the action (`SigningMessage::for_action(action, seqno, network)`) with standard Bitcoin message signing. The message names the action, its parameters, the sequence number and the network (`Network:` line), and lists signers by their bech32 address. Trezor shows the text. Ledger can show the text or its SHA-256 hash. Signatures are checked against the signer's P2WPKH Admin ID.
 
 The exact format per action is in [Verifying What You Sign](./verifying-what-you-sign.md).
 
 ### 2.3 Supported Devices
 
-Trezor (Model T, Safe 3, Safe 5, Safe 7) and Ledger (Nano S Plus, Nano X), with these capabilities:
+Trezor (Model T, Safe 3 and Safe 7, with Safe 5 expected to work) and Ledger (Nano S Plus, Nano X), with these capabilities:
 - Bitcoin message signing with on-device display
 - Taproot (BIP-86) input signing for the Admin Wallet
 - USB communication with the desktop app
@@ -164,7 +164,7 @@ The orchestrator backend does not own protocol state. It coordinates around it. 
 ```
 Authority
 ├── role: Authority            (strata_admin | sequencer_manager |
-│                               alpen_admin | security_council | payout_admin)
+│                               alpen_admin | security_council)
 ├── signer_set                 P2WPKH signer programs (bech32 Admin IDs)
 ├── threshold: NonZero<u8>
 └── last_seqno: u64            last sequence number confirmed onchain
@@ -199,9 +199,9 @@ The full field list is in the [API Reference](./api-reference.md#proposal-object
 
 **Design Principles:**
 
-- The backend decodes `action_hex` only with the ASM crates, to check that the action belongs to the session's authority and to track enactment. It never defines protocol rules of its own.
+- The backend uses the ASM crates to decode `action_hex`, identify the authority, build the signing message and track enactment. It never defines protocol rules of its own.
 - `ActionId` is content-addressed: `sha256(seq_no_be_bytes ‖ action_hex_bytes)`. The same `(MultisigAction, SeqNo)` pair always produces the same id, providing duplicate rejection and API idempotency.
-- Sessions are bearer tokens. A signer signs a one-time challenge with their Admin ID key. The backend checks with the ASM that the key is in the authority's signer set and issues a token bound to that authority (24 hours by default). Later requests carry the token; they are not signed.
+- Sessions are bearer tokens. For governance, a signer signs a one-time challenge with their Admin ID key. The backend checks with the ASM that the key is in the authority's signer set and issues a token bound to that authority (24 hours by default). Later requests carry the token; they are not signed.
 
 ### 3.3 API Contract
 
@@ -211,7 +211,8 @@ The backend exposes a versioned HTTP API under `/api/v1`. It covers:
 - sign-in;
 - proposals;
 - broadcast coordination;
-- cancel proposals.
+- cancel proposals;
+- Admin Block Payout sign-in and transaction coordination.
 
 The full list is in the [API Reference](./api-reference.md).
 
@@ -219,12 +220,12 @@ The full list is in the [API Reference](./api-reference.md).
 
 **Access Control:**
 - **Authority scope.** The session's authority must match the proposal's authority.
-- **Membership.** The signer's key must be in the ASM signer set for that authority. This is checked at sign-in, not on each request.
+- **Membership.** The signer's key must be in the ASM signer set for that authority. Membership is checked at sign-in and again for the signing key on every stored update, cancel or approval signature.
 - **Visibility.** Reading another authority's proposal returns `404`, so its existence is not revealed.
 
 ### 3.4 Signing Message (SPS-65)
 
-Each action is signed as a human-readable message built by the ASM crates (`SigningMessage::for_action(action, seqno, network)`), not as a raw tagged hash. Its contents are listed in [Signing Format](#22-signing-format). Each signer signs it with Bitcoin `signMessage`. The ASM verifies the threshold of signatures at enactment.
+Each action is signed as a human-readable message built by the ASM crates (`SigningMessage::for_action(action, seqno, network)`), not as a raw tagged hash. Its contents are listed in [Signing Format](#22-signing-format). Each signer signs it with Bitcoin `signMessage`. The ASM verifies the threshold of signatures when processing the reveal.
 
 ### 3.5 Technology Stack
 

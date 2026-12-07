@@ -4,7 +4,7 @@
 
 ## Overview
 
-This document summarizes the internal security review of the Strata Multisig application. The review focused on the signing integration layer and the authentication flow, and covered code analysis, threat modeling and validation of security controls. It reflects the code at release v0.4.1 (checked 2026-12-04). The working threat model is in [`docs/operations/threat-model.md`](../operations/threat-model.md).
+This document summarizes the internal security review of the Strata Multisig application. The review focused on the signing integration layer and the authentication flow, and covered code analysis, threat modeling and validation of security controls. The implementation notes below reflect v0.5.0-rc.1. The working threat model is in [`docs/operations/threat-model.md`](../operations/threat-model.md).
 
 ## Review Scope
 
@@ -23,7 +23,7 @@ This document summarizes the internal security review of the Strata Multisig app
 3. **Key Management**
    - Private key isolation (hardware wallet boundary)
    - The per-broadcast envelope key
-   - No private key exposure in application memory or logs
+   - Isolation of hardware signer keys from application memory and logs
 
 4. **API Security**
    - Input validation
@@ -38,30 +38,30 @@ This document summarizes the internal security review of the Strata Multisig app
 1. **Private keys never leave the hardware wallet (production path)**
    - All governance signing and fee-wallet signing happen on the device (Trezor/Ledger).
    - The application never has access to the signer's private keys in production.
-   - Two keys do live in software, and neither is a signer key:
+   - Software key material also exists on these paths:
      - **Envelope key.** Each broadcast generates a fresh random envelope key for the commit/reveal pair. It stays in memory, is never persisted, and is never derived from a seed.
      - **Development signer (`MnemonicPsbtSigner`).** It exists for regtest, testnet and signet testing only. It is refused on mainnet (`allowed_on`). Its IPC is off in release builds unless `ALLOW_DEV_MNEMONIC_SIGNING` is set.
 
 2. **Backend is coordination only**
    - It does not enforce protocol validity rules of its own; the ASM does.
-   - It cannot forge signatures or bypass threshold requirements: the ASM verifies every signature at enactment.
+   - It cannot forge signatures or bypass threshold requirements: the ASM verifies every signature when processing the reveal.
    - Offline survivability: signers can build, sign and broadcast without the backend (manual fallback).
 
 3. **Authority isolation**
    - Each multisig authority has an independent signer set.
-   - A session token is bound to one authority. Another authority's proposals return `404` on reads and `401` on writes.
+   - A session token is bound to one authority. Another authority's proposal detail returns `404`. Writes and the additional-broadcast pre-check return `401`.
 
 4. **Deterministic protocol compliance**
    - Signing messages and SSZ encodings come from the upstream Alpen/Strata crates, pinned at `v0.5.0-rc.1`.
-   - There are no custom cryptographic implementations.
+   - Governance signature checks use the ASM signing message and secp256k1.
 
 ## Findings
 
 ### Strengths
 
 1. **Hardware wallet security boundary**
-   - Signer keys remain on the hardware device throughout all operations.
-   - The device shows the human-readable signing message, so the signer reads what they approve.
+   - Hardware signers retain their private keys throughout signing.
+   - Trezor displays the governance message. Ledger can display its hash, which the signer compares against the app.
    - The Admin ID can be verified on the device screen.
 
 2. **Protocol compliance**
@@ -70,16 +70,16 @@ This document summarizes the internal security review of the Strata Multisig app
 
 3. **Session security**
    - Sign-in uses a one-time challenge with a 2-minute lifetime, which prevents replay.
-   - The ASM confirms signer-set membership at sign-in.
+   - The ASM supplies current signer membership at sign-in and when the coordinator verifies an update, cancel or approval signature. The desktop keeps the session token in Rust and uses it only with the issuing URL.
    - Sessions are bounded (24 hours by default), authority-scoped, and can be ended with `/auth/logout`.
 
 4. **Input validation**
    - Hex and SSZ payloads are decoded with explicit errors, and actions are checked against the session's authority.
-   - Txids are format-checked.
+   - New cancels bind the decoded target update and queue ID. Broadcast progress requires well-formed txids and the node must confirm a matching reveal before the coordinator records confirmation.
 
 5. **Error handling**
    - Internal errors return a generic message.
-   - Reads do not reveal other authorities' proposals.
+   - Proposal detail reads hide proposals owned by another authority.
 
 
 ## Threat Model
@@ -89,7 +89,7 @@ This document summarizes the internal security review of the Strata Multisig app
 | Threat | Mitigation | Status |
 |--------|------------|--------|
 | Private key theft | Hardware wallet isolation | **Mitigated** |
-| Signature forgery | ASM threshold verification at enactment | **Mitigated** |
+| Signature forgery | ASM threshold verification when processing the reveal | **Mitigated** |
 | Replay attacks | Sequence numbers and network in the signed message; one-time sign-in challenges | **Mitigated** |
 | Cross-authority access | Authority-scoped sessions | **Mitigated** |
 | Malicious backend | ASM verification; offline fallback path | **Mitigated** |
@@ -101,9 +101,8 @@ This document summarizes the internal security review of the Strata Multisig app
 |--------|----------------|----------------|
 | Man-in-the-middle | The orchestrator serves plain HTTP; TLS depends on the reverse proxy | Terminate TLS at the proxy; never expose port 3000 directly |
 | API abuse (DoS) | No rate limiting | Add rate limiting |
-| Removed signer keeps access | Sessions valid up to 24 h; membership checked at sign-in only | Re-check membership on writes |
-| Misleading approvals | Approve does not bind `signer_pubkey` to the session | Apply the session check, as create and cancel do |
-| Supply chain attacks | `SHA256SUMS` PGP signing is optional (skipped if the CI secret is unset), and only a test key is published. macOS builds are ad-hoc signed and not notarized; Windows builds have no Authenticode signature. | Set up real release keys and platform signing; verify releases before use |
+| Removed signer retains session access | Until logout or expiry, the token can still read and make coordination requests. Each stored signature must verify for a current member. | Re-check membership on the write endpoints that store no signature; choose `AUTH_SESSION_TTL_MS` for the deployment. |
+| Supply chain attacks | `SHA256SUMS` PGP signing is optional (skipped if the CI secret is unset), and only a test key is published. macOS builds are ad-hoc signed and not notarized. | Set up real release keys and platform signing; verify releases before use |
 | Hardware wallet firmware vulnerabilities | Device manufacturer responsibility | Keep firmware updated |
 | Social engineering | User education required | Clear signing prompts (in place) |
 
@@ -130,14 +129,14 @@ This document summarizes the internal security review of the Strata Multisig app
 
 2. **Set up release signing**
    - Real PGP release keys.
-   - Apple Developer ID and Windows Authenticode certificates.
+   - Apple Developer ID for macOS signing and notarization.
 
-. **Enhance audit logging**
+3. **Enhance audit logging**
    - Log all signing operations.
    - Track session creation and expiration.
    - Monitor for suspicious patterns.
 
-5. **Update hardware wallet firmware**
+4. **Update hardware wallet firmware**
    - Ensure all supported devices run the latest firmware.
    - Test compatibility with new firmware versions.
 
@@ -160,13 +159,13 @@ This document summarizes the internal security review of the Strata Multisig app
 
 ## Conclusion
 
-Strata Multisig keeps signer keys on the hardware device and shows signers a readable message before they sign. Every signature is verified by the ASM, so a compromised or unavailable backend cannot forge governance actions or block them.
+Strata Multisig keeps signer keys on the hardware device and shows signers a readable message before they sign. The ASM verifies governance signatures when processing the reveal. A signer can use the manual flow if the coordinator withholds a proposal.
 
 Before production, address the following, all listed above:
 - the external audit;
 - rate limiting;
 - audit logging;
-- the backend session and approval gaps;
+- session lifetime for remaining coordination access;
 - release and platform signing.
 
 ## Related Documents

@@ -20,8 +20,7 @@ and neither produces an error:
 - An `action_hex` persisted before the bump decodes to a **different action** after it. An
   operator-set update becomes a sequencer update, and so on down the list. Nothing rejects it —
   the bytes are structurally valid, they just mean something else now.
-- `ActionId = hash(MultisigAction, SeqNo)` is computed over the decoded action, so pre-bump and
-  post-bump IDs are not comparable. Deduplication and lookup silently stop matching.
+- `ActionId` hashes the sequence number and serialized action bytes. An old row therefore keeps its ID even if the new codec interprets its bytes as a different action.
 
 There is also a schema break the compiler cannot see: `AdministrationInitConfig` and
 `ConfirmationDepths` derive `Deserialize` with no `#[serde(default)]`, so any params file missing
@@ -43,7 +42,7 @@ Run these in order. Steps 1–3 are independent of each other; step 4 verifies a
 ### 1. Orchestrator database
 
 Pre-bump proposals are unreadable. Either reset the database or mark every pre-bump proposal
-terminal — do not leave them queryable.
+terminal.
 
 ```bash
 # Local dev (in-memory repo): nothing to do; restart the process.
@@ -88,8 +87,7 @@ docker compose -f staging/docker-compose.local.yml build --no-cache asm
 
 ### 3. Regtest datadir
 
-Genesis carries the admin params, so an existing chain still has the **old** authority set — with
-no Security Council in it. The chain has to be recreated.
+Genesis carries the admin params, so an existing chain still has the authority set from its original genesis. The chain has to be recreated.
 
 ```bash
 # Local stack — the canonical path. Wraps `down -v` on docker-compose.local.yml, so it drops the

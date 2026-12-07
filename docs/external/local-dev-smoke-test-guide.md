@@ -98,7 +98,7 @@ Before opening the app, confirm every service is up:
 ./scripts/local-stack.sh --status
 ```
 
-**What you should see** — every line healthy, except `regtest-dev-api`:
+**What you should see** — every service healthy:
 
 ```
   bitcoin              ✅ healthy   (:18443)
@@ -106,11 +106,8 @@ Before opening the app, confirm every service is up:
   asm                  ✅ healthy   (:8080)
   postgres             ✅ healthy   (:5432)
   orchestrator         ✅ healthy   (:3000)
-  regtest-dev-api      ⚠️  running (endpoint failed)   (:3001)
+  regtest-dev-api      ✅ healthy   (:3001)
 ```
-
-The `regtest-dev-api` warning is expected: the status check calls an endpoint that only accepts
-POST, so it reports a failure even when the service is up.
 
 If anything shows `🔄 starting`, wait a minute and run it again — the `asm` service can take a
 little while on first boot.
@@ -136,9 +133,9 @@ Under **Assets**, download the file for your system, then open it:
 local test network you started — no configuration needed.
 
 > **Optional but recommended:** verify the download is authentic before running it. The release
-> includes `SHA256SUMS` and a signature — see [Verifying a Release](./verifying-releases.md).
+> includes `SHA256SUMS` and, when configured, a detached signature — see [Verifying a Release](./verifying-releases.md).
 >
-> If the app ever can't reach the network, click the gear button in the top‑right corner and confirm
+> If the app ever can't reach the network, click the gear on the header's network indicator before sign-in to open **Node connection**. Confirm
 > the connection mode is **Local node** (the default).
 
 > **⚠️ Important — this walkthrough needs Mnemonic mode.** The **Mnemonic** option on the connect
@@ -192,7 +189,7 @@ Orchestrator (http://127.0.0.1:3000/api/v1): connected
 ## 5. Run the smoke test
 
 You'll act as **two signers** in turn, using two built‑in test seed phrases that the local network
-already recognises as administrators. This action needs **2 signatures**, so you sign once as each,
+already recognizes as administrators. This action needs **2 signatures**, so you sign once as each,
 then broadcast.
 
 > **Copy these exactly** — they differ only in the **last word**:
@@ -227,18 +224,17 @@ then broadcast.
 
    The form takes an Admin ID (a P2WPKH address), not a public key.
 
-5. Click **Preview and Create**, then on the review screen click **Sign with Software Wallet**.
+5. Click **Preview and Create**, then on the review screen click **Sign and Create Proposal**.
 
-**You should see:** a signature success message. The proposal now has **1 of 2** signatures.
+**You should see:** **Signature collected**. Click **Continue →** to return to the proposals screen. The proposal now has **1 of 2** signatures.
 
 ### Step 3 — Sign as Signer 2
 
 1. **Disconnect** (control in the screen header).
 2. Repeat **Step 1**, but paste **Signer 2**'s phrase.
-3. Open the pending proposal and click **Sign**.
+3. Open the pending proposal, click **Sign**, then click **Sign with Software Wallet**.
 
-**You should see:** the proposal reaches **2 of 2** — **Quorum reached** — and a **Send**
-button appears.
+**You should see:** the **Quorum reached** dialog offers **Broadcast now** and **Later**. Choose **Later** to return to the dashboard, where the approved proposal has a **Send** button.
 
 ### Step 4 — Send it
 
@@ -250,7 +246,7 @@ Sending needs a tiny amount of test coins for fees. You'll fund the wallet, then
 > phrases and their roles. Keep the local network running while you use it.
 
 1. Click **Send**. The **Send proposal** screen opens. Under **Funding Source**, it shows the
-   **Admin wallet** address (`bcrt1...`). **Copy it.**
+   **Admin wallet** address (`bcrt1...`). Use the copy button beside it.
 2. In a **second terminal** (keep the app running), give that address test coins — replace
    `<ADDRESS>`:
 
@@ -262,10 +258,7 @@ Sending needs a tiny amount of test coins for fees. You'll fund the wallet, then
 3. Back in the app, open the **wallet panel**, click **Refresh**, wait for it to finish, and close the
    panel.
 4. The **Confirm & Send** button becomes enabled — click it.
-5. A progress view shows **Commit → Reveal → Sent**. Commit and reveal are sent together, then
-   the last step waits for a block and for the ASM to enact the change. These steps wait for blocks, and on this
-   test network **you** create blocks. In your second terminal, mine a few (repeat as the steps
-   advance):
+5. A progress view shows **Commit → Reveal → Sent**. Commit and reveal are sent together. When the last step shows **Awaiting block**, mine a block in your second terminal:
 
    ```bash
    ./scripts/local-stack.sh --mine 1
@@ -302,10 +295,10 @@ was committed and revealed on your local network.
 | **Mnemonic** option missing on the connect screen | The app was launched from the apps menu / file manager. Close it and relaunch from a terminal with `ALLOW_DEV_MNEMONIC_SIGNING=1` (commands at the end of [section 4](#4-download-and-open-the-app)). |
 | macOS: *"app can't be opened"* | Right‑click the app → **Open** the first time to get past the security prompt. |
 | **Strata Administrator** never turns **Available** at login | The network needs a block: `./scripts/local-stack.sh --mine 1`, then retry the login. |
-| Wallet balance stays **0** after funding | Mine a block so the funding confirms (`--mine 1`), then click **Refresh** again and wait. |
+| Wallet balance stays **0** after funding | `--fund` already mines a block. Click **Refresh** in the wallet panel and wait for the balance. |
 | **Confirm & Send** stays disabled | Make sure you funded the address shown on screen, then **Refresh** in the wallet panel and wait for it to finish. |
-| Sending seems **stuck** on Commit or Reveal | Those steps wait for confirmations — mine more blocks: `./scripts/local-stack.sh --mine 1` (repeat). |
-| App can't reach the network | Click the gear button, select **Local node**, make sure **Orchestrator URL** is empty, and save. Re‑check the stack with `./scripts/local-stack.sh --status`. |
+| Sending seems **stuck** on Commit or Reveal | After the pair is sent, mine a block to confirm the reveal: `./scripts/local-stack.sh --mine 1` (repeat). |
+| App can't reach the network | Before sign-in, open **Node connection** with the header gear, select **Local node**, make sure **Orchestrator URL** is empty, and save. Re‑check the stack with `./scripts/local-stack.sh --status`. |
 | Ledger: **"The Bitcoin app is open, but this network … needs the Bitcoin Test app"** | Local runs on a test network, so a Ledger must use the **Bitcoin Test** app (2.1.0 or later), not the Bitcoin app. Install it from Ledger Live after enabling **Settings → Experimental features → Developer mode**, open it on the device, and connect again. The Bitcoin app is for mainnet only. |
 | App won't open (Linux) — missing system library error | The app needs the WebKit/GTK system libraries. Install them (see below) and try again. |
 
@@ -319,7 +312,7 @@ sudo apt update && sudo apt install -y libwebkit2gtk-4.1-dev build-essential cur
 
 On **macOS**, if the app won't open due to missing developer tools, run `xcode-select --install`.
 
-**Still stuck?** Open an issue at <https://github.com/wakeuplabs-io/alpen-multisig/issues>.
+**Still stuck?** Open an issue at <https://github.com/alpenlabs/alpen-multisig/issues>.
 
 ---
 

@@ -1,8 +1,6 @@
 # Verifying what you sign
 
-Written for [#402](https://github.com/wakeuplabs-io/alpen-multisig/issues/402) so a signer can
-confirm, without trusting the application, that the message their hardware signer is about to sign is
-the governance action they intended.
+Use this guide to confirm, without trusting the application, that the message on your hardware signer matches the governance action you intend.
 
 > SPS-65 has no public specification to reference, so the message format below is documented from
 > the ASM source at the revision this release pins: `v0.5.0-rc.1`
@@ -42,7 +40,7 @@ see its `Message hash`. Measured on a Nano S+ with app 2.4.2; the same message h
 rendering as full text on a Nano X. Which is exactly why the screen shows you both values and asks
 you to match the one that appears. In practice a signer-set change also crosses
 640 bytes at about six added or removed members. **Before 2.2.2 the device always showed the hash**,
-whatever the message — and the app cannot tell which Bitcoin app version your device is running.
+whatever the message.
 That is why it shows both values and asks you to match whichever one appears.
 
 The `Message hash` is `SHA-256` of the message text, printed by the device in **upper case**. The app
@@ -50,7 +48,7 @@ prints it upper case too, so the two strings are identical character for charact
 
 ## The login challenge
 
-Every session starts with your signer signing a short challenge that proves it holds the Admin ID
+Every governance session starts with your signer signing a short challenge that proves it holds the Admin ID
 key. It looks like this, on one line:
 
 ```
@@ -169,13 +167,13 @@ Value formats differ by action, and a correct message will not always show the s
 | `Bridge Operator Set Update` | `Operators to Add`, `N. Add Operator`, `Operators to Remove`, `N. Remove Operator` | Lower-case hex, 32-byte x-only key — **64 characters** |
 | `Sequencer Update` | `New Sequencer Key` | Lower-case hex, 32-byte — **64 characters** |
 | VK updates (`OL STF`, `ASM STF`, `EE STF`) | `Predicate Type`, then `Predicate Hex` **or** `Predicate Hash` | See below |
-| `Cancel` | `Target Id`, `Target Update`, then the cancelled update's own detail lines | See below |
+| `Cancel` | `Target Id`, `Target Update`, then the canceled update's own detail lines | See below |
 | `Safe Harbor Address Update` | `New Safe Harbor Address` | Lower-case hex of the BOSD descriptor, a type byte `04` then the 32-byte x-only key — **66 characters**. It is not the address you typed: compare it against the descriptor the app prints under that address |
 | `Defcon 1`, `Defcon 3` | None — the message is the five header lines and has no `Action Details:` block | — |
 
 **VK updates.** The second line is `Predicate Hex: <hex>` when the condition is 32 bytes or shorter,
 and `Predicate Hash: <hex>` when it is longer. Seeing `Predicate Hash` instead of `Predicate Hex` is
-normal for a large condition, not a sign of tampering. An unrecognised predicate type renders as
+normal for a large condition, not a sign of tampering. An unrecognized predicate type renders as
 `unknown (<id>)`.
 
 **Cancel.** A cancel message nests the details of the update it cancels:
@@ -213,7 +211,7 @@ the device prints upper case).
 Three details decide whether this works:
 
 - **`$(cat …)` strips the trailing newline** your editor adds. The message is hashed without one.
-- **`tr -d '\r'` removes carriage returns.** If your editor saves Windows line endings, every line
+- **`tr -d '\r'` removes carriage returns.** If your editor saves CRLF line endings, every line
   gains a byte the message does not have and the hash will not match anything.
 - **Do not let your editor trim trailing whitespace or add a byte-order mark.** Some messages
   legitimately end in a space — a VK update with an empty condition ends with `Predicate Hex: ` —
@@ -227,7 +225,7 @@ Three details decide whether this works:
 | Trailing newline | None |
 | Encoding | UTF-8; in practice ASCII |
 | Indent on detail lines | Exactly two spaces |
-| List numbering | 1-based, e.g. `  1. Add Member: <hex>` |
+| List numbering | 1-based, e.g. `  1. Add Member: <address>` |
 | Counts | Always printed, including when zero |
 | Hash | A single `SHA-256` over the raw message bytes — **no** `"Bitcoin Signed Message:"` prefix and **no** length prefix |
 

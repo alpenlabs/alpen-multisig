@@ -4,7 +4,7 @@ Strata Multisig does not implement the governance protocol itself. It uses Alpen
 admin transaction types, their SSZ encoding, the signing message and threshold verification. This document lists
 which crates are used, where their versions are set, and how to move to a new ASM release.
 
-It reflects the code at release v0.4.1 (checked 2026-12-04). The decision history is in
+It reflects the code at v0.5.0-rc.1. The decision history is in
 [ADR-001](../architecture/adrs/001-alpen-crate-dependencies.md) and [ADR-008](../architecture/adrs/008-asm-pin-v0.5-signer-address.md).
 
 ## Current versions
@@ -15,6 +15,7 @@ It reflects the code at release v0.4.1 (checked 2026-12-04). The decision histor
 | [`alpenlabs/strata-common`](https://github.com/alpenlabs/strata-common) | `v0.4.0` | `tag`. The same version the pinned ASM uses |
 | [`alpenlabs/ssz-gen`](https://github.com/alpenlabs/ssz-gen) (`ssz`) | `v0.17.0` | `tag` |
 | [`alpenlabs/bitcoin-bosd`](https://github.com/alpenlabs/bitcoin-bosd) | `v0.12.0` | `tag`. Must come from the same source as the ASM's, or the Safe Harbor types do not match |
+| [`alpenlabs/strata-bridge`](https://github.com/alpenlabs/strata-bridge) | `dc926c4` | Commit pin for the connector and bridge transaction types used by `payout-admin-core` |
 | Rust toolchain | `nightly-2026-07-01` | `rust-toolchain.toml` |
 | `asm/` git submodule | `7ada090` | Used to build the ASM runner for the local stack |
 
@@ -24,18 +25,19 @@ The whole workspace builds on nightly Rust, because `ssz` needs nightly features
 
 ## Where versions are set
 
-The Cargo workspace has four members: `orchestrator-be`, `desktop-app/src-tauri`, `e2e-tests` and
-`regtest-dev-api`. `regtest-dev-api` does not use Alpen crates.
+The Cargo workspace has five members: `orchestrator-be`, `desktop-app/src-tauri`, `e2e-tests`,
+`regtest-dev-api` and `payout-admin-core`. `regtest-dev-api` does not use Alpen crates.
 
 | File | What it pins |
 |---|---|
 | Root `Cargo.toml`, `[workspace.dependencies]` | Every Alpen crate the backend and the desktop app use, plus `ssz`, `bitcoin`, `secp256k1` and `bitcoin-bosd` |
-| `e2e-tests/Cargo.toml` | Some crates come from the root, but **these are pinned again here**: `strata-asm-manifest-types`, `strata-asm-spec`, `strata-asm-proto-admin`, `strata-asm-proto-checkpoint`, `strata-asm-worker`, `strata-btc-verification`, `strata-test-utils-arb`, `strata-test-utils-btcio` (ASM), and `strata-predicate`, `strata-btc-types`, `strata-identifiers`, `strata-l1-envelope-fmt` (strata-common) |
+| `e2e-tests/Cargo.toml` | Some crates come from the root, but **these are pinned again here**: `strata-asm-manifest-types`, `strata-asm-spec`, `strata-asm-proto-admin`, `strata-asm-proto-checkpoint`, `strata-asm-worker`, `strata-btc-verification`, `strata-test-utils-arb`, `strata-test-utils-btcio` (ASM), and `strata-predicate`, `strata-btc-types`, `strata-identifiers`, `strata-l1-envelope-fmt`, `strata-merkle`, `strata-tasks` (strata-common) |
+| `desktop-app/src-tauri/Cargo.toml` | Desktop tests pin `strata-asm-spec` inline. |
+| `payout-admin-core/Cargo.toml`, `e2e-tests/Cargo.toml` | Both use the Alpen `musig2` fork on `fix/deserialization-mismatch`. `Cargo.lock` records the resolved commit. |
 | `.gitmodules` / `asm/` | The ASM source the local stack's runner is built from |
 | `rust-toolchain.toml` | The nightly toolchain |
 
-The backend and the desktop app take every Alpen crate from the root with `{ workspace = true }`.
-`e2e-tests` does not, so a version change must be made in both files.
+Update the workspace pins and the matching inline dependency declarations together.
 
 ## Crates used
 
@@ -67,14 +69,14 @@ Some crates were renamed upstream. The root `Cargo.toml` keeps the old names wit
 | `strata-l1-envelope-fmt` | SPS-51 envelope of the reveal | backend, desktop, e2e |
 | `strata-btc-types` | Bitcoin types | e2e |
 
-The protocol tests also need **Bitcoin Core 30.2** (`bitcoind` on `PATH`). Without it they are skipped.
+The regtest tests that launch a node also need **Bitcoin Core 30.2** (`bitcoind` on `PATH`). Without it they are skipped.
 
 ## Where the app touches the crates
 
-Each component keeps its Alpen-facing code in `infrastructure/action_codec.rs`
+The governance backend and desktop each keep their action codec in `infrastructure/action_codec.rs`
 ([backend](../../orchestrator-be/src/infrastructure/action_codec.rs),
 [desktop](../../desktop-app/src-tauri/src/infrastructure/action_codec.rs)). When an upstream release renames or
-reshapes `MultisigAction`, `Role` or the threshold config, the compile errors stay in these files.
+reshapes `MultisigAction`, `Role` or the threshold config, check these codecs and their callers.
 
 `test_encode_matches_direct_strata_ssz` in the desktop codec checks that the app's encoding is byte-identical to
 upstream's.
@@ -86,7 +88,7 @@ upstream's.
    twice and fail to compile.
 2. **Update every pin:**
    - the root `Cargo.toml` (`rev` = the tag's full commit);
-   - the inline pins in `e2e-tests/Cargo.toml`;
+   - the matching inline pins in `e2e-tests/Cargo.toml` and `desktop-app/src-tauri/Cargo.toml`;
    - the `asm/` submodule (`git -C asm checkout <commit>`).
    If the ASM's toolchain changed, update `rust-toolchain.toml` too.
 3. **Build and test:** `cargo build`, then `cargo test --workspace`. Fix compile errors in the two
@@ -94,8 +96,7 @@ upstream's.
 4. **Check the signing message.** Compare `SigningMessage::for_action` in the new release with
    [Verifying What You Sign](./verifying-what-you-sign.md) and update the doc. If the message changed, signatures
    made under the old version no longer verify.
-5. **Reset state if the wire format changed.** Existing proposals would decode wrongly, and nothing would report an
-   error. Follow [Resetting state after an ASM pin bump](../operations/asm-pin-bump-reset.md) on every
+5. **Reset state if the wire format changed.** Old proposals can fail to decode or acquire a different meaning. Follow [Resetting state after an ASM pin bump](../operations/asm-pin-bump-reset.md) on every
    orchestrator database and on the local stack.
 6. **Release together.** Ship a new orchestrator and a new desktop build at the same time. A desktop on one ASM
    version and an orchestrator on another will not agree on proposals.
@@ -107,7 +108,7 @@ upstream's.
 - **Release candidate.** `v0.5.0-rc.1` is not a final release. Expect at least one more upgrade before mainnet.
 - **Pre-1.0 upstream.** Alpen crates change their APIs between releases; the move from Borsh to SSZ is one example.
   Treat each upgrade as a code change, not a routine bump.
-- **Two places to update.** The pins in `e2e-tests/Cargo.toml` can drift from the root ones. If they do, the tests
+- **Repeated pins.** Inline test dependencies can drift from the root pins. If they do, the tests
   run against a different ASM from the one the app ships with.
 - **Nightly Rust.** A toolchain update can break the build. The pinned nightly avoids surprises, but the pin has to
   be moved on purpose.

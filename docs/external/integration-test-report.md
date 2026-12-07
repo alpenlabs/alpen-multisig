@@ -6,14 +6,14 @@
 
 Strata Multisig is tested at four levels:
 
-- **Rust unit tests** in the backend and the desktop shell.
+- **Rust unit tests** in the backend, desktop shell and `payout-admin-core`.
 - **Protocol integration tests** that run the real Alpen/Strata crates against a regtest Bitcoin node and the ASM.
 - **Frontend unit tests.**
 - **WebDriver end-to-end specs** that drive the real Tauri binary against the local Docker stack.
 
-The first three levels run in CI on every pull request. WebDriver runs on demand.
+The first three levels run in CI for code changes targeting `main` or `develop`. WebDriver runs on demand.
 
-This report reflects the code at release v0.4.1 (checked 2026-12-04). Counts are test functions in the source; run the commands under [Running tests locally](#running-tests-locally) to get current results.
+This report reflects the code at v0.5.0-rc.1. Counts are test functions in the source; run the commands under [Running tests locally](#running-tests-locally) to get current results.
 
 ## Test Environment
 
@@ -29,17 +29,18 @@ This report reflects the code at release v0.4.1 (checked 2026-12-04). Counts are
 
 | Suite | Location | Tests | Runs in CI |
 |-------|----------|-------|------------|
-| Backend unit + route tests | `orchestrator-be` | 191 (8 `#[ignore]`) | Yes |
-| Backend Postgres / regtest integration | `orchestrator-be` (the ignored `postgres_*` / `regtest_*` tests) | 8 | Yes, as a separate step |
-| Desktop shell unit tests | `desktop-app/src-tauri` | 529 (3 `#[ignore]`) | Yes |
-| Protocol integration (end-to-end against ASM crates + regtest) | `e2e-tests` | 24 in 12 files | Yes |
-| Frontend unit and contract tests | `desktop-app/src/**/*.test.ts(x)` | 96 files | Yes (`npm run test:unit`) |
-| WebDriver end-to-end | `desktop-app/e2e-webdriver/test/specs/*.e2e.js` | 12 specs | Manual dispatch only |
+| Backend unit + route tests | `orchestrator-be` | 227 (9 `#[ignore]`) | Yes |
+| Backend Postgres / regtest integration | `orchestrator-be` (the ignored `postgres_*` / `regtest_*` tests) | 9 | Yes, as a separate step |
+| Desktop shell unit tests | `desktop-app/src-tauri` | 555 (3 `#[ignore]`) | Yes |
+| Admin Block Payout core | `payout-admin-core` | 53 | Yes |
+| Integration tests | `e2e-tests/tests` | 24 in 13 files | Yes, except the ignored Admin Block Payout Docker regtest test |
+| Frontend unit and contract tests | `desktop-app/src/**/*.test.ts(x)` | 102 files | Yes (`npm run test:unit`) |
+| WebDriver end-to-end | `desktop-app/e2e-webdriver/test/specs/*.e2e.js` | 12 specs | Manual dispatch runs 6 |
 | WebDriver manual QA (hardware / emulator) | `desktop-app/e2e-webdriver/test/specs/*.qa.js` | 7 specs | No, run by hand |
 
 ### Protocol integration (`e2e-tests`)
 
-These tests build real `MultisigAction` payloads, sign them, embed them in commit/reveal transactions (SPS-50 header + SPS-51 envelope) and check the ASM's verdict:
+The governance tests build real `MultisigAction` payloads, sign them, embed them in commit/reveal transactions (SPS-50 header + SPS-51 envelope) and check the ASM's verdict:
 
 | File | What it covers |
 |------|----------------|
@@ -49,9 +50,10 @@ These tests build real `MultisigAction` payloads, sign them, embed them in commi
 | `e2e_vk_update_enacted.rs` | Strata Admin verification key update through enactment |
 | `e2e_enactment_predicate.rs` | The enactment check the orchestrator uses |
 | `e2e_cancel_proposal.rs` | Cancel of a queued update |
-| `e2e_defcon_probe.rs` | Defcon 1 and Defcon 3, including a Defcon 3 cancelled inside its window |
+| `e2e_defcon_probe.rs` | Defcon 1 and Defcon 3, including a Defcon 3 canceled inside its window |
 | `e2e_council_rotation.rs` | Security Council signer update |
 | `e2e_safe_harbor_address.rs` | Safe Harbor address update |
+| `payout_admin_regtest_seed.rs` | ASM history decoding and an opt-in regtest with Electrum, software signers and the coordinator using memory and Postgres |
 | `e2e_harness_hello_world.rs` | Harness smoke test |
 
 ### WebDriver end-to-end (`*.e2e.js`)
@@ -82,7 +84,7 @@ The manual `*.qa.js` specs cover hardware wallets: Ledger and Trezor login, Admi
 | Cancel | Any authority with queued updates | **Yes** | |
 | Defcon 1 | Security Council | **Yes** | Also WebDriver (creation) |
 | Defcon 3 and its cancel | Security Council | **Yes** | |
-| `block_payout` | Payout Admin | No | Not implemented: UI mock only, no tests |
+| Block payouts transaction | Admin Block Payout | Yes, separate Bitcoin flow | Opt-in Docker regtest plus core and coordinator tests |
 
 "Unit/codec tests only" means the action is built, encoded and decoded in the desktop and backend unit tests, but no test runs it against the ASM through enactment. Those unit tests were not audited case by case.
 
@@ -94,7 +96,7 @@ The manual `*.qa.js` specs cover hardware wallets: Ledger and Trezor login, Admi
 | **Security Council** | Full | Defcon 1 and Defcon 3 against a regtest ASM |
 | **Strata Sequencer Manager** | Unit tests only | No end-to-end test of its immediate-execution path |
 | **Alpen Administrator** | Unit tests only | Both update types are implemented; neither has an end-to-end test |
-| **Payout Administrator** | None | UI mock only |
+| **Admin Block Payout** | Core, coordinator and regtest | Software test keys in the regtest. Ledger steps are in the [tester guide](../payout-admin/guide.md). |
 
 ## Test Execution
 
@@ -128,7 +130,7 @@ npm run test:unit --workspace desktop-app
 
 ### CI Pipeline
 
-`.github/workflows/ci.yml` runs on every pull request and push to `develop` and `main`:
+`.github/workflows/ci.yml` detects changed paths on pull requests and pushes to `develop` and `main`. Rust and frontend jobs run for paths covered by the code filter:
 
 - **Rust:** `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace` (including `e2e-tests` against a regtest `bitcoind`), the orchestrator's Postgres/regtest integration tests, and a release-profile check.
 - **Frontend:** `npm audit`, Prettier, ESLint, unit and contract tests, and the production build.
