@@ -344,14 +344,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          files=(
-            artifacts/*.deb
-            artifacts/*.rpm
-            artifacts/*.AppImage
-            artifacts/*.dmg
-            artifacts/SHA256SUMS
-            artifacts/REPRODUCIBLE-DIGESTS.txt
-          )
+          # Publish exactly the files SHA256SUMS covers (installers and
+          # REPRODUCIBLE-DIGESTS.txt), so nothing ships without a checksum.
+          # File names contain no spaces (see "Flatten artifacts").
+          mapfile -t files < <(sed -E 's/^[0-9a-f]{64}  /artifacts\//' artifacts/SHA256SUMS)
+          files+=(artifacts/SHA256SUMS)
           if [ "${{ steps.sign.outputs.signed }}" = "true" ]; then
             files+=(artifacts/SHA256SUMS.*.asc)
           fi
