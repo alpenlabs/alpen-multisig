@@ -17,3 +17,5 @@ paths:
 - Prefer `serde`-typed request/response models with explicit validation steps at boundaries
 - Add unit tests for domain invariants and integration tests for Axum routes/auth flows
 - Run `cargo clippy -- -D warnings` before considering work done (zero tolerance for warnings)
+
+Follow [Proposal state comes from the ASM](../../docs/specs/proposal-lifecycle-seqno-truth.md#proposal-state-comes-from-the-asm) when changing proposal reads, signing, sending or cancellation.

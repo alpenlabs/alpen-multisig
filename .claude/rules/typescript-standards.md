@@ -24,3 +24,5 @@ paths:
 - Ensure async API helpers return typed success/error shapes rather than `any` or exception-only control flow
 - Prefix unused function parameters with `_` (e.g., `_actionId`) — ESLint is configured to allow `_`-prefixed unused vars
 - Code must pass `npm run lint` (ESLint) and `npm run format:check` (Prettier) — see `desktop-app/eslint.config.js` and `desktop-app/.prettierrc` for active rules
+
+Follow [Proposal state comes from the ASM](../../docs/specs/proposal-lifecycle-seqno-truth.md#proposal-state-comes-from-the-asm) when changing proposal reads, signing, sending or cancellation.

@@ -301,3 +301,35 @@ On the regtest stack that already carries the three stuck proposals:
    fee is spent.
 5. The sign screen for a Defcon 1 shows the safe-harbor state when it is active, and the
    type-to-confirm gate is still the only gate.
+
+## Proposal state comes from the ASM
+
+**An update created, signed and sent entirely on the manual screen is invisible online.** The ASM queues the update and applies it at its activation height. Without an orchestrator record, nobody can see or cancel it online. This breaks PRD 01 item 12. Covering that case would require listing the ASM queue in In progress and accepting a cancel for a target without a record.
+
+A proposal is checked against one ASM snapshot, using the role that signs the action. The check uses this order.
+
+1. **Unknown.** If the ASM cannot answer, then only Copy and Download bundle are available.
+2. **Queued.** If the role has used the number and the tip queue contains an equal update, then show **Awaiting enactment** and offer only cancel actions. Offer Create cancel once when no cancel is known.
+3. **Sequence number used.** If the role has used the number and the proposal did not match a queued update, then display it without actions.
+4. **Target not queued.** If a cancel's number is free but its queue ID and embedded update do not match the same entry, then refuse the cancel. Show “This update is no longer in the queue. Nothing to cancel.”
+5. **Stale signatures.** If a collected signer left the signing role or its stored threshold differs from the live threshold, then refuse Sign and Send. Tell the signer that the signer set or threshold changed and to create a new proposal.
+6. **Too early.** If the number exceeds the role's last used number by more than the maximum gap, then allow Sign only.
+7. **Open.** If the number is in range and the signatures fit, then allow Sign and allow Send at quorum.
+
+Copy and Download bundle are available in every state. The orchestrator owns the records, collected signatures, send lock, send progress and final words in Past.
+
+- If the app signs, sends, sends another pair, or creates, signs or sends a cancel, then the same command must read the proposal's state immediately before acting and the state must allow that action.
+- If the ASM is unreachable during a list or page load, then the load succeeds with the last known label.
+- If the target is missing from the queue, then a cancel cannot be created, signed or sent.
+- If a bundle is imported on the manual screen, then show its ASM state before Sign & Collect. A manual cancel copies the queued update and its ID and uses the signing role's next number from the same read. Mining it consumes that number for the whole role. An offline signer can only know about an unmined cancel if the imported bundle names it. At the same ASM state, independently creating the cancel gives both signers the same action and number.
+- If the orchestrator stores Enacted, Canceled or Superseded, then the ASM state six blocks below its current block implied that word at the time of the write. The same rule applies to a cancel's matching end state.
+- If a word comes from the tip alone, then mark it “not yet final,” keep the record in In progress and hide its action buttons. A later read can change the word. Commit and reveal confirmation follow the send rules.
+
+Known limits in addition to the missing online records described above:
+
+- A target canceled offline shows as Superseded online. A zero-depth update sent manually also shows as Superseded even though it took effect.
+- The cancel sign and send screens omit the deadline. The cancel must be mined before the target's activation height.
+- Equal updates share the same queue evidence. A lagging ASM node can show Open after the number was used.
+- Send progress can stay ahead of the chain after a reorganization. Reorganizations deeper than six blocks are not handled.
+- Some unrelated refusals still say “broadcast already in progress: …”.
+- The manual screen cannot create a new update.

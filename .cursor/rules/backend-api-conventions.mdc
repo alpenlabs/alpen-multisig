@@ -40,3 +40,5 @@ alwaysApply: false
 ## Broadcast coordination
 
 Preserve the six invariants in [One broadcast in flight per authority](../../docs/specs/proposal-broadcast-commit-reveal.md#one-broadcast-in-flight-per-authority-orchestrator-516) when changing broadcast claims, reports or reconciliation.
+
+Follow [Proposal state comes from the ASM](../../docs/specs/proposal-lifecycle-seqno-truth.md#proposal-state-comes-from-the-asm) when changing proposal reads, signing, sending or cancellation.

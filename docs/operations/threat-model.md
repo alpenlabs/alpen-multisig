@@ -75,6 +75,13 @@ trusting the orchestrator. The Orchestrator URL can be set in every node mode. T
 
 ## Accepted risks
 
+- **A queued update without an orchestrator record is invisible online.** An update created, signed and sent entirely on the manual screen takes effect at its activation height. Nobody can see or cancel it online. This breaks PRD 01 item 12. Covering it requires listing the ASM queue in In progress and accepting cancels for targets without a record.
+- An offline cancel leaves the target marked Superseded online. A zero-depth update sent manually also ends as Superseded online even though it took effect.
+- Cancel sign and send screens omit the deadline. A cancel must be mined before the activation height.
+- Equal updates cannot be distinguished in the queue. A lagging ASM can show Open after the role used the number.
+- Send progress can be ahead of the chain after a reorganization. Reorganizations deeper than six blocks are not handled.
+- Some refusals unrelated to an active send still say “broadcast already in progress: …”. Creating a new update offline is unavailable.
+
 - **Removed signer retains some access until session expiry.** A governance bearer token remains valid until logout or expiry (24 hours by default). A removed member can still read proposals and make coordination requests in the session's authority. Update creation, cancel creation and approval store a signature only after verifying the SPS-65 message and current membership of the signing key. Approve may relay another current member's valid signature. A new cancel must match its target's decoded update and queue ID. Follow-up: re-check membership on the write endpoints that store no signature.
 - **The configured Electrum server is trusted (PRD 05/06 §2.1).** A dishonest server can fabricate contest and ACK transactions and claim they are mined with six confirmations. A false-claim report can then pass `report::verify_report` in `payout-admin-core`, which trusts the server’s answers about inclusion and depth without verifying Merkle proofs or block headers. The server alone cannot spend Bitcoin. Blocking a payout still requires a real unspent connector, fee funding, and an admin quorum with device approvals. Remote Electrum URLs require `ssl://`, with plaintext `tcp://` allowed only on loopback, so trust ends at the configured server. A future mainnet-only defense would verify inclusion using `blockchain.transaction.get_merkle` and verify depth against a proof-of-work header chain anchored at a hardcoded checkpoint.
 

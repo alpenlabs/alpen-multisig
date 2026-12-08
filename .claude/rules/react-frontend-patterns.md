@@ -66,3 +66,5 @@ paths:
 - Normalize server data at boundaries and avoid leaking transport shapes through the component tree
 - Add component/integration tests for wallet/auth transitions and authority-scoped visibility
 - Prefer accessibility-friendly controls and descriptive action labels for high-stakes operations
+
+Follow [Proposal state comes from the ASM](../../docs/specs/proposal-lifecycle-seqno-truth.md#proposal-state-comes-from-the-asm) when changing proposal reads, signing, sending or cancellation.
