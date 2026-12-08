@@ -18,6 +18,92 @@ pub(crate) async fn fetch_anchor_state(rpc_url: &str) -> Result<AnchorState, Str
     decode_anchor_state_from_status(&status_result)
 }
 
+/// Both states are on the branch named by the ASM, even when Bitcoin's active tip moves.
+pub(crate) async fn proposal_states(
+    url: &str,
+    bitcoin: &dyn super::bitcoin_rpc::BitcoinRpcClient,
+) -> Result<ProposalStates, String> {
+    #[cfg(any(test, feature = "dev-mocks"))]
+    if let Some(enacted) = super::asm_enactment::mock_is_enacted(url) {
+        use super::asm_enactment::{
+            MOCK_ENACTED_AHEAD_URL, MOCK_ENACTED_URL, MOCK_SEQNO_AHEAD_URL,
+        };
+        let last = match url {
+            MOCK_ENACTED_URL => u64::MAX,
+            MOCK_SEQNO_AHEAD_URL | MOCK_ENACTED_AHEAD_URL => 5,
+            _ => 0,
+        };
+        let state = ProposalSnapshot::Fixture {
+            enacted,
+            last,
+            queued: None,
+        };
+
+        return Ok(ProposalStates {
+            tip: state.clone(),
+            buried: Some(state),
+        });
+    }
+
+    let status = rpc_call(url, "strata_asm_getStatus", json!([])).await?;
+    let block: AsmBlock =
+        serde_json::from_value(status["cur_block"].clone()).map_err(|error| error.to_string())?;
+    let tip =
+        ProposalSnapshot::from_anchor(decode_anchor_state_from_status(&status)?, block.height)?;
+    let buried = async {
+        let height = block.height.checked_sub(6)?;
+        let hash = bitcoin.ancestor_six_blocks_back(block.blkid).await.ok()?;
+        let result = rpc_call(url, "strata_asm_getAnchorState", json!([hash]))
+            .await
+            .ok()?;
+        let bytes: Vec<u8> = serde_json::from_value(result).ok()?;
+        let anchor = AnchorState::from_ssz_bytes(&bytes).ok()?;
+
+        ProposalSnapshot::from_anchor(anchor, height).ok()
+    }
+    .await;
+
+    Ok(ProposalStates { tip, buried })
+}
+
+#[derive(serde::Deserialize)]
+struct AsmBlock {
+    height: u32,
+    blkid: bitcoin::BlockHash,
+}
+
+pub(crate) struct ProposalStates {
+    pub tip: ProposalSnapshot,
+    pub buried: Option<ProposalSnapshot>,
+}
+
+#[derive(Clone)]
+pub(crate) enum ProposalSnapshot {
+    Chain {
+        anchor: Box<AnchorState>,
+        admin: AdministrationSubprotoState,
+        height: u32,
+    },
+    #[cfg(any(test, feature = "dev-mocks"))]
+    Fixture {
+        enacted: bool,
+        last: u64,
+        queued: Option<(u32, u32)>,
+    },
+}
+
+impl ProposalSnapshot {
+    fn from_anchor(anchor: AnchorState, height: u32) -> Result<Self, String> {
+        let admin = decode_admin_state(&anchor)?;
+
+        Ok(Self::Chain {
+            anchor: Box::new(anchor),
+            admin,
+            height,
+        })
+    }
+}
+
 /// The error for a role the admin state does not carry.
 pub(crate) fn missing_authority(role: Role) -> AppError {
     AppError::BadRequest(format!("admin state missing authority for role `{role:?}`"))

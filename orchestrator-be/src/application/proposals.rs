@@ -14,6 +14,7 @@ use crate::infrastructure::asm_role_membership::{
     is_signer_member_for_authority, last_seqno_for_authority, lock_period_for_action,
     threshold_for_authority, update_id_in_queue_for_action,
 };
+use crate::infrastructure::asm_rpc::{ProposalSnapshot, ProposalStates};
 use crate::infrastructure::bitcoin_rpc::BitcoinRpcClient;
 use chrono::{DateTime, Utc};
 use strata_asm_txs_admin::actions::MultisigAction;
@@ -548,14 +549,14 @@ pub(crate) fn empty_claim_is_stale(
 }
 
 /// If a row is set to `reveal_confirmed`, then at the moment of that write the orchestrator's
-/// node had the reveal in a block, and the reveal spends the row's commit and carries the
-/// proposal's action, sequence number and quorum signatures. (`confirm_reveal_if_mined`)
+/// Bitcoin node verified the mined reveal, or the ASM tip held an equal queued update and
+/// the signing role had used the proposal's number.
 /// If a report names a reveal that is in a block but does not carry the proposal, then the
 /// report is refused and nothing is stored. (`report_broadcast_progress`)
 /// If a row has been in flight for more than 10 minutes and the node answers, for every pair of
 /// the row, that the pair is abandoned or foreign (see [`pair_is_abandoned_or_foreign`]), then
 /// the next read or claim sets the row to `failed`. (`release_abandoned_or_foreign_broadcast`)
-/// If the node cannot answer, then no row is released and no row is confirmed.
+/// If Bitcoin cannot answer, then no row is released. If neither source confirms, then no row is confirmed.
 /// (`release_abandoned_or_foreign_broadcast`, `first_mined_pair`)
 /// If a proposal is not approved, then a report changes nothing. (`report_broadcast_progress`)
 /// If a report asks for a proposal status other than `enacted`, then the report is refused.
@@ -1429,230 +1430,274 @@ async fn confirm_reveal_if_mined(
     }
 }
 
-/// The role's live sequence number, or `None` when the ASM cannot answer.
-///
-/// Supersession is a cleanup, never a reason to fail a read: a node that is down must not turn a
-/// proposal list into an error.
-async fn live_last_seqno(asm_rpc_url: &str, authority: Authority) -> Option<u64> {
-    match last_seqno_for_authority(asm_rpc_url, authority).await {
-        Ok(seqno) => Some(seqno),
-        Err(e) => {
-            tracing::warn!("supersession: last_seqno lookup failed for {authority:?}: {e}");
-            None
-        }
-    }
-}
-
-/// Retire a proposal the chain has moved past.
-///
-/// Upstream accepts an action only when its seqno is strictly above the role's `last_seqno`, and
-/// the seqno is inside the signed message — so once the role stands past it, the proposal cannot
-/// be sent, and cannot be relabelled without a fresh quorum. Only reached after the enactment
-/// check, so a proposal that did enact is never swept.
-/// See docs/specs/proposal-lifecycle-seqno-truth.md §4.
-///
-/// The comparison is `<=`, matching upstream's rejection rule exactly: it refuses
-/// `payload.seqno <= last_seqno`, so a proposal whose seqno *equals* the role's is as dead as one
-/// below it. Only reached when the proposal did not enact, and enactment is what claims equality
-/// legitimately.
-///
-/// A queued update is the exception, and it is not a small one: upstream consumes the seqno when
-/// it *accepts* an action, and an action with a confirmation depth waits in the admin queue for
-/// its activation height. So a perfectly healthy update maturing over 2016 blocks has its seqno
-/// passed by the next action of the same role, and would be swept while it is still on its way.
-/// Presence in the live queue is proof the ASM accepted it; that outranks the seqno.
-async fn supersede_if_seq_no_consumed(
-    repo: &dyn ProposalRepository,
-    asm_rpc_url: &str,
-    proposal: &Proposal,
-    last_seqno: Option<u64>,
-) -> Result<(), AppError> {
-    if last_seqno.is_none_or(|last| proposal.seq_no > last) {
-        return Ok(());
-    }
-    match update_id_in_queue_for_action(asm_rpc_url, &proposal.action_hex).await {
-        Ok(Some(_)) => return Ok(()),
-        Ok(None) => {}
-        Err(e) => {
-            tracing::warn!(
-                action_id = %proposal.action_id.0,
-                "supersession: queue lookup failed, leaving the proposal alone: {e}"
-            );
-            return Ok(());
-        }
-    }
-    tracing::info!(
-        action_id = %proposal.action_id.0,
-        seq_no = proposal.seq_no,
-        "superseding proposal: the role's sequence number has passed it"
-    );
-    repo.update_broadcast_status(
-        &proposal.action_id,
-        proposal.broadcast_status,
-        Some(ProposalStatus::Superseded),
-        None,
-        None,
-        None,
-    )
-    .await?;
-    Ok(())
-}
-
-async fn bitcoin_tip_for_enactment(
-    action_hex: &str,
-    btc_client: &dyn BitcoinRpcClient,
-) -> Result<Option<u64>, AppError> {
-    if !crate::infrastructure::asm_enactment::action_needs_chain_tip(action_hex) {
-        return Ok(None);
-    }
-    btc_client.get_chain_tip().await.map(Some)
-}
-
-/// Whether a cancel of this proposal already reached the chain, so the sweep must not decide the
-/// target's lifecycle this cycle.
-///
-/// A cancel that confirms takes its target out of the admin queue while the target's seqno is
-/// already consumed — the exact shape `supersede_if_seq_no_consumed` reads as "dead". Left alone,
-/// a cancelled Defcon 3 would land on `Superseded` instead of `Canceled`, and `enact_cancel` would
-/// then refuse (it requires an Approved target) and retire the cancel as `Expired`. The other
-/// ordering loses too: the cancel writes `Canceled`, and this sweep's copy — read before that
-/// write — puts the target back. Only the cancel decides a cancelled target.
-///
-/// An `Expired` cancel is the case where the target enacted first, so it holds nothing up.
+/// If a mined cancel can still take effect, then the cancel decides the target's status.
 async fn cancel_reached_chain(
     repo: &dyn ProposalRepository,
     target_action_id: &ActionId,
+    provisional: &Provisional,
 ) -> Result<bool, AppError> {
     let Some(cancel) = repo.find_cancel_for_target(target_action_id).await? else {
         return Ok(false);
     };
+    let status = provisional
+        .get(&cancel.action_id)
+        .copied()
+        .unwrap_or(cancel.status);
+
     Ok(cancel.broadcast_status == BroadcastStatus::RevealConfirmed
-        && cancel.status != ProposalStatus::Expired)
+        && (unfinished(status) || status == ProposalStatus::Enacted))
 }
 
-/// Advance one approved proposal: notice a reveal that confirmed, decide enactment, or retire it.
-///
-/// `last_seqno` is the role's live sequence number, or `None` when the ASM could not answer —
-/// supersession is a cleanup, never a reason to fail a read.
-///
-/// An ASM enactment check that fails — including a Defcon 3 whose height or tip is missing —
-/// leaves the proposal exactly where it is: the next cycle asks again. `Ok(false)` is "not
-/// enacted"; inconclusive must be `Err`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Observation {
+    Unchanged,
+    Queued { id: u32, height: u32 },
+    End(ProposalStatus),
+}
+
+fn observe_proposal(
+    state: &ProposalSnapshot,
+    proposal: &Proposal,
+) -> Result<Observation, AppError> {
+    let confirmed = proposal.broadcast_status == BroadcastStatus::RevealConfirmed;
+    let (last, queued, enacted) = match state {
+        ProposalSnapshot::Chain {
+            anchor,
+            admin,
+            height,
+        } => {
+            let action = action_codec::decode_multisig_action_hex(&proposal.action_hex)
+                .map_err(AppError::BadRequest)?;
+            let authority = admin.authority(action.required_role()).ok_or_else(|| {
+                crate::infrastructure::asm_rpc::missing_authority(action.required_role())
+            })?;
+            let last = authority.last_seqno();
+
+            if last < proposal.seq_no {
+                return Ok(Observation::Unchanged);
+            }
+
+            let queued = match &action {
+                MultisigAction::Update(update) => admin
+                    .queued()
+                    .iter()
+                    .find(|entry| entry.action() == update)
+                    .map(|entry| (*entry.id(), entry.activation_height())),
+                MultisigAction::Cancel(_) => None,
+            };
+            let reached_activation = proposal
+                .activation_height
+                .is_none_or(|activation| activation <= u64::from(*height));
+            let enacted = confirmed
+                && queued.is_none()
+                && reached_activation
+                && crate::infrastructure::asm_enactment::enacted_in_state(
+                    anchor,
+                    proposal.authority,
+                    proposal.seq_no,
+                    &action,
+                    proposal.activation_height,
+                    u64::from(*height),
+                )?;
+
+            (last, queued, enacted)
+        }
+        #[cfg(any(test, feature = "dev-mocks"))]
+        ProposalSnapshot::Fixture {
+            last,
+            queued,
+            enacted,
+        } => (*last, *queued, confirmed && *enacted),
+    };
+
+    if last < proposal.seq_no {
+        return Ok(Observation::Unchanged);
+    }
+
+    if let Some((id, height)) = queued {
+        return Ok(Observation::Queued { id, height });
+    }
+
+    Ok(Observation::End(if enacted {
+        ProposalStatus::Enacted
+    } else {
+        ProposalStatus::Superseded
+    }))
+}
+
+type Provisional = std::collections::HashMap<ActionId, ProposalStatus>;
+
+fn unfinished(status: ProposalStatus) -> bool {
+    matches!(status, ProposalStatus::Pending | ProposalStatus::Approved)
+}
+
 async fn reconcile_one(
     repo: &dyn ProposalRepository,
     asm_rpc_url: &str,
     btc_client: &dyn BitcoinRpcClient,
     network: bitcoin::Network,
     proposal: Proposal,
-    last_seqno: Option<u64>,
+    states: Option<&ProposalStates>,
+    provisional: &mut Provisional,
 ) -> Result<(), AppError> {
-    // First: did its reveal confirm while nobody was watching? Both the enactment check and the
-    // sweep below read the broadcast status, so a missed confirmation would make an executed
-    // proposal look dead.
     let proposal = confirm_reveal_if_mined(repo, proposal, btc_client, network, asm_rpc_url).await;
-
     let proposal =
         release_abandoned_or_foreign_broadcast(repo, proposal, btc_client, network).await;
 
-    // A cancel that is already on chain owns this proposal's outcome — see `cancel_reached_chain`.
-    if !proposal.is_cancel() && cancel_reached_chain(repo, &proposal.action_id).await? {
-        return Ok(());
+    // If the ASM is unreachable during a read, then the list or page returns the stored label.
+    let Some(states) = states else { return Ok(()) };
+    // A confirmed cancel can lose to activation in the same block. The ASM applies
+    // due updates before reading that block's transactions.
+    let mut cancel_blocks = None;
+    if let (Some(target), Some(txid)) = (&proposal.target_action_id, &proposal.reveal_txid) {
+        if proposal.broadcast_status == BroadcastStatus::RevealConfirmed {
+            let target = repo.find_by_action_id(target).await?;
+            let mined = btc_client.get_block_height_for_txid(txid).await.ok();
+            cancel_blocks = mined.zip(target.and_then(|row| row.activation_height));
+        }
     }
 
-    // Only a confirmed reveal can have enacted; everything else goes straight to the supersession
-    // check, which is what retires a bundle that never made it on chain.
-    let awaiting_enactment = proposal.broadcast_status == BroadcastStatus::RevealConfirmed
-        && proposal.reveal_txid.is_some();
-    let enacted = if awaiting_enactment {
-        let bitcoin_tip = match bitcoin_tip_for_enactment(&proposal.action_hex, btc_client).await {
-            Ok(tip) => tip,
-            Err(e) => {
-                tracing::warn!(
-                    action_id = %proposal.action_id.0,
-                    "reconcile: bitcoin tip lookup failed: {e}"
-                );
-                return Ok(());
-            }
-        };
-        match crate::infrastructure::asm_enactment::is_proposal_enacted_on_asm(
-            asm_rpc_url,
-            proposal.authority,
-            proposal.seq_no,
-            &proposal.action_hex,
-            proposal.activation_height,
-            bitcoin_tip,
-        )
-        .await
+    let observe = |snapshot: &ProposalSnapshot| {
+        let observed = observe_proposal(snapshot, &proposal).ok()?;
+
+        if let (
+            ProposalSnapshot::Chain { height, .. },
+            Some(_),
+            Observation::End(ProposalStatus::Enacted),
+        ) = (snapshot, &proposal.target_action_id, observed)
         {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!(
-                    action_id = %proposal.action_id.0,
-                    "reconcile: ASM enactment check failed: {e}"
-                );
-                return Ok(());
+            let (mined, activation) = cancel_blocks?;
+
+            if u64::from(*height) < mined {
+                return Some(Observation::Unchanged);
+            }
+
+            if activation <= mined {
+                return Some(Observation::End(ProposalStatus::Expired));
             }
         }
-    } else {
-        false
+
+        Some(observed)
+    };
+    let Some(observation) = observe(&states.tip) else {
+        return Ok(());
+    };
+    let status = match observation {
+        Observation::Unchanged => return Ok(()),
+        Observation::Queued { id, height } => {
+            if proposal.update_id_in_queue != Some(id)
+                || proposal.activation_height != Some(u64::from(height))
+                || proposal.status != ProposalStatus::Approved
+                || proposal.broadcast_status != BroadcastStatus::RevealConfirmed
+            {
+                repo.record_queue_entry(&proposal.action_id, id, height)
+                    .await?;
+            }
+
+            return Ok(());
+        }
+        Observation::End(status) => status,
     };
 
-    if !enacted {
-        return supersede_if_seq_no_consumed(repo, asm_rpc_url, &proposal, last_seqno).await;
-    }
-
-    if let Some(target_action_id) = &proposal.target_action_id {
-        let applied = repo
-            .enact_cancel(&proposal.action_id, target_action_id)
-            .await?;
-        if !applied {
-            repo.update_broadcast_status(
-                &proposal.action_id,
-                BroadcastStatus::RevealConfirmed,
-                Some(ProposalStatus::Expired),
-                None,
-                None,
-                None,
-            )
-            .await?;
-        }
+    if !proposal.is_cancel() && cancel_reached_chain(repo, &proposal.action_id, provisional).await?
+    {
         return Ok(());
     }
 
-    repo.update_broadcast_status(
-        &proposal.action_id,
-        BroadcastStatus::RevealConfirmed,
-        Some(ProposalStatus::Enacted),
-        None,
-        None,
-        None,
-    )
-    .await?;
-    cascade_enact_associated_cancel(repo, &proposal.action_id).await
+    // If the orchestrator stores an end state, then the ASM state six blocks below its tip implies it.
+    if states.buried.as_ref().and_then(observe) != Some(observation) {
+        // If only the tip implies this word, then return it as not yet final.
+        provisional.insert(proposal.action_id.clone(), status);
+
+        if let Some(target) = &proposal.target_action_id {
+            if status == ProposalStatus::Enacted {
+                provisional.insert(target.clone(), ProposalStatus::Canceled);
+            }
+        } else if matches!(status, ProposalStatus::Enacted | ProposalStatus::Superseded) {
+            if let Some(cancel) = repo.find_cancel_for_target(&proposal.action_id).await? {
+                provisional.insert(cancel.action_id, ProposalStatus::Expired);
+            }
+        }
+
+        return Ok(());
+    }
+
+    if let (Some(target), ProposalStatus::Enacted) = (&proposal.target_action_id, status) {
+        if !repo.enact_cancel(&proposal.action_id, target).await? {
+            repo.finish_proposal(&proposal.action_id, ProposalStatus::Expired)
+                .await?;
+        }
+
+        return Ok(());
+    }
+
+    repo.finish_proposal(&proposal.action_id, status).await
 }
 
-/// Promote `approved` + `reveal_confirmed` proposals when ASM shows enactment post-conditions,
-/// and retire the ones whose sequence number the chain has already consumed.
 pub(crate) async fn reconcile_enacted_for_authority(
     repo: &dyn ProposalRepository,
     asm_rpc_url: &str,
     btc_client: &dyn BitcoinRpcClient,
     network: bitcoin::Network,
     authority: Authority,
-) -> Result<(), AppError> {
-    let approved = repo
+) -> Result<Provisional, AppError> {
+    let mut active = repo
         .list_by_status(authority, Some(ProposalStatus::Approved))
         .await?;
+    active.extend(
+        repo.list_by_status(authority, Some(ProposalStatus::Pending))
+            .await?,
+    );
+    reconcile_related(repo, asm_rpc_url, btc_client, network, active).await
+}
 
-    if approved.is_empty() {
-        return Ok(());
-    }
-    let last_seqno = live_last_seqno(asm_rpc_url, authority).await;
+async fn reconcile_related(
+    repo: &dyn ProposalRepository,
+    asm_rpc_url: &str,
+    btc_client: &dyn BitcoinRpcClient,
+    network: bitcoin::Network,
+    mut active: Vec<Proposal>,
+) -> Result<Provisional, AppError> {
+    let mut provisional = Provisional::new();
 
-    for proposal in approved {
-        reconcile_one(repo, asm_rpc_url, btc_client, network, proposal, last_seqno).await?;
+    if !active.is_empty() {
+        let states = crate::infrastructure::asm_rpc::proposal_states(asm_rpc_url, btc_client)
+            .await
+            .ok();
+        // A sent cancel may decide its target. A finished target decides an unsent cancel first.
+        active.sort_by_key(|proposal| {
+            match (proposal.is_cancel(), proposal.reveal_txid.is_some()) {
+                (true, true) => 0,
+                (false, _) => 1,
+                (true, false) => 2,
+            }
+        });
+
+        for proposal in active {
+            // An earlier row in this sweep can have closed this proposal.
+            if provisional.contains_key(&proposal.action_id)
+                || !repo
+                    .find_by_action_id(&proposal.action_id)
+                    .await?
+                    .is_some_and(|row| unfinished(row.status))
+            {
+                continue;
+            }
+
+            reconcile_one(
+                repo,
+                asm_rpc_url,
+                btc_client,
+                network,
+                proposal,
+                states.as_ref(),
+                &mut provisional,
+            )
+            .await?;
+        }
     }
-    Ok(())
+
+    Ok(provisional)
 }
 
 /// Retry the facts [`record_reveal_confirmed_facts`] stores if they are still null after
@@ -1716,49 +1761,25 @@ pub(crate) async fn reconcile_enacted_for_action(
     network: bitcoin::Network,
     authority: Authority,
     action_id: &ActionId,
-) -> Result<(), AppError> {
+) -> Result<Provisional, AppError> {
     let Some(proposal) = repo.find_by_action_id(action_id).await? else {
-        return Ok(());
+        return Ok(Provisional::new());
     };
     require_visible_proposal_authority(&proposal, authority)?;
 
-    if proposal.status != ProposalStatus::Approved {
-        return Ok(());
+    if !unfinished(proposal.status) {
+        return Ok(Provisional::new());
     }
 
-    // Read up front rather than only on the supersession branch: it costs one extra RPC on the
-    // cycle where the proposal enacts — once, since an enacted proposal returns above — and it is
-    // what lets this share `reconcile_one` with the sweep.
-    let last_seqno = live_last_seqno(asm_rpc_url, authority).await;
-    reconcile_one(repo, asm_rpc_url, btc_client, network, proposal, last_seqno).await
-}
-
-/// When a target proposal becomes `Enacted` via the normal flow, its associated cancel
-/// proposal (if any, and still pending/approved) is now moot — the ASM would reject its
-/// broadcast, so mark it `Expired` so it stops appearing as actionable.
-async fn cascade_enact_associated_cancel(
-    repo: &dyn ProposalRepository,
-    target_action_id: &ActionId,
-) -> Result<(), AppError> {
-    let Some(cancel) = repo.find_cancel_for_target(target_action_id).await? else {
-        return Ok(());
+    let related = if let Some(target) = &proposal.target_action_id {
+        repo.find_by_action_id(target).await?
+    } else {
+        repo.find_cancel_for_target(action_id).await?
     };
-    if matches!(
-        cancel.status,
-        ProposalStatus::Enacted | ProposalStatus::Canceled | ProposalStatus::Expired
-    ) {
-        return Ok(());
-    }
-    repo.update_broadcast_status(
-        &cancel.action_id,
-        cancel.broadcast_status,
-        Some(ProposalStatus::Expired),
-        None,
-        None,
-        None,
-    )
-    .await?;
-    Ok(())
+    let mut active = vec![proposal];
+    active.extend(related.filter(|row| unfinished(row.status)));
+
+    reconcile_related(repo, asm_rpc_url, btc_client, network, active).await
 }
 
 /// Create a cancel proposal for an Approved target whose reveal confirmed, or return the existing
@@ -2047,20 +2068,27 @@ pub(crate) async fn report_broadcast_progress(
             )));
         }
 
-        if !crate::infrastructure::asm_enactment::is_proposal_enacted_on_asm(
+        reconcile_enacted_for_action(
+            repo,
             asm_rpc_url,
+            btc_client,
+            network,
             raw.authority,
-            raw.seq_no,
-            &raw.action_hex,
-            raw.activation_height,
-            bitcoin_tip_for_enactment(&raw.action_hex, btc_client).await?,
+            action_id,
         )
-        .await?
-        {
+        .await?;
+        let updated = repo
+            .find_by_action_id(action_id)
+            .await?
+            .ok_or(AppError::NotFound)?;
+
+        if updated.status != ProposalStatus::Enacted {
             return Err(AppError::Conflict(
-                "ASM state does not yet show proposal enactment".to_string(),
+                "ASM state does not yet show proposal enactment".into(),
             ));
         }
+
+        return Ok(updated);
     }
 
     // Listed in the same write as the status, and only when that write applies (#605). A `failed`
@@ -4209,6 +4237,120 @@ mod tests {
         assert_eq!(proposal.status, ProposalStatus::Approved);
     }
 
+    #[tokio::test]
+    async fn manual_send_promotes_partial_and_approved_records_then_finalizes_at_depth() {
+        for initial in [ProposalStatus::Pending, ProposalStatus::Approved] {
+            let repo = new_repo();
+            let id = save_approved(&repo, 1).await;
+            let mut proposal = repo
+                .update_broadcast_status(
+                    &id,
+                    BroadcastStatus::Idle,
+                    Some(initial),
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            let queued = ProposalSnapshot::Fixture {
+                enacted: false,
+                last: 1,
+                queued: Some((17, 200)),
+            };
+            let enacted = ProposalSnapshot::Fixture {
+                enacted: true,
+                last: 1,
+                queued: None,
+            };
+            let mut provisional = Provisional::new();
+
+            for (tip, buried, expected, word) in [
+                (queued.clone(), None, ProposalStatus::Approved, None),
+                (
+                    enacted.clone(),
+                    Some(queued.clone()),
+                    ProposalStatus::Approved,
+                    Some(ProposalStatus::Enacted),
+                ),
+                (queued.clone(), None, ProposalStatus::Approved, None),
+                (
+                    enacted.clone(),
+                    Some(enacted.clone()),
+                    ProposalStatus::Enacted,
+                    None,
+                ),
+            ] {
+                provisional.clear();
+                reconcile_one(
+                    &repo,
+                    MOCK_MEMBERSHIP_URL,
+                    &mock_btc(),
+                    NETWORK,
+                    proposal,
+                    Some(&ProposalStates { tip, buried }),
+                    &mut provisional,
+                )
+                .await
+                .unwrap();
+                proposal = repo.find_by_action_id(&id).await.unwrap().unwrap();
+                assert_eq!(proposal.status, expected);
+                assert_eq!(provisional.get(&id).copied(), word);
+                assert_eq!(proposal.broadcast_status, BroadcastStatus::RevealConfirmed);
+                assert_eq!(proposal.update_id_in_queue, Some(17));
+                assert_eq!(proposal.activation_height, Some(200));
+                assert!(proposal.reveal_txid.is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_used_number_only_retires_when_buried() {
+        let repo = new_repo();
+        let id = save_approved(&repo, 1).await;
+        let mut proposal = repo
+            .update_broadcast_status(
+                &id,
+                BroadcastStatus::Idle,
+                Some(ProposalStatus::Pending),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let used = ProposalSnapshot::Fixture {
+            enacted: false,
+            last: 1,
+            queued: None,
+        };
+
+        for (buried, expected) in [
+            (None, ProposalStatus::Pending),
+            (Some(used.clone()), ProposalStatus::Superseded),
+        ] {
+            let mut provisional = Provisional::new();
+            reconcile_one(
+                &repo,
+                MOCK_MEMBERSHIP_URL,
+                &mock_btc(),
+                NETWORK,
+                proposal,
+                Some(&ProposalStates {
+                    tip: used.clone(),
+                    buried,
+                }),
+                &mut provisional,
+            )
+            .await
+            .unwrap();
+            proposal = repo.find_by_action_id(&id).await.unwrap().unwrap();
+            assert_eq!(proposal.status, expected);
+        }
+    }
+
     /// #516: the desktop pre-registers both txids at `commit_broadcasted` before it broadcasts. If
     /// its later reports never land, the row stays there — so a mined reveal must be noticed from
     /// the earlier sub-statuses too, and the enactment check must then run on it.
@@ -4399,6 +4541,52 @@ mod tests {
         .await
         .unwrap();
 
+        let mut provisional = Provisional::new();
+        let confirmed = repo
+            .find_by_action_id(&cancel.action_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let tip = ProposalSnapshot::Fixture {
+            enacted: true,
+            last: 2,
+            queued: None,
+        };
+        let buried = ProposalSnapshot::Fixture {
+            enacted: false,
+            last: 1,
+            queued: Some((0, 10)),
+        };
+        reconcile_one(
+            &repo,
+            MOCK_MEMBERSHIP_URL,
+            &mock_btc(),
+            NETWORK,
+            confirmed,
+            Some(&ProposalStates {
+                tip,
+                buried: Some(buried),
+            }),
+            &mut provisional,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            provisional.get(&target.action_id),
+            Some(&ProposalStatus::Canceled)
+        );
+        assert_eq!(
+            provisional.get(&cancel.action_id),
+            Some(&ProposalStatus::Enacted)
+        );
+
+        for id in [&target.action_id, &cancel.action_id] {
+            assert_eq!(
+                repo.find_by_action_id(id).await.unwrap().unwrap().status,
+                ProposalStatus::Approved
+            );
+        }
+
         reconcile_enacted_for_authority(
             &repo,
             "mock://asm-enacted",
@@ -4424,13 +4612,8 @@ mod tests {
         assert_eq!(target.status, ProposalStatus::Canceled);
     }
 
-    /// A cancel that reached the chain takes its target out of the ASM queue while the target's
-    /// seqno is already consumed — the exact shape the supersession sweep reads as "dead". The
-    /// target belongs to the cancel: it must stay put until the cancel's own enactment writes
-    /// `Canceled`, or a cancelled Defcon 3 would end on `Superseded` and its cancel on `Expired`.
-    /// See docs/specs/security-council-defcon-3.md Constraint 3 and AC 12.
     #[tokio::test]
-    async fn reconcile_leaves_a_target_alone_once_its_cancel_reached_the_chain() {
+    async fn a_buried_superseded_cancel_releases_its_target() {
         let repo = new_repo();
         let target = save_approved_proposal(&repo, Authority::StrataAdmin, 1).await;
         repo.update_broadcast_status(
@@ -4505,7 +4688,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(target.status, ProposalStatus::Approved);
+        assert_eq!(target.status, ProposalStatus::Superseded);
     }
 
     #[tokio::test]

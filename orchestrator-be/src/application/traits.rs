@@ -129,6 +129,19 @@ pub(crate) trait ProposalRepository: Send + Sync {
         update_id: u32,
     ) -> Result<(), AppError>;
 
+    async fn record_queue_entry(
+        &self,
+        action_id: &ActionId,
+        id: u32,
+        height: u32,
+    ) -> Result<(), AppError>;
+
+    async fn finish_proposal(
+        &self,
+        action_id: &ActionId,
+        status: ProposalStatus,
+    ) -> Result<(), AppError>;
+
     /// Atomically mark a cancel proposal as `Enacted` and its target as `Canceled`,
     /// but only if the target is still `Approved`.
     ///

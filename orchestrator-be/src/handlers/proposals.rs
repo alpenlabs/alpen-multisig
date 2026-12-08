@@ -13,6 +13,8 @@ use crate::{
 pub struct ProposalResponse {
     #[serde(flatten)]
     pub proposal: Proposal,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provisional_status: Option<ProposalStatus>,
     pub is_cancelable: bool,
     /// `commit_broadcasted` with no txid and a claim past the reclaim window: nothing was
     /// published and Send is open again. `false` while the claimer may still be at the device.
@@ -89,6 +91,7 @@ pub struct ProposalListResponse {
 async fn proposal_response(state: &AppState, proposal: Proposal) -> ProposalResponse {
     let resolver = asm_role_membership::ConfirmationDepthResolver::fetch(&state.asm_rpc_url).await;
     ProposalResponse {
+        provisional_status: None,
         is_cancelable: resolver.is_cancelable_for_hex(&proposal.action_hex),
         broadcast_claim_stale: proposals::empty_claim_is_stale(&proposal, chrono::Utc::now()),
         expires_at: proposals::expires_at(&proposal, state.proposal_expiry_days),
@@ -166,7 +169,7 @@ pub async fn list_proposals(
     auth: AuthenticatedSession,
     Query(query): Query<ListProposalsQuery>,
 ) -> Result<Json<ProposalListResponse>> {
-    proposals::reconcile_enacted_for_authority(
+    let provisional = proposals::reconcile_enacted_for_authority(
         state.repo.as_ref(),
         &state.asm_rpc_url,
         state.btc_client.as_ref(),
@@ -179,10 +182,11 @@ pub async fn list_proposals(
 
     let mut checked = Vec::with_capacity(raw.len());
     for p in raw {
-        checked.push(
-            proposals::expire_if_overdue(state.repo.as_ref(), p, state.proposal_expiry_days)
-                .await?,
-        );
+        checked.push(if provisional.contains_key(&p.action_id) {
+            p
+        } else {
+            proposals::expire_if_overdue(state.repo.as_ref(), p, state.proposal_expiry_days).await?
+        });
     }
 
     if checked.is_empty() {
@@ -195,6 +199,12 @@ pub async fn list_proposals(
     let proposals = checked
         .into_iter()
         .map(|proposal| ProposalResponse {
+            provisional_status: provisional.get(&proposal.action_id).copied().filter(|_| {
+                matches!(
+                    proposal.status,
+                    ProposalStatus::Pending | ProposalStatus::Approved
+                )
+            }),
             is_cancelable: resolver.is_cancelable_for_hex(&proposal.action_hex),
             broadcast_claim_stale: proposals::empty_claim_is_stale(&proposal, chrono::Utc::now()),
             expires_at: proposals::expires_at(&proposal, state.proposal_expiry_days),
@@ -212,7 +222,7 @@ pub async fn get_proposal(
     Path(action_id): Path<String>,
 ) -> Result<Json<ProposalDetailResponse>> {
     let action_id = ActionId(action_id);
-    proposals::reconcile_enacted_for_action(
+    let provisional = proposals::reconcile_enacted_for_action(
         state.repo.as_ref(),
         &state.asm_rpc_url,
         state.btc_client.as_ref(),
@@ -231,9 +241,18 @@ pub async fn get_proposal(
 
     let proposal =
         proposals::get_update_action(state.repo.as_ref(), auth.authority, &action_id).await?;
-    let proposal =
+    let word = provisional.get(&action_id).copied().filter(|_| {
+        matches!(
+            proposal.status,
+            ProposalStatus::Pending | ProposalStatus::Approved
+        )
+    });
+    let proposal = if word.is_some() {
+        proposal
+    } else {
         proposals::expire_if_overdue(state.repo.as_ref(), proposal, state.proposal_expiry_days)
-            .await?;
+            .await?
+    };
 
     let cancel_proposal = state
         .repo
@@ -246,8 +265,11 @@ pub async fn get_proposal(
             required_signatures: c.required_signatures,
         });
 
+    let mut response = proposal_response(&state, proposal).await;
+    response.provisional_status = word;
+
     Ok(Json(ProposalDetailResponse {
-        proposal: proposal_response(&state, proposal).await,
+        proposal: response,
         cancel_proposal,
     }))
 }

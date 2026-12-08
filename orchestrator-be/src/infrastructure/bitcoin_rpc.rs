@@ -34,7 +34,17 @@ pub(crate) trait BitcoinRpcClient: Send + Sync {
         })
     }
 
+    async fn ancestor_six_blocks_back(
+        &self,
+        _tip: bitcoin::BlockHash,
+    ) -> Result<bitcoin::BlockHash, AppError> {
+        Err(AppError::BadRequest(
+            "Bitcoin block headers unavailable".into(),
+        ))
+    }
+
     /// Return the current chain tip height (`getblockcount`).
+    #[cfg(test)]
     async fn get_chain_tip(&self) -> Result<u64, AppError>;
 
     /// Return where a mined `txid` sits in its block's transaction list (0 = coinbase). Used to
@@ -264,10 +274,58 @@ impl BitcoinRpcClient for HttpBitcoinRpcClient {
             })
     }
 
+    async fn ancestor_six_blocks_back(
+        &self,
+        mut tip: bitcoin::BlockHash,
+    ) -> Result<bitcoin::BlockHash, AppError> {
+        for _ in 0..6 {
+            let header = self.call("getblockheader", json!([tip, true])).await?;
+            tip = serde_json::from_value(header["previousblockhash"].clone()).map_err(|error| {
+                AppError::BadRequest(format!("Missing Bitcoin parent hash: {error}"))
+            })?;
+        }
+
+        Ok(tip)
+    }
+
+    #[cfg(test)]
     async fn get_chain_tip(&self) -> Result<u64, AppError> {
         let result = self.call("getblockcount", json!([])).await?;
         result.as_u64().ok_or_else(|| {
             AppError::BadRequest("bitcoin rpc `getblockcount` did not return a u64".to_string())
         })
+    }
+}
+
+#[cfg(test)]
+mod ancestry_tests {
+    use super::*;
+    use axum::{routing::post, Json, Router};
+    use bitcoin::{hashes::Hash, BlockHash};
+
+    #[tokio::test]
+    async fn follows_six_parents_from_the_supplied_asm_block() {
+        let blocks =
+            [0, 1, 2, 3, 4, 5, 6, 7].map(|marker| BlockHash::from_byte_array([marker; 32]));
+        let rpc = Router::new().route(
+            "/",
+            post(move |Json(request): Json<Value>| async move {
+                assert_eq!(request["method"], "getblockheader");
+                let requested: BlockHash =
+                    serde_json::from_value(request["params"][0].clone()).unwrap();
+                let parent = blocks.windows(2).find(|pair| pair[1] == requested).unwrap()[0];
+
+                Json(json!({"result": {"previousblockhash": parent}}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, rpc).await.unwrap() });
+        let client = HttpBitcoinRpcClient::new(&url, "", "");
+        assert_eq!(
+            client.ancestor_six_blocks_back(blocks[6]).await.unwrap(),
+            blocks[0]
+        );
+        server.abort();
     }
 }

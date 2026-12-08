@@ -366,10 +366,10 @@ settled by **one rule**, by asking every configured source whether it holds the 
 
 ### One broadcast in flight per authority (orchestrator, #516)
 
-1. If a row is set to `reveal_confirmed`, then at the moment of that write the orchestrator's node had the reveal in a block, and the reveal spends the row's commit and carries the proposal's action, sequence number and quorum signatures.
+1. If a row is set to `reveal_confirmed`, then at the time of the write either the Bitcoin node verified the mined reveal spends the row's commit and carries its action, sequence number and quorum signatures, or the ASM tip queue contained the same update and the signing role had used its number. The queue supplies the update ID and activation height. A queue match alone cannot identify the winning transaction.
 2. If a report names a reveal that is in a block but does not carry the proposal, then the report is refused and nothing is stored.
 3. If a row has been in flight for more than 10 minutes and the node answers, for every pair of the row, that the pair is abandoned or foreign (as defined below), then the next read or claim sets the row to `failed`.
-4. If the node cannot answer, then no row is released and no row is confirmed.
+4. If the Bitcoin node cannot answer, then no row is released on Bitcoin evidence. If neither node supplies confirmation evidence, then no row is confirmed.
 5. If a proposal is not approved, then a report changes nothing.
 6. If a report asks for a proposal status other than `enacted`, then the report is refused.
 

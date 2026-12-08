@@ -418,6 +418,73 @@ impl ProposalRepository for InMemoryProposalRepository {
         Ok(())
     }
 
+    async fn record_queue_entry(
+        &self,
+        action_id: &ActionId,
+        id: u32,
+        height: u32,
+    ) -> Result<(), AppError> {
+        let mut proposals = self
+            .proposals
+            .write()
+            .map_err(|_| AppError::Internal(anyhow::anyhow!("repo lock poisoned")))?;
+
+        if let Some(row) = proposals.get_mut(action_id).filter(|row| {
+            matches!(
+                row.status,
+                ProposalStatus::Pending | ProposalStatus::Approved
+            )
+        }) {
+            if row.broadcast_status != BroadcastStatus::RevealConfirmed {
+                row.commit_txid = None;
+                row.reveal_txid = None;
+            }
+
+            row.status = ProposalStatus::Approved;
+            row.broadcast_status = BroadcastStatus::RevealConfirmed;
+            row.broadcast_error = None;
+            row.update_id_in_queue = Some(id);
+            row.activation_height = Some(u64::from(height));
+            row.updated_at = Utc::now();
+        }
+
+        Ok(())
+    }
+
+    async fn finish_proposal(
+        &self,
+        action_id: &ActionId,
+        status: ProposalStatus,
+    ) -> Result<(), AppError> {
+        let mut proposals = self
+            .proposals
+            .write()
+            .map_err(|_| AppError::Internal(anyhow::anyhow!("repo lock poisoned")))?;
+
+        if let Some(row) = proposals.get_mut(action_id).filter(|row| {
+            matches!(
+                row.status,
+                ProposalStatus::Pending | ProposalStatus::Approved
+            )
+        }) {
+            row.status = status;
+            row.updated_at = Utc::now();
+
+            for cancel in proposals.values_mut().filter(|cancel| {
+                cancel.target_action_id.as_ref() == Some(action_id)
+                    && matches!(
+                        cancel.status,
+                        ProposalStatus::Pending | ProposalStatus::Approved
+                    )
+            }) {
+                cancel.status = ProposalStatus::Expired;
+                cancel.updated_at = Utc::now();
+            }
+        }
+
+        Ok(())
+    }
+
     async fn enact_cancel(
         &self,
         cancel_action_id: &ActionId,

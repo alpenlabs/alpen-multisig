@@ -10,7 +10,7 @@ use strata_predicate::PredicateKey;
 
 use crate::domain::authority::Authority;
 use crate::error::AppError;
-use crate::infrastructure::{action_codec, asm_role_membership, asm_rpc};
+use crate::infrastructure::{asm_role_membership, asm_rpc};
 
 #[cfg(any(test, feature = "dev-mocks"))]
 use crate::infrastructure::asm_role_membership::MOCK_MEMBERSHIP_URL;
@@ -25,36 +25,20 @@ pub(crate) const MOCK_ENACTED_AHEAD_URL: &str = "mock://asm-enacted-ahead";
 #[cfg(any(test, feature = "dev-mocks"))]
 pub(crate) const MOCK_SEQNO_AHEAD_URL: &str = "mock://asm-seqno-ahead";
 
-/// Returns true when live ASM canonical state satisfies the post-conditions of `action_hex`.
-///
-/// `activation_height` and `bitcoin_tip` are only read by the Defcon 3 arm. Other variants ignore
-/// them. Missing values there are inconclusive (`Err`), not "not enacted" — `Ok(false)` would fall
-/// through to supersession.
-pub(crate) async fn is_proposal_enacted_on_asm(
-    rpc_url: &str,
+pub(crate) fn enacted_in_state(
+    anchor: &strata_asm_common::AnchorState,
     authority: Authority,
     seq_no: u64,
-    action_hex: &str,
+    action: &MultisigAction,
     activation_height: Option<u64>,
-    bitcoin_tip: Option<u64>,
+    height: u64,
 ) -> Result<bool, AppError> {
-    if let Some(enacted) = mock_is_enacted(rpc_url) {
-        return Ok(enacted);
-    }
-
-    let action =
-        action_codec::decode_multisig_action_hex(action_hex).map_err(AppError::BadRequest)?;
-
-    let anchor = asm_rpc::fetch_anchor_state(rpc_url)
-        .await
-        .map_err(AppError::BadRequest)?;
-
-    match &action {
+    match action {
         MultisigAction::Update(UpdateAction::OlStfVk(update)) => {
             // Enactment queues the rotation; it takes effect when the verified checkpoint tip
             // passes the enactment height. Either place means the admin applied it.
             let checkpoint =
-                asm_rpc::decode_checkpoint_state(&anchor).map_err(AppError::BadRequest)?;
+                asm_rpc::decode_checkpoint_state(anchor).map_err(AppError::BadRequest)?;
             Ok(
                 predicate_keys_match(update.key(), checkpoint.checkpoint_predicate())
                     || checkpoint
@@ -69,7 +53,7 @@ pub(crate) async fn is_proposal_enacted_on_asm(
                     "EeStfVk proposal requires AlpenAdmin authority".to_string(),
                 ));
             }
-            let admin = asm_rpc::decode_admin_state(&anchor).map_err(AppError::BadRequest)?;
+            let admin = asm_rpc::decode_admin_state(anchor).map_err(AppError::BadRequest)?;
             let alpen = admin
                 .authority(Role::AlpenAdministrator)
                 .ok_or_else(|| asm_rpc::missing_authority(Role::AlpenAdministrator))?;
@@ -82,11 +66,11 @@ pub(crate) async fn is_proposal_enacted_on_asm(
             // subprotocol stores it as-is in `sequencer_key`, distinct from the
             // `checkpoint_predicate` that OlStfVk rotates.
             let checkpoint =
-                asm_rpc::decode_checkpoint_state(&anchor).map_err(AppError::BadRequest)?;
+                asm_rpc::decode_checkpoint_state(anchor).map_err(AppError::BadRequest)?;
             Ok(checkpoint.sequencer_key() == update.pub_key())
         }
         MultisigAction::Update(UpdateAction::OperatorSet(update)) => {
-            let bridge = asm_rpc::decode_bridge_state(&anchor).map_err(AppError::BadRequest)?;
+            let bridge = asm_rpc::decode_bridge_state(anchor).map_err(AppError::BadRequest)?;
             let current_keys: Vec<String> = bridge
                 .operators()
                 .operators()
@@ -105,8 +89,8 @@ pub(crate) async fn is_proposal_enacted_on_asm(
         // unrecognized variant — a Defcon proposal would silently never reach `Enacted`. All
         // four have post-conditions now. See docs/specs/security-council.md §3.2.
         MultisigAction::Update(UpdateAction::Defcon1(_)) => {
-            let bridge = asm_rpc::decode_bridge_state(&anchor).map_err(AppError::BadRequest)?;
-            let admin = asm_rpc::decode_admin_state(&anchor).map_err(AppError::BadRequest)?;
+            let bridge = asm_rpc::decode_bridge_state(anchor).map_err(AppError::BadRequest)?;
+            let admin = asm_rpc::decode_admin_state(anchor).map_err(AppError::BadRequest)?;
             let safe_harbor_activated = bridge.safe_harbor().is_activated();
             let defcon1_queued = admin
                 .queued()
@@ -125,9 +109,9 @@ pub(crate) async fn is_proposal_enacted_on_asm(
         }
         MultisigAction::Update(UpdateAction::Defcon3(_)) => {
             let (activation_height, bitcoin_tip) =
-                defcon3_observations(activation_height, bitcoin_tip)?;
-            let bridge = asm_rpc::decode_bridge_state(&anchor).map_err(AppError::BadRequest)?;
-            let admin = asm_rpc::decode_admin_state(&anchor).map_err(AppError::BadRequest)?;
+                defcon3_observations(activation_height, Some(height))?;
+            let bridge = asm_rpc::decode_bridge_state(anchor).map_err(AppError::BadRequest)?;
+            let admin = asm_rpc::decode_admin_state(anchor).map_err(AppError::BadRequest)?;
             // Payload is empty, so this is the same question as equality against `this` action —
             // two in-flight Defcon 3s share queue state (contract edge case). Same shape as Defcon 1.
             let still_queued = admin
@@ -147,8 +131,8 @@ pub(crate) async fn is_proposal_enacted_on_asm(
             ))
         }
         MultisigAction::Update(UpdateAction::SafeHarborAddress(update)) => {
-            let bridge = asm_rpc::decode_bridge_state(&anchor).map_err(AppError::BadRequest)?;
-            let admin = asm_rpc::decode_admin_state(&anchor).map_err(AppError::BadRequest)?;
+            let bridge = asm_rpc::decode_bridge_state(anchor).map_err(AppError::BadRequest)?;
+            let admin = asm_rpc::decode_admin_state(anchor).map_err(AppError::BadRequest)?;
             let target = UpdateAction::SafeHarborAddress(update.clone());
             let still_queued = admin.queued().iter().any(|q| q.action() == &target);
             // The role is named literally: an arm that matches one action variant knows its role,
@@ -175,12 +159,12 @@ pub(crate) async fn is_proposal_enacted_on_asm(
             // The target lookup runs before the authorization guard: reversed, an `AsmStfVk`
             // under a non-administrator authority would go from `Ok(false)` to `Err`, and
             // `reconcile_one` turns every `Err` into a per-proposal warning that never resolves.
-            let Some((target_role, config_update)) = multisig_config_update_target(&action) else {
+            let Some((target_role, config_update)) = multisig_config_update_target(action) else {
                 return Ok(false);
             };
-            asm_role_membership::require_authorized_for_action(authority, &action)?;
+            asm_role_membership::require_authorized_for_action(authority, action)?;
             let authorizing_role = update.required_role();
-            let admin = asm_rpc::decode_admin_state(&anchor).map_err(AppError::BadRequest)?;
+            let admin = asm_rpc::decode_admin_state(anchor).map_err(AppError::BadRequest)?;
 
             multisig_update_enacted(
                 target_role,
@@ -199,7 +183,7 @@ pub(crate) async fn is_proposal_enacted_on_asm(
             .map_err(AppError::BadRequest)
         }
         MultisigAction::Cancel(cancel) => {
-            let admin = asm_rpc::decode_admin_state(&anchor).map_err(AppError::BadRequest)?;
+            let admin = asm_rpc::decode_admin_state(anchor).map_err(AppError::BadRequest)?;
             Ok(admin.find_queued(cancel.target_id()).is_none())
         }
     }
@@ -307,14 +291,6 @@ fn defcon3_observations(
         )
     })?;
     Ok((activation_height, bitcoin_tip))
-}
-
-/// Defcon 3 is the only arm that compares against chain tip. Other actions must not pay that RPC.
-pub(crate) fn action_needs_chain_tip(action_hex: &str) -> bool {
-    matches!(
-        action_codec::decode_multisig_action_hex(action_hex),
-        Ok(MultisigAction::Update(UpdateAction::Defcon3(_)))
-    )
 }
 
 /// The role a multisig-config update *modifies*, and the config it installs.
@@ -459,17 +435,12 @@ fn operator_set_post_conditions_met(
 // can delegate to the real lookup, enactment is a fact about chain state that no in-process mock
 // can derive. Every action — Defcon 1 included — enacts vacuously under `mock://asm-enacted`.
 #[cfg(any(test, feature = "dev-mocks"))]
-fn mock_is_enacted(rpc_url: &str) -> Option<bool> {
+pub(crate) fn mock_is_enacted(rpc_url: &str) -> Option<bool> {
     match rpc_url {
         MOCK_ENACTED_URL | MOCK_ENACTED_AHEAD_URL => Some(true),
         MOCK_MEMBERSHIP_URL | MOCK_SEQNO_AHEAD_URL => Some(false),
         _ => None,
     }
-}
-
-#[cfg(not(any(test, feature = "dev-mocks")))]
-fn mock_is_enacted(_rpc_url: &str) -> Option<bool> {
-    None
 }
 
 #[cfg(test)]
@@ -699,17 +670,6 @@ mod tests {
         assert!(defcon3_observations(None, Some(100)).is_err());
         assert!(defcon3_observations(Some(100), None).is_err());
         assert!(defcon3_observations(Some(100), Some(120)).is_ok());
-    }
-
-    #[test]
-    fn only_defcon_3_needs_chain_tip() {
-        assert!(action_needs_chain_tip(
-            &crate::infrastructure::action_codec::test_fixture_defcon_3_action_hex()
-        ));
-        assert!(!action_needs_chain_tip(
-            &crate::infrastructure::action_codec::test_fixture_defcon_1_action_hex()
-        ));
-        assert!(!action_needs_chain_tip("deadbeef"));
     }
 
     /// `UpdateAction::OlStfVk` enactment compares the proposed predicate against the active and

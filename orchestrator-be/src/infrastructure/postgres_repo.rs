@@ -837,6 +837,42 @@ impl ProposalRepository for PostgresProposalRepository {
         Ok(())
     }
 
+    async fn record_queue_entry(
+        &self,
+        action_id: &ActionId,
+        id: u32,
+        height: u32,
+    ) -> Result<(), AppError> {
+        sqlx::query("UPDATE proposals SET status = 'approved', broadcast_status = 'reveal_confirmed', broadcast_error = NULL,
+            commit_txid = CASE WHEN broadcast_status = 'reveal_confirmed' THEN commit_txid END,
+            reveal_txid = CASE WHEN broadcast_status = 'reveal_confirmed' THEN reveal_txid END,
+            update_id_in_queue = $2, activation_height = $3, updated_at = NOW()
+            WHERE action_id = $1 AND status IN ('pending', 'approved')")
+            .bind(&action_id.0).bind(id as i32).bind(i64::from(height))
+            .execute(&self.pool).await.map_err(|error| AppError::Internal(error.into()))?;
+
+        Ok(())
+    }
+
+    async fn finish_proposal(
+        &self,
+        action_id: &ActionId,
+        status: ProposalStatus,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            "WITH finished AS (
+                UPDATE proposals SET status = $2, updated_at = NOW()
+                WHERE action_id = $1 AND status IN ('pending', 'approved')
+                RETURNING action_id
+             )
+             UPDATE proposals SET status = 'expired', updated_at = NOW()
+             WHERE target_action_id IN (SELECT action_id FROM finished) AND status IN ('pending', 'approved')",
+        )
+            .bind(&action_id.0).bind(status_to_db(status)).execute(&self.pool).await.map_err(|error| AppError::Internal(error.into()))?;
+
+        Ok(())
+    }
+
     async fn enact_cancel(
         &self,
         cancel_action_id: &ActionId,
