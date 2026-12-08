@@ -4,7 +4,7 @@
 
 ## Overview
 
-Every release is signed using a manifest-and-keyring model, the same approach used by Bitcoin Core, Tor, and Debian. This provides both integrity and authenticity guarantees for end users.
+Release signing uses a manifest-and-keyring model, the same approach used by Bitcoin Core, Tor, and Debian. This provides both integrity and authenticity guarantees for end users.
 
 ## What Ships in a Release
 
@@ -12,7 +12,7 @@ Each release publishes:
 
 - **Platform artifacts** — `.deb`, `.rpm`, `.AppImage` (Linux x86_64 and ARM), `.dmg` (macOS on Apple Silicon)
 - **`SHA256SUMS`** — SHA-256 checksums of all artifacts (integrity verification)
-- **`SHA256SUMS.<signer>.asc`** — Detached OpenPGP signature(s) over the manifest (authenticity verification)
+- **`SHA256SUMS.<signer>.asc`** — Detached OpenPGP signature(s) over the manifest (authenticity verification), when a signing key is configured
 
 ## Signing Approach
 
@@ -22,11 +22,19 @@ The system signs a single `SHA256SUMS` manifest that covers every platform artif
 - **Scalability** — Multiple signers can each attach their signature file (`SHA256SUMS.<signer>.asc`)
 - **Standard verification** — Well-understood verification flow using standard tools
 
-The signing keys are **individual employees' personal keys**, never a shared "project key". Each authorized signer maintains their own key pair, and the public keys are published in the project repository.
+The design calls for **each signer's own key**, never a shared "project key". Each authorized signer keeps their own key pair, and the public keys are published in [`release-keys/`](../../release-keys/README.md).
+
+## Current State
+
+- **No real key yet.** The only key in `release-keys/` is `test-signer.asc`, a test key. It must be replaced by real signer keys before production.
+- **Signing is optional in CI.** The release workflow signs with the `PGP_PRIVATE_KEY` / `PGP_PASSPHRASE` secrets and the `PGP_SIGNER_ID` variable. If the key secret is not set, it publishes `SHA256SUMS` without a signature and logs a warning.
+- **Platform signing is not set up.** macOS builds are signed ad-hoc and not notarized. Developer ID signing and notarization require credentials from Alpen.
+
+To add a signer, follow [`release-keys/README.md`](../../release-keys/README.md).
 
 ## Multi-Signer Support
 
-The release infrastructure supports multiple signature files without collision. When multiple employees sign a release, each attaches their detached signature, allowing users to verify that the release was approved by multiple authorized signers.
+File names allow one `SHA256SUMS.<signer>.asc` per signer, so several signatures can sit side by side. CI produces one signature, with the key in its secrets. Further signers verify the release and attach their own signature by hand. Users can then check that the release was approved by several authorized signers.
 
 ## Verification
 

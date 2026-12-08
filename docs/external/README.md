@@ -4,14 +4,21 @@ This directory contains client-facing deliverables for the Strata Multisig appli
 
 ## Document Index
 
+### Handoff
+
+| Document | Description | PRD Reference |
+|----------|-------------|---------------|
+| [Handoff](./handoff.md) | State at v0.5.0-rc.1, scope and limitations, deployment, release signing, security posture, and ownership to transfer | — |
+
 ### Getting Started
 
 | Document | Description | PRD Reference |
 |----------|-------------|---------------|
 | [Setup Guide](./setup-guide.md) | Installation, first-run setup, and configuration | PRD §1.4 |
-| [Local Dev Smoke Test Guide](./local-dev-smoke-test-guide.md) | Beginner-friendly, end-to-end walkthrough to run the full app from source and complete a governance action on a local regtest network | PRD §1.4 |
+| [Local Dev Smoke Test Guide](./local-dev-smoke-test-guide.md) | Beginner-friendly, end-to-end walkthrough to run the release build and complete a governance action on a local regtest network | PRD §1.4 |
+| [Admin Block Payout guide](../payout-admin/guide.md) | Verify a false-claim report and sign a block payouts transaction with Ledger on regtest | PRD 05/06/07 |
 | [Hardware Wallet Compatibility Matrix](./hardware-wallet-matrix.md) | Supported devices and requirements | PRD §3.2 |
-| [Verifying What You Sign](./verifying-what-you-sign.md) | What each hardware signer displays, the canonical message format, and how to check the SHA-256 yourself | Issue #402 |
+| [Verifying What You Sign](./verifying-what-you-sign.md) | What each hardware signer displays, the canonical message format, and how to check the SHA-256 yourself | — |
 
 ### Architecture and Design
 
@@ -20,7 +27,9 @@ This directory contains client-facing deliverables for the Strata Multisig appli
 | [Architecture Overview](./architecture-overview.md) | System design, components, and data flow | Proposal §Technical Approach |
 | [API Reference](./api-reference.md) | Backend API endpoints and authentication | Backend PRD §3-§4 |
 | [Protocol Research and Integration Assessment](./research-assessment.md) | Protocol integration, update types, and technical assessment | Proposal §Deliverables |
-| [Proposal Lifecycle States](./proposal-lifecycle-states.md) | Every proposal and broadcast state, what each means, and when the Send button appears | Issue #432 |
+| [Proposal Lifecycle States](./proposal-lifecycle-states.md) | Every proposal and broadcast state, what each means, and when the Send button appears | — |
+| [Backend Deployment Guide](./backend-deployment-guide.md) | Deploying the orchestrator, its dependencies and environment variables | — |
+| [Alpen Protocol Dependencies and Upgrades](./alpen-protocol-dependencies.md) | Alpen crates used, where their versions are pinned, and how to upgrade to a new ASM release | ADR-001 |
 
 ### Build and Release
 
@@ -45,7 +54,7 @@ All external documents follow these principles:
 1. **PRD Traceability** — Each document references the specific PRD requirement or proposal deliverable it satisfies
 2. **Client-Focused** — Written for a technical audience at Alpen Labs
 3. **Self-Contained** — Each document can be read independently without requiring access to internal development documentation
-4. **Current Scope** — Documentation reflects the current implementation status. Some features (e.g., Alpen Administrator VK update enactment detection) are planned for later phases — see [Architecture Overview](./architecture-overview.md) limitations and open items described there.
+4. **Current Scope** — Documentation reflects the current implementation status. The [Handoff](./handoff.md#2-scope-and-limitations) describes the delivered scope and limitations.
 5. **No Internal References** — No references to internal development phases, tracking codes, or working documents
 
 ## Quick Start
@@ -69,7 +78,7 @@ Before using any release:
 
 For issues, questions, or feedback:
 
-- **GitHub Issues:** [https://github.com/wakeuplabs-io/alpen-multisig/issues](https://github.com/wakeuplabs-io/alpen-multisig/issues)
+- **GitHub Issues:** [https://github.com/alpenlabs/alpen-multisig/issues](https://github.com/alpenlabs/alpen-multisig/issues)
 - **Documentation:** This directory provides documentation for the delivered scope of the system
 
 ## Document Maintenance

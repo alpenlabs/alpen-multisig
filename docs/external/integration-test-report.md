@@ -4,185 +4,160 @@
 
 ## Overview
 
-The Strata Multisig application includes a comprehensive integration test suite that validates the complete signing and proposal flow across all supported update types and multisig roles. The tests exercise real cryptographic operations, protocol encoding, and end-to-end coordination between the desktop application and orchestrator backend.
+Strata Multisig is tested at four levels:
+
+- **Rust unit tests** in the backend, desktop shell and `payout-admin-core`.
+- **Protocol integration tests** that run the real Alpen/Strata crates against a regtest Bitcoin node and the ASM.
+- **Frontend unit tests.**
+- **WebDriver end-to-end specs** that drive the real Tauri binary against the local Docker stack.
+
+The first three levels run in CI for code changes targeting `main` or `develop`. WebDriver runs on demand.
+
+This report reflects the code at v0.5.0-rc.1. Counts are test functions in the source; run the commands under [Running tests locally](#running-tests-locally) to get current results.
 
 ## Test Environment
 
-> **Scope note:** The Rust workspace suite below validates protocol and coordination layers. It does **not** cover all PRD update types, full E2E WebDriver desktop flows, or physical hardware on every CI run. See [Limitations](#known-limitations) and the [compatibility matrix](./hardware-wallet-matrix.md).
-
 | Component | Configuration |
 |-----------|---------------|
-| **Language** | Rust (nightly toolchain) |
-| **Test Framework** | Cargo test + custom integration harness |
-| **Protocol Crates** | `strata-asm-txs-admin`, `strata-crypto`, `strata-asm-params` |
-| **Network** | Testnet (regtest mode for local testing) |
-| **Hardware Wallets** | Trezor emulator, Ledger emulator (CI/dev); physical Trezor/Ledger for manual QA — see [Hardware Wallet Compatibility Matrix](./hardware-wallet-matrix.md) |
+| **Language** | Rust (nightly, pinned in `rust-toolchain.toml`), TypeScript |
+| **Test frameworks** | `cargo test`; Node scripts for frontend unit tests; WebdriverIO + `tauri-driver` for end-to-end |
+| **Protocol crates** | `strata-asm-*` from `alpenlabs/asm` at `v0.5.0-rc.1`, see [Alpen Protocol Dependencies](./alpen-protocol-dependencies.md) |
+| **Network** | Local regtest (`bitcoind`); no public testnet |
+| **Hardware wallets** | Not used in CI. Manual QA specs (`*.qa.js`) run against the Trezor emulator, Ledger Speculos, or physical devices; see [Hardware Wallet Compatibility Matrix](./hardware-wallet-matrix.md) |
 
-## Test Coverage
+## Test Inventory
 
-### Admin Subprotocol Flow
+| Suite | Location | Tests | Runs in CI |
+|-------|----------|-------|------------|
+| Backend unit + route tests | `orchestrator-be` | 227 (9 `#[ignore]`) | Yes |
+| Backend Postgres / regtest integration | `orchestrator-be` (the ignored `postgres_*` / `regtest_*` tests) | 9 | Yes, as a separate step |
+| Desktop shell unit tests | `desktop-app/src-tauri` | 555 (3 `#[ignore]`) | Yes |
+| Admin Block Payout core | `payout-admin-core` | 53 | Yes |
+| Integration tests | `e2e-tests/tests` | 24 in 13 files | Yes, except the ignored Admin Block Payout Docker regtest test |
+| Frontend unit and contract tests | `desktop-app/src/**/*.test.ts(x)` | 102 files | Yes (`npm run test:unit`) |
+| WebDriver end-to-end | `desktop-app/e2e-webdriver/test/specs/*.e2e.js` | 12 specs | Manual dispatch runs 6 |
+| WebDriver manual QA (hardware / emulator) | `desktop-app/e2e-webdriver/test/specs/*.qa.js` | 7 specs | No, run by hand |
 
-Tests the complete admin action flow against real Alpen/Strata protocol crates:
+### Protocol integration (`e2e-tests`)
 
-1. **Key Generation** — Generate signer keys for testing
-2. **Action Construction** — Build `MultisigAction` with proper SSZ encoding
-3. **Sighash Computation** — Compute SPS-65 tagged sighash
-4. **Signature Creation** — ECDSA sign with threshold signatures
-5. **Transaction Construction** — Build Bitcoin transaction with SPS-50 OP_RETURN + SPS-51 witness envelope
-6. **Signature Verification** — Parse transaction back and verify threshold signatures
+The governance tests build real `MultisigAction` payloads, sign them, embed them in commit/reveal transactions (SPS-50 header + SPS-51 envelope) and check the ASM's verdict:
 
-**Coverage:**
-- All supported `AdminTxType` variants
-- Multiple signer configurations (2-of-3, 3-of-5, etc.)
-- Sequence number validation
-- Replay protection
+| File | What it covers |
+|------|----------------|
+| `e2e_admin_subprotocol.rs`, `e2e_admin_commit_reveal.rs` | Encoding, signing and commit/reveal construction for admin actions |
+| `e2e_propose_sign.rs`, `e2e_proposal_lifecycle.rs` | Proposal creation, signature collection and lifecycle |
+| `e2e_signer_update_enacted_light.rs` | Strata Admin signer update through enactment |
+| `e2e_vk_update_enacted.rs` | Strata Admin verification key update through enactment |
+| `e2e_enactment_predicate.rs` | The enactment check the orchestrator uses |
+| `e2e_cancel_proposal.rs` | Cancel of a queued update |
+| `e2e_defcon_probe.rs` | Defcon 1 and Defcon 3, including a Defcon 3 canceled inside its window |
+| `e2e_council_rotation.rs` | Security Council signer update |
+| `e2e_safe_harbor_address.rs` | Safe Harbor address update |
+| `payout_admin_regtest_seed.rs` | ASM history decoding and an opt-in regtest with Electrum, software signers and the coordinator using memory and Postgres |
+| `e2e_harness_hello_world.rs` | Harness smoke test |
 
-### Desktop-Orchestrator Integration
+### WebDriver end-to-end (`*.e2e.js`)
 
-Tests the coordination flow between the desktop application and orchestrator backend:
+Driven against the real Tauri binary and the local Docker stack, signing with test mnemonics:
 
-1. **Proposal Creation** — Desktop creates proposal via HTTP API
-2. **Proposal Retrieval** — Fetch proposal details and quorum status
-3. **Signature Collection** — Multiple signers approve the proposal
-4. **Quorum Detection** — Verify threshold is reached
-5. **Signature Verification** — Validate all collected signatures
+- **Login and wallet:** wallet connection and login (`wallet-smoke`), Admin Wallet panel, fee bump.
+- **Proposal flow:** create a signer update, co-sign to quorum, send the commit/reveal pair.
+- **Defcon 1 creation.**
+- **Admin ID:** verification certificate and the single source of the Admin ID.
+- **Signing and wallet UI:** clipboard copy, that no passphrase field exists, that the raw sighash is never shown.
 
-**Coverage:**
-- Create → Get → Approve → Get → Verify flow
-- Multiple concurrent signers
-- Authority isolation (signers cannot access other authorities' proposals)
-- Duplicate signature rejection
-- Invalid signature handling
+The manual `*.qa.js` specs cover hardware wallets: Ledger and Trezor login, Admin ID certificate, passphrase wallet choice and refusal, and Trezor Safe 7 pairing.
 
-### Update Type Coverage
+## Update Type Coverage
 
-| Update Type | Authority | Test Status |
-|-------------|-----------|-------------|
-| Strata Administrator Signer update | Strata Admin | **Covered** |
-| Strata verification key update | Strata Admin | **Covered** |
-| Operator update | Strata Admin | **Covered** |
-| Sequencer Manager Signer update | Sequencer Manager | **Covered** |
-| Sequencer update | Sequencer Manager | **Covered** |
-| Cancel action | Admin / Sequencer Manager | **Covered** |
-| Alpen Administrator Signer update | Alpen Admin | **Covered** |
-| Alpen Administrator VK update | Alpen Admin | Not yet supported (enactment detection pending) |
-| Defcon 1 | Security Council | **Covered** |
-| Defcon 3, and its cancel | Security Council | **Covered** |
-| Security Council signer update | Strata Admin | **Covered** |
-| Safe Harbor address update | Strata Admin | **Covered** |
-| block_payout | Payout Admin | Separate test suite (Bitcoin-native flow) |
+| Update type | Authority | Protocol integration (`e2e-tests`) | Notes |
+|-------------|-----------|------------------------------------|-------|
+| Signer update | Strata Admin | **Yes**, through enactment | Also WebDriver |
+| Verification key update (`OlStfVk`) | Strata Admin | **Yes**, through enactment | |
+| Security Council signer update | Strata Admin | **Yes** | |
+| Safe Harbor address update | Strata Admin | **Yes** | |
+| Operator update | Strata Admin | No | Covered by unit/codec tests only |
+| Signer update | Sequencer Manager | No | Covered by unit/codec tests only |
+| Sequencer update | Sequencer Manager | No | Covered by unit/codec tests only |
+| Signer update | Alpen Admin | No | Covered by unit/codec tests only |
+| Verification key update (`EeStfVk`) | Alpen Admin | No | Encoding and enactment detection are implemented; no end-to-end test |
+| Cancel | Any authority with queued updates | **Yes** | |
+| Defcon 1 | Security Council | **Yes** | Also WebDriver (creation) |
+| Defcon 3 and its cancel | Security Council | **Yes** | |
+| Block payouts transaction | Admin Block Payout | Yes, separate Bitcoin flow | Opt-in Docker regtest plus core and coordinator tests |
+
+"Unit/codec tests only" means the action is built, encoded and decoded in the desktop and backend unit tests, but no test runs it against the ASM through enactment. Those unit tests were not audited case by case.
 
 ### Multisig Role Coverage
 
-| Authority | Test Coverage | Notes |
-|-----------|---------------|-------|
-| **Strata Administrator** | Full | All supported update types tested |
-| **Strata Sequencer Manager** | Full | Immediate execution path tested |
-| **Alpen Administrator** | Partial | Signer updates supported; VK update pending enactment detection |
-| **Security Council** | Full | Defcon 1 and Defcon 3 against a regtest ASM, including a Defcon 3 cancelled inside its window |
-| **Payout Administrator** | Separate | `block_payout` has dedicated test suite |
-
-## Test Results
-
-> **Note:** Counts below are **unit-test pass snapshots**, not PRD feature completeness.
-> To reproduce: `cargo test --workspace` from a clean checkout on the release tag (or current `develop`).
-
-### Unit Tests
-
-| Component | Tests | Passed | Failed | Pass rate |
-|-----------|-------|--------|--------|-----------|
-| Backend domain | 24 | 24 | 0 | 100% |
-| Backend handlers | 18 | 18 | 0 | 100% |
-| Desktop signing | 13 | 13 | 0 | 100% |
-| Desktop application | 7 | 7 | 0 | 100% |
-| Action codec | 12 | 12 | 0 | 100% |
-| **Total** | **74** | **74** | **0** | **100%** |
-
-### Integration Tests
-
-| Test Suite | Scenarios | Passed | Failed |
-|------------|-----------|--------|--------|
-| Admin subprotocol flow | 15 | 15 | 0 |
-| Desktop-orchestrator coordination | 8 | 8 | 0 |
-| Hardware wallet signing | 6 | 6 | 0 |
-| **Total** | **29** | **29** | **0** |
-
-### End-to-End Tests
-
-| Flow | Status | Notes |
-|------|--------|-------|
-| Wallet connection | **Pass** | Trezor and Ledger emulators |
-| Address selection | **Pass** | First 20 addresses on derivation path |
-| Multisig selection | **Pass** | All five authorities |
-| Authentication | **Pass** | Nonce signing and session creation |
-| Proposal creation | **Pass** | All supported update types |
-| Signature collection | **Pass** | Multi-signer coordination |
-| Quorum detection | **Pass** | Automatic threshold verification |
-| Transaction broadcast | **Pass** | Commit/reveal flow |
+| Authority | Coverage | Notes |
+|-----------|----------|-------|
+| **Strata Administrator** | Most update types end to end | Operator update by unit tests only |
+| **Security Council** | Full | Defcon 1 and Defcon 3 against a regtest ASM |
+| **Strata Sequencer Manager** | Unit tests only | No end-to-end test of its immediate-execution path |
+| **Alpen Administrator** | Unit tests only | Both update types are implemented; neither has an end-to-end test |
+| **Admin Block Payout** | Core, coordinator and regtest | Software test keys in the regtest. Ledger steps are in the [tester guide](../payout-admin/guide.md). |
 
 ## Test Execution
 
 ### Running Tests Locally
 
 ```bash
-# Run all tests
+# All Rust tests
 cargo test --workspace
 
-# Run backend tests only
+# Backend only
 cargo test -p orchestrator-be
 
-# Run desktop tests only
+# Backend Postgres / regtest integration (needs Postgres and bitcoind, as in CI)
+cargo test -p orchestrator-be -- --ignored postgres_ regtest_
+
+# Desktop shell only
 cargo test -p desktop-app
 
-# Run integration tests
-cargo test -p e2e-tests
+# Protocol integration tests
+cargo test -p alpen-multisig-e2e-tests
 
-# Run specific test
+# A single test
 cargo test -p orchestrator-be -- test_name
+
+# Frontend unit tests
+npm run test:unit --workspace desktop-app
+
+# WebDriver end-to-end (Linux, local Docker stack); see scripts/README.md
+./scripts/run-e2e.sh --clean --stop-after
 ```
 
 ### CI Pipeline
 
-All tests run automatically on every pull request and push to the `develop` branch:
+`.github/workflows/ci.yml` detects changed paths on pull requests and pushes to `develop` and `main`. Rust and frontend jobs run for paths covered by the code filter:
 
-- **Rust tests:** Lint, build, and test all workspace crates
-- **Frontend tests:** Lint, format check, and build
-- **Integration tests:** End-to-end flows with emulated hardware wallets
+- **Rust:** `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace` (including `e2e-tests` against a regtest `bitcoind`), the orchestrator's Postgres/regtest integration tests, and a release-profile check.
+- **Frontend:** `npm audit`, Prettier, ESLint, unit and contract tests, and the production build.
+
+`.github/workflows/e2e.yml` runs the WebDriver suite. It is started by hand (`workflow_dispatch`), not on push or pull request, because a full run takes about 40–55 minutes.
+
+`.github/workflows/release.yml` runs `cargo audit` and `cargo deny` before building a release.
 
 ### Test Data
 
-Tests use deterministic test vectors for:
-- Signer keys (derived from fixed seeds)
-- Action payloads (pre-computed SSZ encodings)
-- Expected sighashes (verified against protocol specification)
-- Expected signatures (cross-verified with multiple implementations)
+Tests use deterministic test vectors:
+
+- Signer keys derived from fixed test seeds.
+- Pre-computed SSZ encodings of action payloads.
+- Expected signing messages checked against the ASM crates.
+- Fixed ASM parameters for the regtest chain.
 
 ## Known Limitations
 
-1. **Hardware wallet testing** — Uses emulators rather than physical devices
-2. **Network conditions** — Tests run on local regtest, not public testnet
-3. **Concurrency** — Limited testing of simultaneous multi-signer operations
-4. **Error injection** — Network failures and malformed inputs need expanded coverage
-
-## Continuous Testing
-
-The test suite runs continuously as part of the CI/CD pipeline:
-
-- **On pull request:** Full test suite must pass before merge
-- **On merge to develop:** Integration tests run against latest code
-- **On release tag:** Full regression suite with release artifacts
-
-## Test Maintenance
-
-Tests are maintained alongside the code they validate:
-
-- New features require corresponding test coverage
-- Bug fixes include regression tests
-- Protocol updates trigger test vector regeneration
-- Hardware wallet firmware updates require re-validation
+1. **No hardware wallets in CI.** Hardware flows are covered by manual QA specs and manual testing.
+2. **WebDriver is not automatic.** Regressions in the full desktop flow are caught only when the suite is run by hand.
+3. **Regtest only.** There is no public testnet run.
+4. **Uneven end-to-end coverage.** Sequencer Manager and Alpen Admin actions have no end-to-end test (see [Update Type Coverage](#update-type-coverage)).
 
 ## Related Documents
 
 - [Architecture Overview](./architecture-overview.md) — System design and component boundaries
-- [API Reference](./api-reference.md) — Backend API tested by integration suite
+- [API Reference](./api-reference.md) — Backend API
 - [Research Assessment](./research-assessment.md) — Protocol integration details
+- [`scripts/README.md`](../../scripts/README.md) — Running the WebDriver suite locally

@@ -7,6 +7,7 @@ Helper scripts for development and testing of the Strata Multisig project.
 - [Local Docker Stack](#local-docker-stack) — Full stack via Docker Compose
 - [Fee Estimation Data Generator](#fee-estimation-data-generator) — Populate regtest for fee estimation
 - [WebDriver E2E Tests](#webdriver-e2e-tests) — Full UI test suite on real Tauri binary
+- [Trezor emulator setup](#trezor-emulator-setup) — Prerequisites and `config.json`
 - [Bitcoin regtest node](#bitcoin-regtest-node) — Standalone bitcoind for ASM runner
 - [ASM Runner](#asm-runner) — Strata ASM binary
 - [Trezor emulator](#trezor-emulator) — Emulated Trezor device
@@ -16,9 +17,9 @@ Helper scripts for development and testing of the Strata Multisig project.
 
 ## Local Docker Stack
 
-Manages a complete local development stack via Docker Compose: Bitcoin, ASM, PostgreSQL, Orchestrator, and Regtest Dev API.
+Manages a complete local development stack via Docker Compose: Bitcoin, Electrum, ASM, PostgreSQL, Orchestrator, and Regtest Dev API.
 
-**Compose file:** `staging/docker-compose.local.yml`
+**Compose file:** `staging/docker-compose.local.yml`. The Bitcoin entrypoint runs `bitcoind` as a child process and forwards shutdown signals to it.
 
 ### Prerequisites
 
@@ -45,11 +46,11 @@ Manages a complete local development stack via Docker Compose: Bitcoin, ASM, Pos
 
 | Flag | Description |
 |---|---|
-| `--clean` | Remove `bitcoin-data` and `asm-data` volumes before starting |
+| `--clean` | Remove all stack volumes (`bitcoin-data`, `asm-data`, `electrs-data`) and the generated `scripts/asm-params.json` before starting |
 | `--orchestrator` | With `--clean`: also prune orchestrator Docker build cache |
 | `--regtest-dev-api` | With `--clean`: also prune regtest-dev-api Docker build cache |
 | `--no-build` | Use existing Docker images (skip build) |
-| `--no-orchestrator` | Don't start orchestrator container (for local `cargo run -p orchestrator-be`) |
+| `--no-orchestrator` | Start only `postgres`, `asm`, `bitcoin` and `regtest-dev-api` (for local `cargo run -p orchestrator-be`). `electrs` is not started, so wallet sync does not work. |
 | `--stop` | Stop all containers |
 | `--status` | Show container status |
 | `-h` | Show help |
@@ -61,7 +62,7 @@ Manages a complete local development stack via Docker Compose: Bitcoin, ASM, Pos
 | `bitcoin` | 18443 | Bitcoin Core regtest RPC |
 | `electrs` | 60401 | Electrum indexer (wallet sync — R2) |
 | `asm` | 8080 | Strata ASM runner admin RPC |
-| `postgres` | 5432 | PostgreSQL database |
+| `postgres` | — | PostgreSQL database (internal Docker network only, not published to the host) |
 | `orchestrator` | 3000 | Backend API (skipped with `--no-orchestrator`) |
 | `regtest-dev-api` | 3001 | Mining/faucet helper |
 
@@ -90,8 +91,9 @@ electrs runs alongside bitcoind and exposes the Electrum protocol on port **6040
 # Terminal 1: start stack without orchestrator
 ./scripts/local-stack.sh --no-orchestrator
 
-# Terminal 2: run orchestrator from source
-cargo run -p orchestrator-be
+# Terminal 2: run orchestrator from source (in-memory storage: the stack's
+# Postgres is not reachable from the host)
+BITCOIN_RPC_USER=user BITCOIN_RPC_PASS=password cargo run -p orchestrator-be
 
 # Terminal 3: (optional) watch logs
 docker compose -f staging/docker-compose.local.yml logs -f
@@ -102,9 +104,9 @@ docker compose -f staging/docker-compose.local.yml logs -f
 ./scripts/local-stack.sh --clean --orchestrator
 ```
 
-### Local helpers (no stack needed)
+### Local helpers
 
-These commands work against the regtest-dev-api running in Docker:
+These commands need the stack running; they call the `regtest-dev-api` container:
 
 ```bash
 # Mine blocks
@@ -114,7 +116,7 @@ These commands work against the regtest-dev-api running in Docker:
 ./scripts/local-stack.sh --fund bcrt1q... 0.5
 
 # Mine 1 block
-./scripts/local-stack.sh --mine
+./scripts/local-stack.sh --mine 1
 ```
 
 ### Endpoints
@@ -237,7 +239,7 @@ End-to-end UI tests for the Tauri desktop app using WebdriverIO + `tauri-driver`
 | Requirement | How |
 |---|---|
 | Docker + Docker Compose | Already installed |
-| Node 18+ | `nvm install 18` |
+| Node version in `.nvmrc` | From the repository root, `nvm install` |
 | `tauri-driver` | `cargo install tauri-driver --locked` |
 | `WebKitWebDriver` | `sudo apt install webkit2gtk-driver` |
 | Graphical session | Run from desktop (not SSH-only) |
@@ -245,7 +247,7 @@ End-to-end UI tests for the Tauri desktop app using WebdriverIO + `tauri-driver`
 ### Quick Start
 
 ```bash
-# Full run: clean stack → build Tauri → run all 4 e2e specs → stop stack
+# Full run: clean stack → build Tauri → run all 6 e2e specs → stop stack
 ./scripts/run-e2e.sh --clean --stop-after
 ```
 
@@ -276,16 +278,21 @@ End-to-end UI tests for the Tauri desktop app using WebdriverIO + `tauri-driver`
 ./scripts/run-e2e.sh --skip-stack --skip-tauri-build
 ```
 
-### Test Suite (4 specs, run in dependency order)
+### Test Suite (6 specs, run in dependency order)
 
 | # | Test | Purpose |
 |---|---|---|
 | 1 | `wallet-smoke` | Login with mnemonic → reach `/proposals` |
-| 2 | `proposal-add-signer` | Create signer-update proposal + sign |
-| 3 | `proposal-co-sign-mnemonic` | Co-sign with second mnemonic (quorum) |
-| 4 | `proposal-broadcast-quorum` | Broadcast proposal → commit→reveal→confirmed |
+| 2 | `admin-wallet-panel` | Admin Wallet panel lifecycle (independent) |
+| 3 | `fee-bump` | Wallet panel balance flow (independent) |
+| 4 | `proposal-add-signer` | Create signer-update proposal + sign |
+| 5 | `proposal-co-sign-mnemonic` | Co-sign with second mnemonic (quorum) |
+| 6 | `proposal-broadcast-quorum` | Send proposal → commit→reveal→confirmed |
 
-Specs 2–4 are sequential: each depends on the previous one's state.
+Specs 4–6 are sequential: each depends on the previous one's state.
+
+> `run-e2e.sh` **overwrites** `desktop-app/.env` with the local stack values, and creates
+> `orchestrator-be/.env` if it does not exist. Back up your own `desktop-app/.env` first.
 
 ### Individual Specs (manual)
 
@@ -297,6 +304,8 @@ cd ../ && npm run tauri build -- --debug --no-bundle && cd e2e-webdriver
 
 # Run a single spec (skip Tauri rebuild)
 SKIP_E2E_BUILD=1 npx wdio run wdio.conf.js --spec ./test/specs/wallet-smoke.e2e.js
+SKIP_E2E_BUILD=1 npx wdio run wdio.conf.js --spec ./test/specs/admin-wallet-panel.e2e.js
+SKIP_E2E_BUILD=1 npx wdio run wdio.conf.js --spec ./test/specs/fee-bump.e2e.js
 SKIP_E2E_BUILD=1 npx wdio run wdio.conf.js --spec ./test/specs/proposal-add-signer.e2e.js
 SKIP_E2E_BUILD=1 npx wdio run wdio.conf.js --spec ./test/specs/proposal-co-sign-mnemonic.e2e.js
 SKIP_E2E_BUILD=1 npx wdio run wdio.conf.js --spec ./test/specs/proposal-broadcast-quorum.e2e.js
@@ -314,18 +323,18 @@ SKIP_E2E_BUILD=1 npx wdio run wdio.conf.js --spec ./test/specs/proposal-broadcas
 
 ---
 
-## Bitcoin regtest node
+## Trezor emulator setup
 
-## Prerequisites
+### Prerequisites
 
-- `bitcoind` / `bitcoin-cli` in PATH
 - `trezord-go` in PATH (Trezor Bridge)
 - `uv` (Python package manager used by the Trezor firmware repo)
+- `python3` (the scripts use it to read `config.json`)
 - A local clone of [`trezor-firmware`](https://github.com/trezor/trezor-firmware)
 
-## Configuration
+### Configuration
 
-[`config.json`](config.json) is read by the Trezor scripts. Copy and edit it before first use:
+`scripts/config.json` is read by the Trezor scripts. It is gitignored and there is no template, so create it before first use:
 
 | Key | Description |
 |---|---|
@@ -333,6 +342,7 @@ SKIP_E2E_BUILD=1 npx wdio run wdio.conf.js --spec ./test/specs/proposal-broadcas
 | `mnemonic` | BIP-39 mnemonic loaded into the emulator |
 | `trezor_port` | UDP port for the emulator (default: `21324`) |
 | `trezor_model` | Emulator model code (default: `T2B1`). See table below. |
+| `trezor_passphrase` | `"true"` to enable passphrase entry on the emulator (default: off) |
 
 **Supported model codes:**
 
@@ -354,6 +364,8 @@ SKIP_E2E_BUILD=1 npx wdio run wdio.conf.js --spec ./test/specs/proposal-broadcas
 ---
 
 ## Bitcoin regtest node
+
+Standalone `bitcoind` for running the ASM runner outside Docker. Requires `bitcoind` / `bitcoin-cli` in PATH. It uses port 18443, like the Docker stack, so stop the stack first (`./scripts/local-stack.sh --stop`).
 
 ### Start
 
@@ -380,7 +392,7 @@ Starts `bitcoind` in regtest mode with RPC and ZMQ settings that match `asm-conf
 
 ### Mine blocks
 
-Use this to advance the chain (e.g. reach the genesis height of 101, or confirm transactions):
+With a Bitcoin Core wallet loaded, use this to advance the chain (e.g. reach the genesis height of 101, or confirm transactions):
 
 ```bash
 bitcoin-cli -regtest -datadir="$HOME/.bitcoin/asm-runner-regtest" \
@@ -393,23 +405,17 @@ bitcoin-cli -regtest -datadir="$HOME/.bitcoin/asm-runner-regtest" \
 
 ## ASM Runner
 
-The ASM Runner is an external binary (not part of this repo). It reads `asm-config.toml` and `asm-params.json` from the `scripts/` directory.
+The ASM runner lives in the `asm/` git submodule (`git submodule update --init asm`). That submodule is not a member of this Cargo workspace, so build and run it with `--manifest-path asm/Cargo.toml`.
 
-### Run with default config
-
-```bash
-cargo run --bin strata-asm-runner
-```
-
-### Run with explicit config files
+It needs a params file for your chain. `scripts/asm-params.json` is gitignored: `local-stack.sh` writes it for the Docker chain only. For the standalone node, copy `scripts/asm-params.example.json` and set `anchor.block.blkid` to the hash of block 101 (`bitcoin-cli … getblockhash 101`).
 
 ```bash
-cargo run --bin strata-asm-runner -- \
-  --config ../scripts/asm-config.toml \
-  --params ../scripts/asm-params.json
+cp scripts/asm-params.example.json scripts/asm-params.standalone.json
+# edit anchor.block.blkid, then:
+cargo run --release --bin strata-asm-runner --manifest-path asm/Cargo.toml -- \
+  --config scripts/asm-config.toml \
+  --params scripts/asm-params.standalone.json
 ```
-
-> Paths are relative to the crate root where the binary lives. Adjust as needed.
 
 ---
 
@@ -425,7 +431,7 @@ Reads `trezor_repo` and `mnemonic` from `config.json`, then:
 
 1. Kills any existing emulator processes
 2. Starts `trezord-go` (bridge)
-3. Starts the T2B1 emulator via `emu.py`
+3. Starts the selected emulator (T2B1 by default) via `emu.py`
 4. Loads the mnemonic and PIN (`1234`) into the device
 
 #### Options
@@ -512,26 +518,28 @@ With `LEDGER_SPECULOS_AUTO_APPROVE=0` you must approve the transaction yourself 
 
 ### Physical Ledger device
 
-Leave `LEDGER_SPECULOS_URL` commented out. Connect the device via USB, unlock it, and open the **Bitcoin** app before connecting from the desktop app.
+Leave `LEDGER_SPECULOS_URL` commented out. Connect the device via USB, unlock it, and open the **Bitcoin Test** app (2.1.0 or later) before connecting from the desktop app. The **Bitcoin** app is for mainnet only and is rejected on regtest.
 
 ---
 
 ## Typical local dev flow
 
+For most work, `./scripts/local-stack.sh` starts everything. The flow below runs the ASM runner outside Docker instead; stop the Docker stack first.
+
 ```bash
 # 1. Start Bitcoin node
 ./scripts/bitcoind-asm-runner.sh start
 
-# 2. Mine enough blocks to reach genesis height
+# 2. With a Bitcoin Core wallet loaded, mine enough blocks to reach genesis height
 bitcoin-cli -regtest -datadir="$HOME/.bitcoin/asm-runner-regtest" \
   -rpcconnect=127.0.0.1 -rpcport=18443 -rpcuser=user -rpcpassword=password \
   generatetoaddress 101 "$(bitcoin-cli -regtest -datadir="$HOME/.bitcoin/asm-runner-regtest" \
     -rpcconnect=127.0.0.1 -rpcport=18443 -rpcuser=user -rpcpassword=password getnewaddress)"
 
-# 3. Start ASM Runner
-cargo run --bin strata-asm-runner -- \
+# 3. Start ASM Runner (params prepared as in "ASM Runner" above)
+cargo run --release --bin strata-asm-runner --manifest-path asm/Cargo.toml -- \
   --config scripts/asm-config.toml \
-  --params scripts/asm-params.json
+  --params scripts/asm-params.standalone.json
 
 # 4. (Optional) Start Trezor emulator for signing flows
 ./scripts/trezor-up.sh

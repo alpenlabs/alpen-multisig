@@ -14,7 +14,7 @@ Reproducibility is asserted at the layer where the trust actually lives — **th
 |---|---|---|
 | **Tier 1** | `target/release/desktop-app` binary + Vite `dist/` frontend | **Yes — verified, bit-for-bit** |
 | Tier 2 | `.deb` / `.rpm` / AppImage installer wrappers | Partial — wrapper metadata may not be deterministic |
-| Tier 3 | Signed/notarized macOS `.dmg` | **No, by construction** — signing/notarization is non-deterministic; reproduce the unsigned `.app` payload instead |
+| Tier 3 | Signed macOS `.dmg` | **No, by construction** — the code signature is non-deterministic; reproduce the unsigned `.app` payload instead. Today the signature is ad-hoc; with an Apple Developer ID, notarization adds to this |
 
 A verifier rebuilds and compares the **binary** and **frontend** digests. The installer files are covered for integrity by the signed `SHA256SUMS` manifest but are not claimed to be bit-for-bit reproducible.
 
@@ -24,9 +24,9 @@ Three controls make Tier 1 deterministic:
 
 1. **Pinned toolchain & dependencies** — `rust-toolchain.toml` pins the exact `rustc`; `Cargo.lock` and `package-lock.json` pin the full dependency graph; `.nvmrc` pins the exact Node version used for the frontend.
 
-2. **`trim-paths`** — `[profile.release] trim-paths = true` (root `Cargo.toml`) strips absolute build paths (`$HOME`, `$CARGO_HOME`, git/registry dep paths) from the binary, so output does not depend on *where* it was built.
+2. **`trim-paths`** — `[profile.release] trim-paths = true` (root `Cargo.toml`) strips absolute build paths (checkout and dependency paths) from the binary, so output does not depend on *where* it was built.
 
-3. **`SOURCE_DATE_EPOCH`** — set to the release commit's author date, fixing every embedded build timestamp. The release workflow exports it; the verification script below derives the same value from the checked-out commit.
+3. **`SOURCE_DATE_EPOCH`** — set to the release commit's committer timestamp, fixing every embedded build timestamp. The release workflow exports it; the verification script below derives the same value from the checked-out commit.
 
 ## Verifying a Published Release
 
@@ -52,17 +52,17 @@ OK   frontend digest matches the published reference
 
 ### Tying Reproducibility to the Signature
 
-`REPRODUCIBLE-DIGESTS.txt` is one of the files listed in `SHA256SUMS`, which is PGP-signed during the release. Verifying the signature over `SHA256SUMS` and then `sha256sum -c SHA256SUMS` proves the reproducibility reference itself was not tampered with — so a matching local rebuild ties back to a signed anchor.
+`REPRODUCIBLE-DIGESTS.txt` is one of the files listed in `SHA256SUMS`, which is PGP-signed during the release when a signing key is configured (see [Release Signing](./release-signing.md)). Verifying the signature over `SHA256SUMS` and then `sha256sum -c SHA256SUMS` proves the reproducibility reference itself was not tampered with — so a matching local rebuild ties back to a signed anchor.
 
 ## If a Digest Does Not Match
 
 A mismatch means some non-determinism leaked in. Explain it with [`diffoscope`](https://diffoscope.org/) against the published binary:
 
 ```bash
-diffoscope /path/to/published/desktop-app target/release/desktop-app
+diffoscope published/desktop-app target/release/desktop-app
 ```
 
-Common causes: a different toolchain or Node version (re-check `rust-toolchain.toml` / `.nvmrc`), a dirty working tree, or a cross-distro difference in the system `cc`/glibc used for C dependencies — reproducibility is only guaranteed relative to the recorded CI build environment (`ubuntu-latest`).
+Common causes: a different toolchain or Node version (re-check `rust-toolchain.toml` / `.nvmrc`), a dirty working tree, or a cross-distro difference in the system `cc`/glibc used for C dependencies — reproducibility is only guaranteed relative to the recorded CI build environment for the target architecture in `.github/workflows/release.yml`.
 
 ## Known Limits
 

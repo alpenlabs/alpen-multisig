@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 660" width="980" font-family="Helvetica, Arial, sans-serif" role="img" aria-label="Signer desktops sign and broadcast; the backend only coordinates">
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#343a40"/></marker>
+<marker id="dot" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6"><circle cx="5" cy="5" r="4" fill="#343a40"/></marker></defs>
+<rect width="980" height="660" fill="#ffffff"/>
+<text x="24" y="40" font-size="20" font-weight="600" fill="#1e1e1e">Signer desktops sign and broadcast; the backend only coordinates</text>
+<rect x="300" y="60" width="280" height="250" rx="10" fill="none" stroke="#343a40" stroke-dasharray="6 5"/>
+<text x="316" y="84" font-size="14" fill="#343a40">Desktop app (one per signer)</text>
+<polyline points="440,170 440,220" fill="none" stroke="#343a40" stroke-width="2" stroke-linejoin="round" marker-start="url(#dot)" marker-end="url(#ah)"/>
+<polyline points="320,255 240,255" fill="none" stroke="#343a40" stroke-width="2" stroke-linejoin="round" marker-start="url(#dot)" marker-end="url(#ah)"/>
+<polyline points="560,255 700,255" fill="none" stroke="#343a40" stroke-width="2" stroke-linejoin="round" marker-start="url(#dot)" marker-end="url(#ah)"/>
+<polyline points="820,220 820,130" fill="none" stroke="#343a40" stroke-width="2" stroke-linejoin="round" marker-start="url(#dot)" marker-end="url(#ah)"/>
+<polyline points="360,290 360,370 260,370 260,440" fill="none" stroke="#343a40" stroke-width="2" stroke-linejoin="round" marker-start="url(#dot)" marker-end="url(#ah)"/>
+<polyline points="480,290 480,440" fill="none" stroke="#343a40" stroke-width="2" stroke-linejoin="round" marker-start="url(#dot)" marker-end="url(#ah)"/>
+<polyline points="390,290 390,560 800,560 800,510" fill="none" stroke="#343a40" stroke-width="2" stroke-linejoin="round" marker-start="url(#dot)" marker-end="url(#ah)"/>
+<polyline points="740,290 740,370 580,370 580,440" fill="none" stroke="#343a40" stroke-width="2" stroke-linejoin="round" marker-start="url(#dot)" marker-end="url(#ah)"/>
+<polyline points="800,290 800,440" fill="none" stroke="#343a40" stroke-width="2" stroke-linejoin="round" marker-start="url(#dot)" marker-end="url(#ah)"/>
+<rect x="320" y="100" width="240" height="70" rx="10" fill="#e7f5ff" stroke="#1971c2" stroke-width="2"/>
+<text x="440.0" y="131.0" text-anchor="middle" font-size="15" font-weight="600" fill="#1e1e1e">React UI</text>
+<text x="440.0" y="151.0" text-anchor="middle" font-size="13" fill="#495057">proposals, signing, broadcast</text>
+<rect x="320" y="220" width="240" height="70" rx="10" fill="#e7f5ff" stroke="#1971c2" stroke-width="2"/>
+<text x="440.0" y="251.0" text-anchor="middle" font-size="15" font-weight="600" fill="#1e1e1e">Tauri Rust shell</text>
+<text x="440.0" y="271.0" text-anchor="middle" font-size="13" fill="#495057">signing, PSBTs, HTTP client</text>
+<rect x="40" y="220" width="200" height="70" rx="10" fill="#fff4e6" stroke="#e8590c" stroke-width="2"/>
+<text x="140.0" y="251.0" text-anchor="middle" font-size="15" font-weight="600" fill="#1e1e1e">Hardware wallet</text>
+<text x="140.0" y="271.0" text-anchor="middle" font-size="13" fill="#495057">keys never leave it</text>
+<rect x="700" y="220" width="240" height="70" rx="10" fill="#e7f5ff" stroke="#1971c2" stroke-width="2"/>
+<text x="820.0" y="251.0" text-anchor="middle" font-size="15" font-weight="600" fill="#1e1e1e">orchestrator-be</text>
+<text x="820.0" y="271.0" text-anchor="middle" font-size="13" fill="#495057">Axum, port 3000, one instance</text>
+<rect x="700" y="60" width="240" height="70" rx="10" fill="#e7f5ff" stroke="#1971c2" stroke-width="2"/>
+<text x="820.0" y="91.0" text-anchor="middle" font-size="15" font-weight="600" fill="#1e1e1e">PostgreSQL 15+</text>
+<text x="820.0" y="111.0" text-anchor="middle" font-size="13" fill="#495057">proposals and signatures</text>
+<rect x="160" y="440" width="200" height="70" rx="10" fill="#f1f3f5" stroke="#495057" stroke-width="2"/>
+<text x="260.0" y="471.0" text-anchor="middle" font-size="15" font-weight="600" fill="#1e1e1e">Electrum</text>
+<text x="260.0" y="491.0" text-anchor="middle" font-size="13" fill="#495057">fee wallet sync</text>
+<rect x="420" y="440" width="200" height="70" rx="10" fill="#f1f3f5" stroke="#495057" stroke-width="2"/>
+<text x="520.0" y="471.0" text-anchor="middle" font-size="15" font-weight="600" fill="#1e1e1e">Bitcoin Core</text>
+<text x="520.0" y="491.0" text-anchor="middle" font-size="13" fill="#495057">mainnet, txindex=1</text>
+<rect x="700" y="440" width="200" height="70" rx="10" fill="#f1f3f5" stroke="#495057" stroke-width="2"/>
+<text x="800.0" y="471.0" text-anchor="middle" font-size="15" font-weight="600" fill="#1e1e1e">ASM runner</text>
+<text x="800.0" y="491.0" text-anchor="middle" font-size="13" fill="#495057">governance state</text>
+<text x="448" y="198" font-size="13" fill="#868e96" paint-order="stroke" stroke="#ffffff" stroke-width="4">IPC</text>
+<text x="262" y="247" font-size="13" fill="#868e96" paint-order="stroke" stroke="#ffffff" stroke-width="4">USB</text>
+<text x="604" y="247" font-size="13" fill="#868e96" paint-order="stroke" stroke="#ffffff" stroke-width="4">HTTP(S)</text>
+<text x="488" y="400" font-size="13" fill="#868e96" paint-order="stroke" stroke="#ffffff" stroke-width="4">broadcast</text>
+<text x="560" y="552" font-size="13" fill="#868e96" paint-order="stroke" stroke="#ffffff" stroke-width="4">read state</text>
+<text x="620" y="362" font-size="13" fill="#868e96" paint-order="stroke" stroke="#ffffff" stroke-width="4">read-only</text>
+<text x="808" y="410" font-size="13" fill="#868e96" paint-order="stroke" stroke="#ffffff" stroke-width="4">read state</text>
+<rect x="24" y="606" width="16" height="16" rx="3" fill="#e7f5ff" stroke="#1971c2" stroke-width="2"/><text x="48" y="619" font-size="13" fill="#343a40">Delivered</text>
+<rect x="143.5" y="606" width="16" height="16" rx="3" fill="#f1f3f5" stroke="#495057" stroke-width="2"/><text x="167.5" y="619" font-size="13" fill="#343a40">Existing infrastructure</text>
+<rect x="368.0" y="606" width="16" height="16" rx="3" fill="#fff4e6" stroke="#e8590c" stroke-width="2"/><text x="392.0" y="619" font-size="13" fill="#343a40">Signer's device</text>
+<text x="24" y="648" font-size="13" fill="#868e96">The orchestrator never signs or broadcasts; signers can broadcast without it (manual fallback).</text></svg>

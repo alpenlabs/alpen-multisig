@@ -2,13 +2,18 @@
 
 **Satisfies: PRD §1.3** — Cryptographic verification of application binary
 
-Every release publishes a `SHA256SUMS` manifest and at least one detached signature
-`SHA256SUMS.<signer>.asc`. Verifying gives you two guarantees:
+Every release publishes a `SHA256SUMS` manifest and, when a signing key is configured in CI, a
+detached signature `SHA256SUMS.<signer>.asc`. Verifying gives you two guarantees:
 
 1. **Integrity** — the file you downloaded is bit-for-bit what the project published
    (via the SHA-256 checksum).
-2. **Authenticity** — the manifest was signed by an authorized Alpen Labs employee
+2. **Authenticity** — the manifest was signed by an authorized release signer
    (via the OpenPGP signature).
+
+> **State at handover.** No production release key is published here. The only key in `release-keys/` is
+> `test-signer.asc`, a test key, and current releases may have no `.asc` file. A signature made with the
+> test key proves nothing about authenticity. Until real signer keys are published, only step 4
+> (integrity against the manifest) applies.
 
 > Verify the **signature on the manifest first**, then check your download against the
 > manifest. Checking a checksum without verifying the signature proves nothing — an
@@ -26,9 +31,9 @@ gpg --import release-keys/*.asc
 
 From the GitHub Release, download:
 
-- the artifact for your platform (`.deb`, `.rpm`, `.AppImage`, or `.dmg`),
+- the artifact for your platform (`.deb`, `.rpm`, `.AppImage` or `.dmg`),
 - `SHA256SUMS`,
-- `SHA256SUMS.<signer>.asc` (one or more).
+- `SHA256SUMS.<signer>.asc` when provided.
 
 Put them in the same directory.
 
@@ -55,6 +60,8 @@ Expect `OK` next to the file you downloaded. `--ignore-missing` lets you check o
 artifact for your platform without downloading the others.
 
 On macOS, use `shasum -a 256 --ignore-missing -c SHA256SUMS`.
+
+The macOS app is not notarized, so Gatekeeper may warn on first launch. That warning is expected and is not a substitute for these checks.
 
 If either step fails, **do not run the binary** — re-download or report it.
 

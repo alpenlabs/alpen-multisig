@@ -4,31 +4,29 @@
 
 ## Overview
 
-This document summarizes the security review conducted on the Strata Multisig application, focusing on the signing integration layer and authentication flow. The review covered code analysis, threat modeling, and validation of security controls.
+This document summarizes the internal security review of the Strata Multisig application. The review focused on the signing integration layer and the authentication flow, and covered code analysis, threat modeling and validation of security controls. The implementation notes below reflect v0.5.0-rc.1. The working threat model is in [`docs/operations/threat-model.md`](../operations/threat-model.md).
 
 ## Review Scope
 
 ### Components Reviewed
 
 1. **Signing Integration Layer**
-   - SPS-65 sighash computation
-   - ECDSA signature generation and verification
+   - The ASM signing message (`SigningMessage::for_action`) and Bitcoin message signing (`signMessage`, BIP-137)
    - Hardware wallet integration (Trezor/Ledger)
-   - Transaction construction and encoding
+   - Commit/reveal transaction construction and encoding (SPS-50/51)
 
 2. **Authentication Flow**
-   - Ephemeral session key model
-   - Challenge-response authentication
-   - Authority-scoped access control
+   - Challenge-response sign-in with the signer's Admin ID key
+   - Bearer session tokens bound to one authority
    - Session management and expiration
 
 3. **Key Management**
    - Private key isolation (hardware wallet boundary)
-   - Session key lifecycle
-   - No private key exposure in application memory or logs
+   - The per-broadcast envelope key
+   - Isolation of hardware signer keys from application memory and logs
 
 4. **API Security**
-   - Input validation and sanitization
+   - Input validation
    - Authorization checks
    - Rate limiting considerations
    - Error handling and information disclosure
@@ -38,73 +36,51 @@ This document summarizes the security review conducted on the Strata Multisig ap
 ### Key Principles
 
 1. **Private keys never leave the hardware wallet (production path)**
-   - All signing operations occur on the hardware device (Trezor/Ledger)
-   - Application never has access to raw private keys in production
-   - Session keys are ephemeral and scoped to single authority
-
-   **Development/Testing Exception:** A mnemonic-based software signer (`MnemonicPsbtSigner`) exists for regtest/testnet development and testing. This path must **never** be used with mainnet funds or production keys. The application enforces network guards to prevent mnemonic signing on mainnet.
+   - All governance signing and fee-wallet signing happen on the device (Trezor/Ledger).
+   - The application never has access to the signer's private keys in production.
+   - Software key material also exists on these paths:
+     - **Envelope key.** Each broadcast generates a fresh random envelope key for the commit/reveal pair. It stays in memory, is never persisted, and is never derived from a seed.
+     - **Development signer (`MnemonicPsbtSigner`).** It exists for regtest, testnet and signet testing only. It is refused on mainnet (`allowed_on`). Its IPC is off in release builds unless `ALLOW_DEV_MNEMONIC_SIGNING` is set.
 
 2. **Backend is coordination only**
-   - Does not enforce protocol validity rules
-   - Cannot forge signatures or bypass threshold requirements
-   - Offline survivability: signers can operate without backend
+   - It does not enforce protocol validity rules of its own; the ASM does.
+   - It cannot forge signatures or bypass threshold requirements: the ASM verifies every signature when processing the reveal.
+   - Offline survivability: signers can build, sign and broadcast without the backend (manual fallback).
 
 3. **Authority isolation**
-   - Each multisig authority has independent signer set
-   - Cross-authority access is strictly prevented
-   - Session tokens are bound to specific authority
+   - Each multisig authority has an independent signer set.
+   - A session token is bound to one authority. Another authority's proposal detail returns `404`. Writes and the additional-broadcast pre-check return `401`.
 
 4. **Deterministic protocol compliance**
-   - All sighash computations follow SPS-65 specification exactly
-   - SSZ encoding matches upstream protocol crates byte-for-byte
-   - No custom cryptographic implementations
+   - Signing messages and SSZ encodings come from the upstream Alpen/Strata crates, pinned at `v0.5.0-rc.1`.
+   - Governance signature checks use the ASM signing message and secp256k1.
 
 ## Findings
 
 ### Strengths
 
 1. **Hardware wallet security boundary**
-   - Private keys remain on hardware device throughout all operations
-   - On-device verification required before signing
-   - No software-based key storage or handling
+   - Hardware signers retain their private keys throughout signing.
+   - Trezor displays the governance message. Ledger can display its hash, which the signer compares against the app.
+   - The Admin ID can be verified on the device screen.
 
 2. **Protocol compliance**
-   - Uses official Alpen/Strata protocol crates for all cryptographic operations
-   - Sighash computation verified against protocol specification
-   - SSZ encoding tested for byte-level compatibility
+   - The official Alpen/Strata protocol crates are used for encoding, the signing message and threshold verification.
+   - SSZ encoding is tested for byte-level compatibility.
 
 3. **Session security**
-   - Ephemeral keys with bounded lifetime
-   - Authority-scoped sessions prevent cross-authority access
-   - Challenge-response prevents replay attacks
+   - Sign-in uses a one-time challenge with a 2-minute lifetime, which prevents replay.
+   - The ASM supplies current signer membership at sign-in and when the coordinator verifies an update, cancel or approval signature. The desktop keeps the session token in Rust and uses it only with the issuing URL.
+   - Sessions are bounded (24 hours by default), authority-scoped, and can be ended with `/auth/logout`.
 
 4. **Input validation**
-   - All API inputs validated and sanitized
-   - Hex decoding with proper error handling
-   - Signature format validation before processing
+   - Hex and SSZ payloads are decoded with explicit errors, and actions are checked against the session's authority.
+   - New cancels bind the decoded target update and queue ID. Broadcast progress requires well-formed txids and the node must confirm a matching reveal before the coordinator records confirmation.
 
 5. **Error handling**
-   - No sensitive information in error messages
-   - Proper HTTP status codes for security events
-   - Logging excludes private data
+   - Internal errors return a generic message.
+   - Proposal detail reads hide proposals owned by another authority.
 
-### Areas for Improvement
-
-1. **Rate limiting**
-   - No API rate limiting currently implemented
-   - Recommendation: Add rate limiting to prevent brute-force attacks
-
-2. **Audit logging**
-   - Limited audit trail for security events
-   - Recommendation: Implement comprehensive audit logging for all signing operations
-
-3. **Formal verification**
-   - Protocol compliance verified through testing, not formal methods
-   - Recommendation: Consider formal verification for critical cryptographic operations
-
-4. **Third-party audit**
-   - Internal review completed, no external audit yet
-   - Recommendation: Commission independent security audit before production deployment
 
 ## Threat Model
 
@@ -113,83 +89,88 @@ This document summarizes the security review conducted on the Strata Multisig ap
 | Threat | Mitigation | Status |
 |--------|------------|--------|
 | Private key theft | Hardware wallet isolation | **Mitigated** |
-| Signature forgery | SPS-65 protocol compliance | **Mitigated** |
-| Replay attacks | Sequence number validation | **Mitigated** |
+| Signature forgery | ASM threshold verification when processing the reveal | **Mitigated** |
+| Replay attacks | Sequence numbers and network in the signed message; one-time sign-in challenges | **Mitigated** |
 | Cross-authority access | Authority-scoped sessions | **Mitigated** |
-| Man-in-the-middle | TLS for API communication | **Mitigated** |
-| Malicious backend | Offline fallback path | **Mitigated** |
-| Unauthorized signing | On-device verification | **Mitigated** |
+| Malicious backend | ASM verification; offline fallback path | **Mitigated** |
+| Unauthorized signing | On-device display of the signing message | **Mitigated** |
 
 ### Threats Requiring Additional Controls
 
 | Threat | Current Status | Recommendation |
 |--------|----------------|----------------|
+| Man-in-the-middle | The orchestrator serves plain HTTP; TLS depends on the reverse proxy | Terminate TLS at the proxy; never expose port 3000 directly |
 | API abuse (DoS) | No rate limiting | Add rate limiting |
-| Supply chain attacks | Signed releases | Verify signatures before use |
+| Removed signer retains session access | Until logout or expiry, the token can still read and make coordination requests. Each stored signature must verify for a current member. | Re-check membership on the write endpoints that store no signature; choose `AUTH_SESSION_TTL_MS` for the deployment. |
+| Supply chain attacks | `SHA256SUMS` PGP signing is optional (skipped if the CI secret is unset), and only a test key is published. macOS builds are ad-hoc signed and not notarized. | Set up real release keys and platform signing; verify releases before use |
 | Hardware wallet firmware vulnerabilities | Device manufacturer responsibility | Keep firmware updated |
-| Social engineering | User education required | Provide clear signing prompts |
+| Social engineering | User education required | Clear signing prompts (in place) |
 
 ## Compliance with PRD Requirements
 
 | Requirement | Implementation | Verified |
 |-------------|----------------|----------|
 | PRD §3.2.1 — Hardware wallet support | Trezor and Ledger integration | Yes |
-| PRD §3.2.2 — Address derivation | BIP-86 path `m/86'/0'/73'/0/n` | Yes |
-| PRD §3.2.4 — On-device verification | Address and transaction display | Yes |
-| PRD §3.3 — Nonce authentication | Challenge-response with ephemeral keys | Yes |
-| PRD §3.3.1 — Signer verification | Canonical signer set validation | Yes |
-| Backend PRD §3 — Authority isolation | Strict separation enforced | Yes |
-| Backend PRD §3 — Session model | Ephemeral keys with bounded validity | Yes |
+| PRD §3.2.2 — Address derivation | Admin ID at BIP-84 `m/84'/0'/73'/0/0` (`m/84'/1'/73'/0/0` on Ledger off mainnet); Admin Wallet at BIP-86 `m/86'/0'/73'` | Yes |
+| PRD §3.2.4 — On-device verification | Signing message and Admin ID displayed on device | Yes |
+| PRD §3.3 — Nonce authentication | One-time challenge signed with the Admin ID key | Yes |
+| PRD §3.3.1 — Signer verification | ASM signer-set membership checked at sign-in | Yes |
+| Backend PRD §3 — Authority isolation | Sessions bound to one authority | Yes |
+| Backend PRD §3 — Session model | Bearer token with bounded validity (24 h default) | Yes, with the limits above |
 
 ## Recommendations
 
 ### Before Production Deployment
 
 1. **Commission external security audit**
-   - Engage independent security firm
-   - Focus on signing integration and authentication
-   - Review protocol compliance implementation
+   - Engage an independent security firm.
+   - Focus on signing integration and authentication.
+   - Review the protocol compliance implementation.
 
-2. **Implement rate limiting**
-   - Add API rate limiting to prevent abuse
-   - Configure appropriate thresholds per endpoint
+2. **Set up release signing**
+   - Real PGP release keys.
+   - Apple Developer ID for macOS signing and notarization.
 
 3. **Enhance audit logging**
-   - Log all signing operations
-   - Track session creation and expiration
-   - Monitor for suspicious patterns
+   - Log all signing operations.
+   - Track session creation and expiration.
+   - Monitor for suspicious patterns.
 
 4. **Update hardware wallet firmware**
-   - Ensure all supported devices run latest firmware
-   - Test compatibility with new firmware versions
+   - Ensure all supported devices run the latest firmware.
+   - Test compatibility with new firmware versions.
 
 ### Ongoing Maintenance
 
 1. **Monitor upstream protocol changes**
-   - Track Alpen/Strata crate updates
-   - Validate SSZ encoding compatibility
-   - Test sighash computation after updates
+   - Track Alpen/Strata crate updates.
+   - After a pin bump, follow [Resetting state after an ASM pin bump](../operations/asm-pin-bump-reset.md).
+   - Validate SSZ encoding and signing-message compatibility.
 
 2. **Regular security reviews**
-   - Quarterly internal security reviews
-   - Annual external audits
-   - Incident response plan
+   - Quarterly internal security reviews.
+   - Annual external audits.
+   - An incident response plan.
 
 3. **Hardware wallet compatibility testing**
-   - Test with new device models
-   - Validate firmware updates
-   - Update compatibility matrix
+   - Test with new device models.
+   - Validate firmware updates.
+   - Update the compatibility matrix.
 
 ## Conclusion
 
-The Strata Multisig application implements strong security controls for signing operations and authentication. The hardware wallet integration ensures private keys never leave the secure device boundary, and the protocol compliance layer guarantees correct cryptographic operations.
+Strata Multisig keeps signer keys on the hardware device and shows signers a readable message before they sign. The ASM verifies governance signatures when processing the reveal. A signer can use the manual flow if the coordinator withholds a proposal.
 
-The main areas for improvement are rate limiting, audit logging, and external audit. These should be addressed before production deployment to ensure robust security posture.
-
-The offline fallback capability ensures that backend compromise or unavailability does not prevent signers from executing valid governance operations, maintaining system resilience.
+Before production, address the following, all listed above:
+- the external audit;
+- rate limiting;
+- audit logging;
+- session lifetime for remaining coordination access;
+- release and platform signing.
 
 ## Related Documents
 
 - [Architecture Overview](./architecture-overview.md) — System design and security boundaries
 - [API Reference](./api-reference.md) — Authentication and authorization details
+- [Handoff § Security posture](./handoff.md#7-security-posture) — Known issues at handover
 - [Setup Guide](./setup-guide.md) — Secure installation and configuration
