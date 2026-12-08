@@ -1,3 +1,4 @@
+import type { SequenceNumber } from '@/lib/sequence-number'
 import { useEffect, useState } from 'react'
 import { renderSigningMessage } from '@/api/signing'
 import { sha256Hex } from '@/lib/sha256'
@@ -15,9 +16,9 @@ type DeviceSigningMessage = {
  * the device actually displays instead of the BIP-137 sighash, which never appears on-device.
  */
 /** A resolved message, carrying the exact inputs it was resolved for. */
-export type Resolved = DeviceSigningMessage & { seqno: number; actionHex: string }
+export type Resolved = DeviceSigningMessage & { seqno: SequenceNumber; actionHex: string }
 
-export function useDeviceSigningMessage(seqno: number | null, actionHex: string | null): DeviceSigningMessage {
+export function useDeviceSigningMessage(seqno: SequenceNumber | null, actionHex: string | null): DeviceSigningMessage {
 	const [resolved, setResolved] = useState<Resolved | null>(null)
 
 	useEffect(() => {
@@ -49,7 +50,7 @@ export function useDeviceSigningMessage(seqno: number | null, actionHex: string 
  */
 export function messageForInputs(
 	resolved: Resolved | null,
-	seqno: number | null,
+	seqno: SequenceNumber | null,
 	actionHex: string | null,
 ): DeviceSigningMessage {
 	if (resolved === null || resolved.seqno !== seqno || resolved.actionHex !== actionHex) {

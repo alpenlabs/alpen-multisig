@@ -43,6 +43,6 @@ export function buildSyntheticProposal({
 	}
 }
 
-export function buildManualBundle({ actionHex, seqNo, authority, status, signatures }: Proposal) {
-	return { actionHex, seqNo, authority, status, signatures }
+export function buildManualBundle({ actionHex, seqNo, authority, status, signatures, requiredSignatures }: Proposal) {
+	return { actionHex, seqNo, authority, status, signatures, ...(requiredSignatures ? { requiredSignatures } : {}) }
 }

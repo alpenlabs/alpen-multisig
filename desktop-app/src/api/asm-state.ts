@@ -1,3 +1,5 @@
+import type { SequenceNumber } from '@/lib/sequence-number'
+import type { AsmProposalState, CollectedSigners } from '@/lib/asm-proposal-state'
 import { z } from 'zod'
 import type { ApiResult } from '@/types'
 import { tauriCall } from '@/api/tauri-bridge'
@@ -51,4 +53,28 @@ export function getSafeHarborStatus(): Promise<ApiResult<SafeHarborStatus>> {
 
 export function getBitcoinBlockHeight(): Promise<ApiResult<number>> {
 	return tauriCall('get_bitcoin_block_height', {}, z.number())
+}
+
+export async function getProposalState(
+	actionHex: string,
+	seqNo: SequenceNumber,
+	collected: CollectedSigners,
+): Promise<AsmProposalState> {
+	const response = await tauriCall(
+		'get_proposal_state',
+		{ actionHex, seqNo, collected },
+		z.object({
+			kind: z.enum([
+				'open',
+				'too_early',
+				'stale_signatures',
+				'queued',
+				'sequence_number_used',
+				'target_not_queued',
+				'unknown',
+			]),
+		}),
+	)
+
+	return response.ok ? response.data.kind : 'unknown'
 }

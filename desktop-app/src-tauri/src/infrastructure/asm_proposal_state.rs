@@ -18,7 +18,7 @@ pub enum ProposalState {
 pub struct SigningRoleState<'a> {
     pub last_seqno: u64,
     max_gap: u8,
-    threshold: u8,
+    pub threshold: u8,
     signers: &'a [P2wpkhAddress],
     queue: &'a [QueuedUpdate],
 }

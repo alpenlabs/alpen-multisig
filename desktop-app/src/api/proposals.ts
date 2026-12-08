@@ -1,3 +1,4 @@
+import type { SequenceNumber } from '@/lib/sequence-number'
 import type { ApiResult } from '@/types'
 import { broadcastResultSchema, proposalSchema, type PROPOSAL_ACTION_TYPES } from '@/api/ipc-schemas'
 import { tauriCall } from '@/api/tauri-bridge'
@@ -26,7 +27,7 @@ export type CancelProposalSummary = {
 
 export type Proposal = {
 	actionId: string
-	seqNo: number
+	seqNo: SequenceNumber
 	authority: string
 	status: ProposalStatus
 	requiredSignatures: number
@@ -170,7 +171,7 @@ export function broadcastProposal(input: BroadcastInput): Promise<ApiResult<Broa
 export type CreateCancelProposalInput = {
 	baseUrl: string
 	targetActionId: string
-	seqNo: number
+	seqNo: SequenceNumber
 	actionHex: string
 	signerPubkey: string
 	signatureHex: string
@@ -181,8 +182,9 @@ export function createCancelProposal(input: CreateCancelProposalInput): Promise<
 }
 
 export type BroadcastManualInput = {
+	requiredSignatures?: number
 	actionHex: string
-	seqNo: number
+	seqNo: SequenceNumber
 	authority: string
 	signatures: Array<{ signerPubkey: string; signatureHex: string }>
 	feeRateSatPerKvb: number

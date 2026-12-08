@@ -43,7 +43,7 @@ pub struct CurrentVkDto {
     pub condition_hex: String,
 }
 
-fn strata_rpc_url(node_config: &State<'_, NodeConfigState>) -> Result<String, String> {
+pub(super) fn strata_rpc_url(node_config: &State<'_, NodeConfigState>) -> Result<String, String> {
     Ok(node_config
         .0
         .read()

@@ -44,12 +44,13 @@ export function createMockAdapter(): WalletAdapter {
 			cachedPublicKeyHex = null
 		},
 
-		async signSighash(sighashHex: string) {
+		async signSighash(sighashHex, context) {
 			if (!connected || !secretKeyHex) {
 				throw new Error('Connect the Mock wallet first.')
 			}
 			const result = await tauriCall<{ public_key_hex: string; signature_hex: string }>('sign_action_sighash', {
 				secretKeyHex,
+				context: context?.collected ? context : undefined,
 				sighashHex,
 			})
 			if (!result.ok) {

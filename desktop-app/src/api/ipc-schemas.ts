@@ -55,7 +55,7 @@ const cancelProposalSummarySchema = z.object({
 export const proposalSchema = z
 	.object({
 		actionId: z.string(),
-		seqNo: z.number(),
+		seqNo: z.union([z.int().nonnegative(), z.string().regex(/^\d{1,20}$/)]),
 		authority: z.string(),
 		status: proposalStatusSchema,
 		requiredSignatures: z.number(),
@@ -140,7 +140,7 @@ export const broadcastResultSchema = z.object({
 // signing.ts schemas
 export const sighashResultSchema = z.object({
 	sighashHex: z.string(),
-	seqno: z.number(),
+	seqno: z.union([z.int().nonnegative(), z.string().regex(/^\d{1,20}$/)]),
 })
 
 export const verifyResultSchema = z.object({

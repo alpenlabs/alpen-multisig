@@ -72,14 +72,29 @@ pub async fn trezor_submit_pairing_code(code: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn hw_wallet_sign(
+    collected: Option<super::proposal_state::CollectedSigners>,
+    node_config: tauri::State<'_, desktop_app::infrastructure::node_config_store::NodeConfigState>,
     vendor: String,
-    seqno: u64,
+    seqno: desktop_app::domain::sequence_number::SequenceNumberInput,
     action_hex: String,
     derivation_path: String,
 ) -> Result<SignatureResult, String> {
     let device = parse_device_kind(&vendor)?;
     let network = network_from_env().map_err(|e| e.to_string())?;
+    let seqno = seqno.parse()?;
     let message = signing::render_signing_message(seqno, &action_hex, network)?;
+    if let Some(collected) = collected {
+        let url = super::asm_state::strata_rpc_url(&node_config)?;
+        super::proposal_state::require(
+            &url,
+            &action_hex,
+            seqno,
+            &collected,
+            super::proposal_state::Operation::Sign,
+        )
+        .await?;
+    }
+
     tokio::task::spawn_blocking(move || device.sign_bitcoin_message(&message, &derivation_path))
         .await
         .map_err(|e| e.to_string())?

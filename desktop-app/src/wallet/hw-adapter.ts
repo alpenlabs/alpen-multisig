@@ -93,6 +93,7 @@ export function createHwAdapter(vendor: WalletVendor): WalletAdapter {
 			const result = await tauriCall<SignatureResult>('hw_wallet_sign', {
 				vendor,
 				seqno: context.seqno,
+				collected: context.collected,
 				actionHex: context.actionHex,
 				derivationPath: currentDerivationPath,
 			})

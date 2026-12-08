@@ -1,3 +1,5 @@
+import type { SequenceNumber } from '@/lib/sequence-number'
+import { z } from 'zod'
 import type { ApiResult } from '@/types'
 import { tauriCall } from '@/api/tauri-bridge'
 import { buildActionHexResponseSchema } from '@/api/ipc-schemas'
@@ -80,6 +82,13 @@ export function buildDefconActionHex(level: DefconLevel): Promise<ApiResult<Buil
 	return tauriCall(DEFCON_BUILD_COMMAND[level], {}, buildActionHexResponseSchema)
 }
 
-export function buildCancelActionHex(targetActionHex: string): Promise<ApiResult<BuildActionHexResponse>> {
-	return tauriCall('build_cancel_action_hex', { targetActionHex }, buildActionHexResponseSchema)
+export function buildCancelActionHex(
+	targetActionHex: string,
+	targetSeqNo: SequenceNumber,
+): Promise<ApiResult<BuildActionHexResponse & { seqNo: SequenceNumber }>> {
+	return tauriCall(
+		'build_cancel_action_hex',
+		{ targetActionHex, targetSeqNo },
+		buildActionHexResponseSchema.extend({ seqNo: z.union([z.int().nonnegative(), z.string().regex(/^\d{1,20}$/)]) }),
+	)
 }

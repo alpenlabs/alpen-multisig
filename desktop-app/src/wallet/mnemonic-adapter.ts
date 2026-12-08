@@ -79,6 +79,7 @@ export function createMnemonicAdapter(opts: MnemonicAdapterOptions): MnemonicAda
 				mnemonic: opts.mnemonic,
 				passphrase: opts.passphrase,
 				derivationPath,
+				context: context.collected ? context : undefined,
 				sighashHex,
 			})
 			if (!result.ok) {

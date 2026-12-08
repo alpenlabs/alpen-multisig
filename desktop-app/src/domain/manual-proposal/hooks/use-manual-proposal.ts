@@ -1,3 +1,8 @@
+import { proposalStatusSchema, broadcastStatusSchema } from '@/api/ipc-schemas'
+import { parseSequenceNumber } from '@/lib/sequence-number'
+import { buildCancelActionHex } from '@/api/action-builder'
+import { getProposalState } from '@/api/asm-state'
+import { allowsSigning, type AsmProposalState } from '@/lib/asm-proposal-state'
 import { useEffect, useRef, useState } from 'react'
 import type { ApiResult } from '@/types'
 import { getMultisigConfig, getSafeHarborStatus, type MultisigConfig } from '@/api/asm-state'
@@ -106,7 +111,32 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 	const [commitTxid, setCommitTxid] = useState<string | null>(null)
 	const [revealTxid, setRevealTxid] = useState<string | null>(null)
 
-	const hasQuorum = requiredSignatures !== null && localSignatures.length >= requiredSignatures
+	const [observation, setObservation] = useState<{
+		bundle: ManualImportData
+		signatures: ManualSignature[]
+		state: AsmProposalState
+	} | null>(null)
+	const chainState =
+		observation?.bundle === importData && observation?.signatures === localSignatures ? observation.state : 'unknown'
+	const storedThreshold = importData?.requiredSignatures ?? requiredSignatures ?? undefined
+
+	useEffect(() => {
+		if (!importData || (observation?.bundle === importData && observation.signatures === localSignatures)) return
+		let active = true
+		// If a bundle is imported, then show its ASM state before enabling Sign & Collect.
+		void getProposalState(importData.actionHex, importData.seqNo, {
+			signerKeys: localSignatures.map((signature) => signature.signerPubkey),
+			requiredSignatures: storedThreshold,
+		}).then((state) => {
+			if (active) setObservation({ bundle: importData, signatures: localSignatures, state })
+		})
+		return () => {
+			active = false
+		}
+	}, [importData, localSignatures, storedThreshold, observation])
+
+	const distinctSignerCount = new Set(localSignatures.map((signature) => signature.signerPubkey.toLowerCase())).size
+	const hasQuorum = requiredSignatures !== null && requiredSignatures <= distinctSignerCount
 
 	// The Tauri layer answers a failed send with a structured error — `code`, a readable
 	// `message` and, when no broadcaster could be reached, the signed commit and reveal
@@ -128,7 +158,9 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 		messageHash: deviceMessageHash,
 	})
 
-	const signBlockedReason = manualSignBlockedReason(currentReview !== null, adapter.vendor, deviceDisplay.kind)
+	const [signerBlockedReason, setSignerBlockedReason] = useState<string | null>(null)
+	const signBlockedReason =
+		signerBlockedReason ?? manualSignBlockedReason(currentReview !== null, adapter.vendor, deviceDisplay.kind)
 
 	// When importData is set (step advances to sign-collect), fetch decoded data and config.
 	useEffect(() => {
@@ -212,8 +244,8 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 			errors.actionHex = 'Must be valid hex (even-length, hex chars only)'
 		}
 
-		const seqNoNum = parseInt(importForm.seqNo, 10)
-		if (importForm.seqNo.trim() === '' || isNaN(seqNoNum) || seqNoNum < 0) {
+		const seqNoNum = parseSequenceNumber(importForm.seqNo)
+		if (seqNoNum === null) {
 			errors.seqNo = 'Must be a non-negative integer'
 		}
 
@@ -221,67 +253,26 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 			errors.authority = 'Select an authority'
 		}
 
-		if (Object.keys(errors).some((k) => errors[k as keyof ManualImportErrors] !== undefined)) {
+		if (seqNoNum === null || Object.keys(errors).some((k) => errors[k as keyof ManualImportErrors] !== undefined)) {
 			setImportErrors(errors)
 			return
 		}
 
-		setIsValidating(true)
-		setImportErrors({})
-
-		try {
-			const [decodeRes, sighashRes, configRes] = await Promise.all([
-				decodeActionHex(rawHex),
-				computeSighash(seqNoNum, rawHex),
-				getMultisigConfig(importForm.authority),
-			])
-
-			if (!decodeRes.ok) {
-				setImportErrors({ actionHex: `Decode failed: ${decodeRes.error}` })
-				return
-			}
-			if (decodeRes.data.kind === 'unknown') {
-				setImportErrors({ actionHex: 'Unknown action kind — cannot decode this hex' })
-				return
-			}
-			const authorizingAuthority = decodedActionAuthorizingAuthority(decodeRes.data)
-			if (authorizingAuthority !== null && authorizingAuthority !== importForm.authority) {
-				setImportErrors({
-					authority: `This action must be authorized by ${authorizingAuthority}, not ${importForm.authority}`,
-				})
-				return
-			}
-			if (!sighashRes.ok) {
-				setImportErrors({ actionHex: `Sighash computation failed: ${sighashRes.error}` })
-				return
-			}
-
-			if (configRes.ok && (await walletIsNotSigner(wallet?.publicKeyHex, configRes.data.signers))) {
-				setImportErrors({ authority: `Your key is not a signer for ${importForm.authority}` })
-				return
-			}
-
-			setImportData({
-				actionHex: rawHex,
-				seqNo: seqNoNum,
-				authority: importForm.authority,
-				sighashHex: sighashRes.data.sighashHex,
-				actionType: actionTypeFromDecoded(decodeRes.data),
-			})
-			setStep('sign-collect')
-		} finally {
-			setIsValidating(false)
-		}
+		await processBundle({ actionHex: rawHex, seqNo: seqNoNum, authority: importForm.authority, signatures: [] })
 	}
 
 	async function handleSign() {
-		if (!importData || signBlockedReason !== null || isSigning) return
+		if (!importData || !allowsSigning(chainState) || signBlockedReason !== null || isSigning) return
 
 		setIsSigning(true)
 		setSignError(null)
 		try {
 			const signed = await adapter.signSighash(importData.sighashHex, {
 				seqno: importData.seqNo,
+				collected: {
+					signerKeys: localSignatures.map((signature) => signature.signerPubkey),
+					requiredSignatures: storedThreshold,
+				},
 				actionHex: importData.actionHex,
 			})
 			setLocalSignatures((prev) => {
@@ -301,7 +292,7 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 
 		const errors: ManualImportErrors = {}
 		if (!rawHex || !isValidHex(rawHex)) errors.actionHex = 'Bundle: missing or invalid actionHex'
-		if (bundle.seqNo < 0 || !Number.isInteger(bundle.seqNo)) errors.seqNo = 'Bundle: invalid seqNo'
+		if (parseSequenceNumber(bundle.seqNo) === null) errors.seqNo = 'Bundle: invalid seqNo'
 		if (!bundle.authority || !(AUTHORITIES as readonly string[]).includes(bundle.authority))
 			errors.authority = 'Bundle: missing or unknown authority'
 
@@ -329,7 +320,14 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 				setImportErrors({ actionHex: 'Unknown action kind — cannot decode this hex' })
 				return
 			}
-			const authorizingAuthority = decodedActionAuthorizingAuthority(decodeRes.data)
+			const target =
+				decodeRes.data.kind === 'cancel' ? await decodeActionHex(decodeRes.data.targetActionHex) : decodeRes
+			if (!target.ok || target.data.kind === 'unknown') {
+				setImportErrors({ actionHex: 'Could not decode the action that this cancel targets.' })
+				return
+			}
+
+			const authorizingAuthority = decodedActionAuthorizingAuthority(target.data)
 			if (authorizingAuthority !== null && authorizingAuthority !== bundle.authority) {
 				setImportErrors({
 					authority: `This action must be authorized by ${authorizingAuthority}, not ${bundle.authority}`,
@@ -341,10 +339,11 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 				return
 			}
 
-			if (configRes.ok && (await walletIsNotSigner(wallet?.publicKeyHex, configRes.data.signers))) {
-				setImportErrors({ authority: `Your key is not a signer for ${bundle.authority}` })
-				return
-			}
+			setSignerBlockedReason(
+				configRes.ok && (await walletIsNotSigner(wallet?.publicKeyHex, configRes.data.signers))
+					? `Your key is not a signer for ${bundle.authority}`
+					: null,
+			)
 
 			const bundleSigs = bundle.signatures
 				.filter(
@@ -356,14 +355,25 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 				)
 				.map((s): ManualSignature => ({ signerPubkey: s.signerPubkey, signatureHex: s.signatureHex, source: 'pasted' }))
 
-			setImportData({
+			const imported: ManualImportData = {
 				actionHex: rawHex,
 				seqNo: bundle.seqNo,
+				requiredSignatures: bundle.requiredSignatures ?? (configRes.ok ? configRes.data.threshold : undefined),
+				hasCancel: bundle.hasCancel,
+				status: bundle.status,
+				broadcastStatus: bundle.broadcastStatus,
 				authority: bundle.authority,
 				sighashHex: sighashRes.data.sighashHex,
 				actionType: actionTypeFromDecoded(decodeRes.data),
+			}
+			const state = await getProposalState(rawHex, bundle.seqNo, {
+				signerKeys: bundleSigs.map((signature) => signature.signerPubkey),
+				requiredSignatures: imported.requiredSignatures,
 			})
-			if (bundleSigs.length > 0) setLocalSignatures(bundleSigs)
+			setObservation({ bundle: imported, signatures: bundleSigs, state })
+			setImportData(imported)
+			setLocalSignatures(bundleSigs)
+			setRequiredSignatures(configRes.ok ? configRes.data.threshold : null)
 			setStep('sign-collect')
 		} finally {
 			setIsValidating(false)
@@ -386,11 +396,25 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 
 		const obj = parsed as Record<string, unknown>
 		const rawHex = typeof obj.actionHex === 'string' ? normalizeHex(obj.actionHex) : ''
-		const seqNoRaw = typeof obj.seqNo === 'number' && Number.isInteger(obj.seqNo) ? (obj.seqNo as number) : -1
+		const seqNoRaw = parseSequenceNumber(obj.seqNo) ?? -1
 		const authority = typeof obj.authority === 'string' ? obj.authority : ''
 		const signatures = Array.isArray(obj.signatures) ? (obj.signatures as ManualBundleJson['signatures']) : []
 
-		await processBundle({ actionHex: rawHex, seqNo: seqNoRaw, authority, signatures })
+		const threshold = obj.requiredSignatures
+		if (threshold != null && (typeof threshold !== 'number' || !Number.isSafeInteger(threshold) || threshold < 1)) {
+			setImportErrors({ actionHex: 'Bundle: invalid required signature count' })
+			return
+		}
+		await processBundle({
+			actionHex: rawHex,
+			seqNo: seqNoRaw,
+			authority,
+			signatures,
+			requiredSignatures: threshold ?? undefined,
+			status: proposalStatusSchema.safeParse(obj.status).data,
+			broadcastStatus: broadcastStatusSchema.safeParse(obj.broadcastStatus).data,
+			hasCancel: obj.cancelProposal != null || obj.hasCancel === true,
+		})
 	}
 
 	const initialBundleRef = useRef(initialBundle)
@@ -410,7 +434,7 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 	}
 
 	async function handleAdvanceToBroadcast() {
-		if (!hasQuorum || !importData || feeRateSatPerKvb === null) return
+		if (chainState !== 'open' || !hasQuorum || !importData || feeRateSatPerKvb === null) return
 		setBroadcastPhase('preparing')
 		setBroadcastError(null)
 		setStep('broadcast')
@@ -421,6 +445,7 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 			authority: importData.authority,
 			signatures: localSignatures.map(({ signerPubkey, signatureHex }) => ({ signerPubkey, signatureHex })),
 			feeRateSatPerKvb,
+			requiredSignatures: storedThreshold,
 		}
 
 		const res = await prepareBroadcastManual(prepInput)
@@ -444,6 +469,7 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 			authority: importData.authority,
 			signatures: localSignatures.map(({ signerPubkey, signatureHex }) => ({ signerPubkey, signatureHex })),
 			feeRateSatPerKvb,
+			requiredSignatures: storedThreshold,
 		}
 
 		const res = await broadcastManualProposal(input)
@@ -462,6 +488,24 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 		setBroadcastPhase('idle')
 		setBroadcastError(null)
 		setBroadcastBundle(null)
+	}
+
+	async function handleCreateCancel() {
+		if (!importData || chainState !== 'queued' || importData.hasCancel) return
+		const result = await buildCancelActionHex(importData.actionHex, importData.seqNo)
+
+		if (!result.ok) {
+			setSignError(result.error)
+			return
+		}
+
+		setSignError(null)
+		await processBundle({
+			actionHex: result.data.actionHex,
+			seqNo: result.data.seqNo,
+			authority: importData.authority,
+			signatures: [],
+		})
 	}
 
 	function handleReset() {
@@ -493,6 +537,8 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 		handleLoadFromJson,
 		// step 2
 		importData,
+		chainState,
+		handleCreateCancel,
 		decodedData,
 		deviceDisplay,
 		signBlockedReason,

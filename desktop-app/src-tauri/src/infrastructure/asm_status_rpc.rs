@@ -7,7 +7,6 @@ use strata_asm_common::{AnchorState, SectionStateExt, Subprotocol};
 use strata_asm_proto_administration::{AdministrationSubprotoState, AdministrationSubprotocol};
 use strata_asm_proto_bridge::{BridgeStateV1, BridgeSubprotoV1};
 use strata_asm_proto_checkpoint::{CheckpointState, CheckpointSubprotocol};
-use strata_asm_txs_admin::actions::MultisigAction;
 
 use crate::domain::auth::AuthRole;
 use crate::domain::signer_id::SignerId;
@@ -140,34 +139,6 @@ pub async fn fetch_safe_harbor(rpc_url: &str) -> Result<SafeHarbor, String> {
         activated: safe_harbor.is_activated(),
         address_hex: hex::encode(safe_harbor.address().as_descriptor().to_bytes()),
     })
-}
-
-/// Search the live ASM queue for the `UpdateId` matching `action_hex`.
-///
-/// Returns `None` when the update is not yet queued (reveal not processed by ASM yet) or
-/// when `action_hex` encodes a Cancel (not an Update).
-pub async fn find_update_id_in_queue(
-    rpc_url: &str,
-    action_hex: &str,
-) -> Result<Option<u32>, String> {
-    let bytes = hex::decode(action_hex.trim_start_matches("0x"))
-        .map_err(|e| format!("invalid action hex: {e}"))?;
-    let target_update = match MultisigAction::from_ssz_bytes(&bytes)
-        .map_err(|e| format!("invalid SSZ MultisigAction: {e:?}"))?
-    {
-        MultisigAction::Update(u) => u,
-        MultisigAction::Cancel(_) => return Ok(None),
-    };
-
-    let admin = fetch_admin_state(rpc_url).await?;
-
-    let found = admin
-        .queued()
-        .iter()
-        .find(|q| q.action() == &target_update)
-        .map(|q| *q.id());
-
-    Ok(found)
 }
 
 async fn rpc_call(rpc_url: &str, method: &str, params: Value) -> Result<Value, String> {

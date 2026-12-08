@@ -1,3 +1,4 @@
+import type { SequenceNumber } from '@/lib/sequence-number'
 import { z } from 'zod'
 import type { ApiResult } from '@/types'
 import { tauriCall } from './tauri-bridge'
@@ -5,7 +6,7 @@ import { decodedActionSchema, sighashResultSchema, signatureResultSchema, verify
 
 export type SighashResult = {
 	sighashHex: string
-	seqno: number
+	seqno: SequenceNumber
 }
 
 export type VerifyResult = {
@@ -32,7 +33,7 @@ export function decodeActionHex(actionHex: string): Promise<ApiResult<DecodedAct
 	return tauriCall<DecodedAction>('decode_action_hex', { actionHex }, decodedActionSchema)
 }
 
-export function computeSighash(seqno: number, actionHex: string): Promise<ApiResult<SighashResult>> {
+export function computeSighash(seqno: SequenceNumber, actionHex: string): Promise<ApiResult<SighashResult>> {
 	return tauriCall('compute_sighash', { seqno, actionHex }, sighashResultSchema)
 }
 
@@ -41,7 +42,7 @@ export function computeSighash(seqno: number, actionHex: string): Promise<ApiRes
  * Used to show what the connected device displays: Trezor renders this text; Ledger
  * renders its SHA-256 ("Message hash"). The BIP-137 sighash never appears on-device.
  */
-export function renderSigningMessage(seqno: number, actionHex: string): Promise<ApiResult<string>> {
+export function renderSigningMessage(seqno: SequenceNumber, actionHex: string): Promise<ApiResult<string>> {
 	return tauriCall('render_signing_message', { seqno, actionHex }, z.string())
 }
 

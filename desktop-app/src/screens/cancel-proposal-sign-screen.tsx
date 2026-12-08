@@ -1,3 +1,4 @@
+import type { SequenceNumber } from '@/lib/sequence-number'
 import { useEffect, useState } from 'react'
 import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { buildCancelActionHex } from '@/api/action-builder'
@@ -62,7 +63,7 @@ export function CancelProposalSignScreen() {
 	const [flow, setFlow] = useState<Flow>('initiate')
 	const [parentProposal, setParentProposal] = useState<Proposal | null>(null)
 	const [cancelActionHex, setCancelActionHex] = useState('')
-	const [cancelSeqNo, setCancelSeqNo] = useState(0)
+	const [cancelSeqNo, setCancelSeqNo] = useState<SequenceNumber>(0)
 	const [cancelActionId, setCancelActionId] = useState<string | null>(null)
 	const [sighashHex, setSighashHex] = useState('')
 	const [signerPubkey, setSignerPubkey] = useState<string | null>(null)
@@ -114,7 +115,7 @@ export function CancelProposalSignScreen() {
 					if (!cancelRes.ok) throw new Error(cancelRes.error)
 					const cancelProp = cancelRes.data
 
-					const expected = await buildCancelActionHex(parent.actionHex)
+					const expected = await buildCancelActionHex(parent.actionHex, parent.seqNo)
 
 					if (!expected.ok) throw new Error(expected.error)
 
@@ -148,7 +149,7 @@ export function CancelProposalSignScreen() {
 					if (!seqNoRes.ok) throw new Error(seqNoRes.error)
 					const nextSeqNo = seqNoRes.data
 
-					const cancelHexRes = await buildCancelActionHex(parent.actionHex)
+					const cancelHexRes = await buildCancelActionHex(parent.actionHex, parent.seqNo)
 					if (!cancelHexRes.ok) throw new Error(cancelHexRes.error)
 					const cancelHex = cancelHexRes.data.actionHex
 

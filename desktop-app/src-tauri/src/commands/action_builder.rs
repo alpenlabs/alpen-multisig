@@ -7,8 +7,7 @@ use desktop_app::domain::action::{
 use desktop_app::domain::authority::Authority;
 use desktop_app::domain::signer_id::SignerId;
 use desktop_app::infrastructure::action_codec;
-use desktop_app::infrastructure::asm_status_rpc;
-use desktop_app::infrastructure::broadcast_env;
+use desktop_app::infrastructure::asm_proposal_state::ProposalState;
 use desktop_app::infrastructure::network_env;
 use desktop_app::infrastructure::node_config_store::NodeConfigState;
 use serde::{Deserialize, Serialize};
@@ -571,28 +570,46 @@ mod tests {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelHexResponse {
+    action_hex: String,
+    #[serde(serialize_with = "desktop_app::domain::sequence_number::serialize")]
+    seq_no: u64,
+}
+
 #[tauri::command]
 pub async fn build_cancel_action_hex(
     target_action_hex: String,
-    wallet_session: tauri::State<'_, desktop_app::application::wallet_session::WalletSession>,
+    target_seq_no: desktop_app::domain::sequence_number::SequenceNumberInput,
     node_config: tauri::State<'_, NodeConfigState>,
-) -> Result<BuildActionHexResponse, String> {
-    let cfg = node_config
-        .0
-        .read()
-        .map_err(|e| format!("lock error: {e}"))?
-        .clone();
-    let env =
-        broadcast_env::load_broadcast_env(&wallet_session, &cfg).map_err(|e| e.to_string())?;
-    let update_id = asm_status_rpc::find_update_id_in_queue(&env.asm_rpc_url, &target_action_hex)
-        .await?
-        .ok_or_else(|| {
-            "The update has not been confirmed in the ASM queue yet. \
-             Wait for the reveal transaction to confirm before canceling."
-                .to_string()
-        })?;
+) -> Result<CancelHexResponse, String> {
+    let rpc_url = super::asm_state::strata_rpc_url(&node_config)?;
+    let observation = super::proposal_state::observe(
+        &rpc_url,
+        &target_action_hex,
+        target_seq_no.parse()?,
+        &Default::default(),
+    )
+    .await?;
+
+    // If a cancel is created, then its target was queued in the same state that supplied its number.
+    let (ProposalState::Queued { update_id }, Some(last_seqno)) =
+        (observation.state, observation.last_seqno)
+    else {
+        return Err(if observation.state == ProposalState::Unknown {
+            "The ASM could not answer."
+        } else {
+            "This update is no longer in the queue. Nothing to cancel."
+        }
+        .into());
+    };
+    let seq_no = last_seqno
+        .checked_add(1)
+        .ok_or("No sequence number remains for this role.")?;
     let action_hex =
-        action_codec::encode_cancel_hex_for_target(&target_action_hex, update_id as u64)
-            .map_err(|e| e.to_string())?;
-    Ok(BuildActionHexResponse { action_hex })
+        action_codec::encode_cancel_hex_for_target(&target_action_hex, u64::from(update_id))
+            .map_err(|error| error.to_string())?;
+
+    Ok(CancelHexResponse { action_hex, seq_no })
 }

@@ -1,3 +1,4 @@
+import type { SequenceNumber } from '@/lib/sequence-number'
 import type { ActionType, ProposalStatus } from '@/api/proposals'
 
 /**
@@ -16,7 +17,7 @@ export type HarborActivationCandidate = {
 	actionType: ActionType
 	status: ProposalStatus
 	activationHeight: number | null
-	seqNo: number
+	seqNo: SequenceNumber
 }
 
 /** Both levers set the same flag; only the delay differs. */
@@ -68,7 +69,7 @@ export function changedNothingActionIds(proposals: readonly HarborActivationCand
 				proposal.status === 'enacted' &&
 				proposal.activationHeight !== null,
 		)
-		.sort((a, b) => a.activationHeight - b.activationHeight || a.seqNo - b.seqNo)
+		.sort((a, b) => a.activationHeight - b.activationHeight || Number(BigInt(a.seqNo) - BigInt(b.seqNo)))
 	return new Set(activations.slice(1).map((proposal) => proposal.actionId))
 }
 

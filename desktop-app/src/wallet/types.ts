@@ -1,3 +1,5 @@
+import type { SequenceNumber } from '@/lib/sequence-number'
+import type { CollectedSigners } from '@/lib/asm-proposal-state'
 export type WalletVendor = 'mock' | 'ledger' | 'trezor' | 'mnemonic'
 
 export type WalletAdapterOptions = {
@@ -36,7 +38,8 @@ export type HwAddressEntry = {
 }
 
 export type SigningContext = {
-	seqno: number
+	collected?: CollectedSigners
+	seqno: SequenceNumber
 	actionHex: string
 }
 

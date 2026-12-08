@@ -20,6 +20,7 @@ use strata_asm_txs_admin::signing_message::SigningMessage;
 #[serde(rename_all = "camelCase")]
 pub struct SighashResult {
     pub sighash_hex: String,
+    #[serde(serialize_with = "crate::domain::sequence_number::serialize")]
     pub seqno: u64,
 }
 

@@ -1,3 +1,4 @@
+import type { SequenceNumber } from '@/lib/sequence-number'
 import { CopyButton } from '@/components/copy-button'
 import { ApprovalsList } from '@/components/approvals-list'
 import { CheckCircleEmeraldIcon } from '@/assets/icons'
@@ -18,7 +19,7 @@ const CANCEL_OUTCOME_COPY: Partial<Record<ProposalStatus, string>> = {
 type Props = {
 	cancelProposal: CancelProposalSummary
 	/** The cancellation's own sequence number — null while its proposal row is still loading. */
-	cancelSeqNo: number | null
+	cancelSeqNo: SequenceNumber | null
 	/** Reviewable cancellation payload — null while its proposal row is still loading. */
 	cancelActionHex: string | null
 	/** Whether the fetch backing the two fields above is still in flight. */

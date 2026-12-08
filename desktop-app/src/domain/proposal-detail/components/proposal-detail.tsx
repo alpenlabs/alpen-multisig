@@ -1,3 +1,4 @@
+import { allowsSigning, stateLabels, type AsmProposalState } from '@/lib/asm-proposal-state'
 import { ProposalBundleActions, type ProposalBundle } from '@/domain/proposal-detail/components/proposal-bundle-actions'
 import type { Proposal } from '@/api/proposals'
 import { CheckCircleEmeraldIcon, SendIcon } from '@/assets/icons'
@@ -22,6 +23,7 @@ import { describeBroadcastPairs } from '@/domain/proposal-detail/model/broadcast
 import { harborFrozeDestination } from '@/lib/safe-harbor-redundancy'
 
 type Props = {
+	chainState?: AsmProposalState
 	proposal: Proposal
 	bundle?: ProposalBundle
 	signerPubkey: string | null
@@ -94,6 +96,7 @@ export function ProposalDetail({
 	bundle,
 	signerPubkey,
 	decodedData,
+	chainState,
 	deviceDisplay,
 	signBlockedReason = null,
 	onSign,
@@ -109,7 +112,9 @@ export function ProposalDetail({
 	const signaturesProgress =
 		requiredSignatures === 0 ? 100 : Math.min((collectedSignatures / requiredSignatures) * 100, 100)
 
-	const { isTerminal, hasQuorum, alreadySigned, canSign } = deriveProposalActions(proposal, signerPubkey)
+	const { isTerminal, hasQuorum, alreadySigned, canSign: signerCanSign } = deriveProposalActions(proposal, signerPubkey)
+	const canSign = signerCanSign && (chainState === undefined || allowsSigning(chainState))
+	const canSend = chainState === undefined || chainState === 'open'
 	const sendState = proposalSendState({
 		...proposal,
 		harborFrozeDestination: harborFrozeDestination(proposal, decodedData.safeHarborActivated),
@@ -136,8 +141,14 @@ export function ProposalDetail({
 								#{proposal.seqNo} · {authorityDisplayName(proposal.authority)} · {inferProposalTypeLabel(proposal)}
 							</p>
 						</div>
-						<StatusBadge status={displayStatus} />
+						{chainState === undefined || chainState === 'unknown' ? (
+							<StatusBadge status={displayStatus} />
+						) : (
+							<span role="status">{stateLabels[chainState]}</span>
+						)}
 					</div>
+
+					{chainState === 'unknown' && <p role="status">{stateLabels.unknown}</p>}
 
 					{/* Signatures progress */}
 					<div className="mt-5">
@@ -158,7 +169,7 @@ export function ProposalDetail({
 						</div>
 					</div>
 
-					{showsSendButton(sendState) && (
+					{canSend && showsSendButton(sendState) && (
 						<p className="m-0 mt-3 inline-flex items-center gap-1.5 text-body-sm font-medium text-[#0f9d7a]">
 							<CheckCircleEmeraldIcon width={14} height={14} className="block shrink-0" />
 							Quorum reached — ready to send
@@ -287,7 +298,7 @@ export function ProposalDetail({
 						</div>
 					)}
 
-					{showsSendButton(sendState) && (
+					{canSend && showsSendButton(sendState) && (
 						<button
 							type="button"
 							data-testid="e2e-detail-broadcast-button"
@@ -369,7 +380,7 @@ export function ProposalDetail({
 				<ProposalBundleActions
 					proposal={proposal}
 					bundle={bundle}
-					onPasteSignatures={onPasteSignatures}
+					onPasteSignatures={chainState === undefined || allowsSigning(chainState) ? onPasteSignatures : undefined}
 					checkBundleProposal={checkBundleProposal}
 				/>
 			</div>

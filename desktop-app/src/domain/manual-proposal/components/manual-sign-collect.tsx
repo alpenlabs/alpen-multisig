@@ -1,3 +1,4 @@
+import type { AsmProposalState } from '@/lib/asm-proposal-state'
 import type { DeviceSigningDisplay } from '@/lib/device-signing-display'
 import { ProposalDetail } from '@/domain/proposal-detail/components/proposal-detail'
 import type { DecodedProposalData } from '@/domain/proposal-detail/hooks/use-decoded-proposal'
@@ -7,6 +8,7 @@ import type { ImportBroadcastState } from '@/domain/proposal-detail/components/i
 import type { PastedSignature } from '@/domain/proposal-detail/model/pasted-signature'
 
 type Props = {
+	chainState: AsmProposalState
 	importData: ManualImportData
 	decodedData: DecodedProposalData
 	/** What the connected device shows for this action — nothing for software signers. */
@@ -26,6 +28,7 @@ type Props = {
 export function ManualSignCollect({
 	importData,
 	decodedData,
+	chainState,
 	deviceDisplay,
 	signBlockedReason,
 	localSignatures,
@@ -56,8 +59,25 @@ export function ManualSignCollect({
 			)}
 
 			<ProposalDetail
-				proposal={syntheticProposal}
-				bundle={buildManualBundle(syntheticProposal)}
+				chainState={chainState}
+				proposal={
+					chainState === 'unknown' && importData.status
+						? {
+								...syntheticProposal,
+								status: importData.status,
+								broadcastStatus: importData.broadcastStatus ?? syntheticProposal.broadcastStatus,
+							}
+						: syntheticProposal
+				}
+				bundle={{
+					...buildManualBundle({
+						...syntheticProposal,
+						requiredSignatures: importData.requiredSignatures ?? requiredSignatures ?? 0,
+					}),
+					...(importData.status ? { status: importData.status } : {}),
+					...(importData.broadcastStatus ? { broadcastStatus: importData.broadcastStatus } : {}),
+					...(importData.hasCancel ? { hasCancel: true } : {}),
+				}}
 				checkBundleProposal
 				signerPubkey={signerPubkey}
 				decodedData={decodedData}

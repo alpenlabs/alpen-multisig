@@ -162,7 +162,23 @@ export function ManualProposalScreen() {
 						{/* Step 2: Sign & Collect */}
 						{manual.step === 'sign-collect' && manual.importData && (
 							<div className="space-y-4">
+								{manual.chainState === 'queued' && !manual.importData.hasCancel && (
+									<button
+										type="button"
+										className="rounded-xl bg-black px-4 py-2 text-white"
+										onClick={() => void manual.handleCreateCancel()}
+									>
+										Create cancel
+									</button>
+								)}
+								{manual.importData.actionType === 'cancel' && (
+									<p>
+										This cancel uses sequence number {manual.importData.seqNo}. Once the cancel is mined, a pending
+										proposal of this role with the same number can no longer be sent and must be created again.
+									</p>
+								)}
 								<ManualSignCollect
+									chainState={manual.chainState}
 									importData={manual.importData}
 									decodedData={manual.decodedData}
 									deviceDisplay={manual.deviceDisplay}

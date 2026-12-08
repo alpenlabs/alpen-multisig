@@ -72,6 +72,7 @@ pub struct ApproveProposalInput {
 pub struct CreateCancelProposalInput {
     pub base_url: String,
     pub target_action_id: String,
+    #[serde(deserialize_with = "desktop_app::domain::sequence_number::deserialize")]
     pub seq_no: u64,
     pub action_hex: String,
     pub signer_pubkey: String,
@@ -98,6 +99,7 @@ pub struct CancelProposalSummaryDto {
 #[serde(rename_all = "camelCase")]
 pub struct ProposalDto {
     pub action_id: String,
+    #[serde(serialize_with = "desktop_app::domain::sequence_number::serialize")]
     pub seq_no: u64,
     pub authority: String,
     pub status: String,
@@ -1265,9 +1267,11 @@ pub fn spawn_settle_loop(
 #[serde(rename_all = "camelCase")]
 pub struct BroadcastManualInput {
     pub action_hex: String,
+    #[serde(deserialize_with = "desktop_app::domain::sequence_number::deserialize")]
     pub seq_no: u64,
     pub authority: String,
     pub signatures: Vec<BroadcastManualSignature>,
+    pub required_signatures: Option<u32>,
     pub fee_rate_sat_per_kvb: u64,
 }
 
@@ -1295,6 +1299,23 @@ pub async fn proposals_prepare_broadcast_manual(
 
     let fee_rate = FeeRate::new(input.fee_rate_sat_per_kvb, FALLBACK_MIN_RELAY_SAT_PER_KVB)
         .map_err(|e| e.to_string())?;
+
+    let collected = super::proposal_state::CollectedSigners {
+        signer_keys: input
+            .signatures
+            .iter()
+            .map(|signature| signature.signer_pubkey.clone())
+            .collect(),
+        required_signatures: input.required_signatures,
+    };
+    super::proposal_state::require(
+        &env.asm_rpc_url,
+        &input.action_hex,
+        input.seq_no,
+        &collected,
+        super::proposal_state::Operation::Send,
+    )
+    .await?;
 
     let signatures: Vec<Signature> = input
         .signatures
@@ -1362,6 +1383,23 @@ pub async fn proposals_broadcast_manual(
 
     let fee_rate = FeeRate::new(input.fee_rate_sat_per_kvb, FALLBACK_MIN_RELAY_SAT_PER_KVB)
         .map_err(|e| e.to_string())?;
+
+    let collected = super::proposal_state::CollectedSigners {
+        signer_keys: input
+            .signatures
+            .iter()
+            .map(|signature| signature.signer_pubkey.clone())
+            .collect(),
+        required_signatures: input.required_signatures,
+    };
+    super::proposal_state::require(
+        &env.asm_rpc_url,
+        &input.action_hex,
+        input.seq_no,
+        &collected,
+        super::proposal_state::Operation::Send,
+    )
+    .await?;
 
     let signatures: Vec<Signature> = input
         .signatures
