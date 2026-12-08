@@ -29,13 +29,17 @@ pub struct CurrentVk {
     pub condition_hex: String,
 }
 
+pub async fn fetch_admin_state(rpc_url: &str) -> Result<AdministrationSubprotoState, String> {
+    let status = rpc_call(rpc_url, "strata_asm_getStatus", json!([])).await?;
+
+    decode_admin_state(&decode_anchor_state_from_status(&status)?)
+}
+
 pub async fn fetch_multisig_config(
     rpc_url: &str,
     role: AuthRole,
 ) -> Result<MultisigConfig, String> {
-    let status_result = rpc_call(rpc_url, "strata_asm_getStatus", json!([])).await?;
-    let anchor = decode_anchor_state_from_status(&status_result)?;
-    let admin = decode_admin_state(&anchor)?;
+    let admin = fetch_admin_state(rpc_url).await?;
 
     let authority = admin
         .authority(role.to_upstream_role())
@@ -50,9 +54,7 @@ pub async fn fetch_multisig_config(
 pub async fn fetch_role_membership(
     rpc_url: &str,
 ) -> Result<(HashMap<AuthRole, Vec<String>>, u64), String> {
-    let status_result = rpc_call(rpc_url, "strata_asm_getStatus", json!([])).await?;
-    let anchor = decode_anchor_state_from_status(&status_result)?;
-    let admin = decode_admin_state(&anchor)?;
+    let admin = fetch_admin_state(rpc_url).await?;
 
     // A role the chain does not carry is "not a member", never "membership unknowable": one
     // missing authority must not fail the read for the others, because the caller turns any
@@ -157,9 +159,7 @@ pub async fn find_update_id_in_queue(
         MultisigAction::Cancel(_) => return Ok(None),
     };
 
-    let status_result = rpc_call(rpc_url, "strata_asm_getStatus", json!([])).await?;
-    let anchor = decode_anchor_state_from_status(&status_result)?;
-    let admin = decode_admin_state(&anchor)?;
+    let admin = fetch_admin_state(rpc_url).await?;
 
     let found = admin
         .queued()

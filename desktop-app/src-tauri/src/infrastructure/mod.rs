@@ -40,6 +40,7 @@ pub mod action_codec;
 pub mod admin_id_certificate;
 pub mod admin_wallet;
 pub mod asm_enactment;
+pub mod asm_proposal_state;
 pub mod asm_role_membership;
 pub mod asm_status_rpc;
 pub mod bitcoin_rpc;
