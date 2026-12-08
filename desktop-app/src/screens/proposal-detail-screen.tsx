@@ -139,6 +139,10 @@ export function ProposalDetailScreen() {
 												actionHex: proposal.actionHex,
 												seqNo: proposal.seqNo,
 												authority: proposal.authority,
+												requiredSignatures: proposal.requiredSignatures,
+												hasCancel: proposal.cancelProposal !== null,
+												status: proposal.status,
+												broadcastStatus: proposal.broadcastStatus,
 												signatures: proposal.signatures.map((s) => ({
 													signerPubkey: s.signerPubkey,
 													signatureHex: s.signatureHex,
@@ -195,18 +199,15 @@ export function ProposalDetailScreen() {
 							)}
 
 							{/* Cancel CTA */}
-							{proposal.status === 'approved' &&
-								proposal.kind !== 'cancel' &&
-								canCancelProposal(proposal) &&
-								proposal.cancelProposal === null && (
-									<button
-										type="button"
-										className="mt-4 w-full rounded-xl border border-danger bg-white px-4 py-2.5 text-body font-medium text-danger transition hover:bg-danger-surface"
-										onClick={() => navigate(`/proposals/${actionId}/cancel`, { state: { signerPubkey } })}
-									>
-										Cancel this proposal
-									</button>
-								)}
+							{proposal.kind !== 'cancel' && canCancelProposal(proposal) && proposal.cancelProposal === null && (
+								<button
+									type="button"
+									className="mt-4 w-full rounded-xl border border-danger bg-white px-4 py-2.5 text-body font-medium text-danger transition hover:bg-danger-surface"
+									onClick={() => navigate(`/proposals/${actionId}/cancel`, { state: { signerPubkey } })}
+								>
+									Cancel this proposal
+								</button>
+							)}
 						</>
 					)}
 				</div>

@@ -7,6 +7,7 @@ const SIGNER_C = '02cccc'
 
 function proposal(overrides: Partial<ProposalActionInput> = {}): ProposalActionInput {
 	return {
+		chainState: 'open',
 		status: 'pending',
 		broadcastStatus: 'idle',
 		actionType: 'multisig_update',
@@ -140,12 +141,15 @@ for (const status of ['enacted', 'canceled', 'expired'] as const) {
 // queue, so until the reveal confirms there is nothing to cancel — offering it earlier sends the
 // signer to a sign step that can only fail.
 {
-	const queued = { status: 'approved', broadcastStatus: 'reveal_confirmed' } as const
+	const queued = { chainState: 'queued', status: 'approved', broadcastStatus: 'reveal_confirmed' } as const
 
 	const actions = deriveProposalActions(proposal({ ...queued, actionType: 'defcon_3', isCancelable: true }), SIGNER_A)
 	assert.equal(actions.canCancel, true, 'defcon_3 cancel follows the backend field, not authority')
 
-	const defcon1 = deriveProposalActions(proposal({ ...queued, actionType: 'defcon_1', isCancelable: false }), SIGNER_A)
+	const defcon1 = deriveProposalActions(
+		proposal({ ...queued, chainState: 'sequence_number_used', actionType: 'defcon_1', isCancelable: false }),
+		SIGNER_A,
+	)
 	assert.equal(defcon1.canCancel, false, 'defcon_1 with depth 0 offers no cancel')
 
 	for (const broadcastStatus of ['idle', 'commit_broadcasted', 'reveal_broadcasted', 'failed'] as const) {
@@ -164,3 +168,28 @@ for (const status of ['enacted', 'canceled', 'expired'] as const) {
 }
 
 console.log('derive-proposal-actions: all assertions passed.')
+
+for (const chainState of ['unknown', 'sequence_number_used', 'target_not_queued', 'stale_signatures'] as const) {
+	const actions = deriveProposalActions(proposal({ status: 'approved', chainState }), SIGNER_A)
+	assert.deepEqual([actions.canSign, actions.canBroadcast, actions.canCancel], [false, false, false])
+}
+
+assert.equal(deriveProposalActions(proposal({ chainState: 'queued' }), SIGNER_A).canCancel, true)
+assert.equal(
+	deriveProposalActions(proposal({ chainState: 'too_early', status: 'approved' }), SIGNER_A).canBroadcast,
+	false,
+)
+assert.equal(deriveProposalActions(proposal({ provisionalStatus: 'superseded' }), SIGNER_A).canSign, false)
+
+assert.equal(
+	deriveProposalActions(
+		proposal({
+			chainState: 'open',
+			status: 'approved',
+			signatures: [{ signerPubkey: SIGNER_A }, { signerPubkey: SIGNER_A }],
+		}),
+		SIGNER_B,
+	).canBroadcast,
+	false,
+	'approval from queue evidence cannot substitute for missing signatures after a reorg',
+)

@@ -1,3 +1,4 @@
+import { allowsSigning, stateLabels } from '@/lib/asm-proposal-state'
 import type { SequenceNumber } from '@/lib/sequence-number'
 import { useEffect, useState } from 'react'
 import { Navigate, useNavigate, useParams } from 'react-router-dom'
@@ -114,6 +115,14 @@ export function CancelProposalSignScreen() {
 					})
 					if (!cancelRes.ok) throw new Error(cancelRes.error)
 					const cancelProp = cancelRes.data
+					const state = cancelProp.chainState ?? 'unknown'
+					if (!allowsSigning(state)) throw new Error(stateLabels[state])
+					if (
+						cancelProp.provisionalStatus ||
+						cancelProp.broadcastStatus !== 'idle' ||
+						(cancelProp.status !== 'approved' && cancelProp.status !== 'pending')
+					)
+						throw new Error('Signing is closed for this proposal.')
 
 					const expected = await buildCancelActionHex(parent.actionHex, parent.seqNo)
 
@@ -144,7 +153,9 @@ export function CancelProposalSignScreen() {
 						setAlreadySigned(signed)
 					}
 				} else {
-					// Initiate flow: build the cancel action hex from the target proposal
+					if (parent.chainState === 'unknown') throw new Error(stateLabels.unknown)
+					if (parent.chainState !== 'queued' || parent.provisionalStatus) throw new Error(stateLabels.target_not_queued)
+					// Build the cancel action hex from the queued target.
 					const seqNoRes = await getNextSeqNo({ baseUrl: getOrchestratorBaseUrl() })
 					if (!seqNoRes.ok) throw new Error(seqNoRes.error)
 					const nextSeqNo = seqNoRes.data
@@ -202,6 +213,10 @@ export function CancelProposalSignScreen() {
 			const signed = await adapter.signSighash(sighashHex, {
 				seqno: cancelSeqNo,
 				actionHex: cancelActionHex,
+				collected: {
+					signerKeys: [],
+					record: cancelActionId ? { baseUrl: getOrchestratorBaseUrl(), actionId: cancelActionId } : undefined,
+				},
 			})
 
 			if (flow === 'initiate') {

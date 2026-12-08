@@ -1,3 +1,4 @@
+import { withSigningKey } from '@/lib/asm-proposal-state'
 import { tauriCall } from '@/api/tauri-bridge'
 import type { HwAddressEntry, SignSighashResult, SigningContext, WalletAccountInfo, WalletAdapter } from './types'
 
@@ -79,7 +80,7 @@ export function createMnemonicAdapter(opts: MnemonicAdapterOptions): MnemonicAda
 				mnemonic: opts.mnemonic,
 				passphrase: opts.passphrase,
 				derivationPath,
-				context: context.collected ? context : undefined,
+				context: { ...context, collected: withSigningKey(context.collected, publicKeyHex) },
 				sighashHex,
 			})
 			if (!result.ok) {

@@ -1,3 +1,5 @@
+import { allowsSigning, stateLabels } from '@/lib/asm-proposal-state'
+import { observedLabel } from '@/lib/proposal-status'
 import { ProposalBundleActions } from '@/domain/proposal-detail/components/proposal-bundle-actions'
 import { useImportBundle } from '@/domain/proposal-detail/hooks/use-import-bundle'
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
@@ -57,9 +59,6 @@ export function CancelProposalScreen() {
 
 	// The guards only apply to starting a cancel; an existing one is always shown.
 	const isInitiateMode = proposal !== null && proposal.cancelProposal === null
-	if (isInitiateMode && proposal.status !== 'approved') {
-		return <Navigate to={`/proposals/${actionId}`} replace />
-	}
 	if (isInitiateMode && !canCancelProposal(proposal)) {
 		return <Navigate to={`/proposals/${actionId}`} replace />
 	}
@@ -146,6 +145,16 @@ export function CancelProposalScreen() {
 							{proposal.cancelProposal !== null && (
 								<CancelDetailsCard
 									cancelProposal={proposal.cancelProposal}
+									chainState={cancelDetails.cancelProposal?.chainState ?? 'unknown'}
+									stateLabel={
+										cancelDetails.cancelProposal
+											? (observedLabel(cancelDetails.cancelProposal) ??
+												(cancelDetails.cancelProposal.chainState === 'unknown' ? stateLabels.unknown : null))
+											: null
+									}
+									broadcastStatus={cancelDetails.cancelProposal?.broadcastStatus}
+									claimStale={cancelDetails.cancelProposal?.broadcastClaimStale ?? false}
+									provisional={!!cancelDetails.cancelProposal?.provisionalStatus}
 									cancelSeqNo={cancelDetails.cancelProposal?.seqNo ?? null}
 									cancelActionHex={cancelDetails.cancelProposal?.actionHex ?? null}
 									isLoadingDetails={cancelDetails.isLoading}
@@ -164,7 +173,12 @@ export function CancelProposalScreen() {
 								<ProposalBundleActions
 									key={cancelDetails.cancelProposal.actionId}
 									proposal={cancelDetails.cancelProposal}
-									onPasteSignatures={handlePasteSignatures}
+									onPasteSignatures={
+										!cancelDetails.cancelProposal.provisionalStatus &&
+										allowsSigning(cancelDetails.cancelProposal.chainState ?? 'unknown')
+											? handlePasteSignatures
+											: undefined
+									}
 									checkBundleProposal
 								/>
 							)}
@@ -179,7 +193,7 @@ export function CancelProposalScreen() {
 							)}
 
 							{/* No cancel yet — the guards above already checked cancelability */}
-							{proposal.cancelProposal === null && proposal.status === 'approved' && (
+							{proposal.cancelProposal === null && canCancelProposal(proposal) && (
 								<div className="rounded-xl border border-[#e5e7eb] bg-white px-6 py-5 shadow-sm">
 									<p className="m-0 text-body-sm text-[#6b7280]">
 										No cancel proposal initiated yet. Sign with your {signerLabel} to start collecting cancel

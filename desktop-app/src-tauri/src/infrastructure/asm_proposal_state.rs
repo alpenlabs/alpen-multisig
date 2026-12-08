@@ -38,6 +38,11 @@ impl<'a> SigningRoleState<'a> {
             queue: admin.queued(),
         })
     }
+
+    pub fn missing_cancel_target(&self, action: &MultisigAction) -> bool {
+        matches!(action, MultisigAction::Cancel(cancel) if !self.queue.iter().any(|entry|
+            entry.id() == cancel.target_id() && entry.action() == cancel.update()))
+    }
 }
 
 pub fn proposal_state(
@@ -64,14 +69,8 @@ pub fn proposal_state(
         return ProposalState::SequenceNumberUsed;
     }
 
-    if let MultisigAction::Cancel(cancel) = action {
-        if !role
-            .queue
-            .iter()
-            .any(|entry| entry.id() == cancel.target_id() && entry.action() == cancel.update())
-        {
-            return ProposalState::TargetNotQueued;
-        }
+    if role.missing_cancel_target(action) {
+        return ProposalState::TargetNotQueued;
     }
 
     if stored_threshold.is_some_and(|stored| stored != u32::from(role.threshold))

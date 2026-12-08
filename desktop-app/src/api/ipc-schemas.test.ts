@@ -20,6 +20,13 @@ const proposalWithNullBroadcastFields = {
 	expiresAtMs: 2000000,
 }
 
+for (const seqNo of [Number.MAX_SAFE_INTEGER, '9007199254740992', '18446744073709551615']) {
+	assert.equal(proposalSchema.parse({ ...proposalWithNullBroadcastFields, seqNo }).seqNo, seqNo)
+}
+for (const seqNo of [Number.MAX_SAFE_INTEGER + 1, '18446744073709551616', '-1']) {
+	assert.equal(proposalSchema.safeParse({ ...proposalWithNullBroadcastFields, seqNo }).success, false)
+}
+
 const parsed = proposalSchema.safeParse(proposalWithNullBroadcastFields)
 assert.equal(parsed.success, true, `expected parse success, got: ${parsed.success ? '' : parsed.error.message}`)
 if (parsed.success) {

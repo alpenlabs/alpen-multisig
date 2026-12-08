@@ -1,3 +1,4 @@
+import type { SequenceNumber } from '@/lib/sequence-number'
 import { NavigationGuardModal } from '@/components/navigation-guard-modal'
 import { useNavigationGuard } from '@/hooks/use-navigation-guard'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -39,7 +40,7 @@ type Props = {
 	authority: MultisigTargetAuthority
 	/** Signer connected in this session — drives the device-specific signing copy. */
 	walletVendor: WalletVendor
-	nextSeqNo: number | null
+	nextSeqNo: SequenceNumber | null
 	isLoadingSeqNo: boolean
 	currentVk: CurrentVk | null
 	isLoadingCurrentVk: boolean

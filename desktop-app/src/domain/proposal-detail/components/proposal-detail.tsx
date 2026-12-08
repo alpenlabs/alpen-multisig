@@ -17,7 +17,7 @@ import type { PastedSignature } from '@/domain/proposal-detail/model/pasted-sign
 import { deriveProposalActions } from '@/domain/proposal-detail/model/derive-proposal-actions'
 import { authorityDisplayName } from '@/lib/authority-label'
 import { inferProposalTypeLabel } from '@/lib/proposal-type-label'
-import { PROPOSAL_STATUS_STYLE, proposalDisplayStatus, type DisplayStatus } from '@/lib/proposal-status'
+import { observedLabel, PROPOSAL_STATUS_STYLE, proposalDisplayStatus, type DisplayStatus } from '@/lib/proposal-status'
 import { canSendAdditionalPair, proposalSendState, showsSendButton, sendButtonLabel } from '@/lib/proposal-send-state'
 import { describeBroadcastPairs } from '@/domain/proposal-detail/model/broadcast-pairs'
 import { harborFrozeDestination } from '@/lib/safe-harbor-redundancy'
@@ -96,7 +96,7 @@ export function ProposalDetail({
 	bundle,
 	signerPubkey,
 	decodedData,
-	chainState,
+	chainState = proposal.chainState,
 	deviceDisplay,
 	signBlockedReason = null,
 	onSign,
@@ -112,19 +112,22 @@ export function ProposalDetail({
 	const signaturesProgress =
 		requiredSignatures === 0 ? 100 : Math.min((collectedSignatures / requiredSignatures) * 100, 100)
 
-	const { isTerminal, hasQuorum, alreadySigned, canSign: signerCanSign } = deriveProposalActions(proposal, signerPubkey)
-	const canSign = signerCanSign && (chainState === undefined || allowsSigning(chainState))
-	const canSend = chainState === undefined || chainState === 'open'
+	const { isTerminal, hasQuorum, alreadySigned, canSign } = deriveProposalActions(
+		{ ...proposal, chainState },
+		signerPubkey,
+	)
+	const canSend = hasQuorum && !proposal.provisionalStatus && chainState === 'open'
 	const sendState = proposalSendState({
 		...proposal,
 		harborFrozeDestination: harborFrozeDestination(proposal, decodedData.safeHarborActivated),
 	})
 	const lastChange = lastChangeLabel(proposal.updatedAtMs)
 	const offersAdditionalPair =
-		onSendAdditionalPair !== undefined && canSendAdditionalPair(proposal, signerPubkey, holdsBundle)
+		canSend && onSendAdditionalPair !== undefined && canSendAdditionalPair(proposal, signerPubkey, holdsBundle)
 	const broadcastPairs = describeBroadcastPairs(proposal, signerPubkey)
 
 	const displayStatus = proposalDisplayStatus(proposal)
+	const label = observedLabel({ ...proposal, chainState })
 
 	const destinationSection = sweepDestinationSection(decodedData)
 	const title = deriveProposalTitle(proposal, decodedData)
@@ -141,11 +144,7 @@ export function ProposalDetail({
 								#{proposal.seqNo} · {authorityDisplayName(proposal.authority)} · {inferProposalTypeLabel(proposal)}
 							</p>
 						</div>
-						{chainState === undefined || chainState === 'unknown' ? (
-							<StatusBadge status={displayStatus} />
-						) : (
-							<span role="status">{stateLabels[chainState]}</span>
-						)}
+						{label === null ? <StatusBadge status={displayStatus} /> : <span role="status">{label}</span>}
 					</div>
 
 					{chainState === 'unknown' && <p role="status">{stateLabels.unknown}</p>}
@@ -312,7 +311,7 @@ export function ProposalDetail({
 
 					{/* Once the bundle is on its way there is nothing to press — say where it
 					    is instead, so a signer can tell whether it still needs sending (#432). */}
-					{sendState.kind === 'in-flight' && (
+					{canSend && sendState.kind === 'in-flight' && (
 						<button
 							type="button"
 							className="w-full rounded-xl border border-[#e5e7eb] bg-[#f9fafb] px-4 py-3 text-left transition hover:border-[#111827]"
@@ -337,7 +336,7 @@ export function ProposalDetail({
 							Send your own commit + reveal
 						</button>
 					)}
-					{(sendState.kind === 'confirmed' || sendState.kind === 'superseded') && (
+					{((chainState === 'queued' && sendState.kind === 'confirmed') || sendState.kind === 'superseded') && (
 						<div
 							className="rounded-xl border border-[#e5e7eb] bg-[#f9fafb] px-4 py-3"
 							data-testid="e2e-detail-broadcast-stage"
@@ -380,7 +379,9 @@ export function ProposalDetail({
 				<ProposalBundleActions
 					proposal={proposal}
 					bundle={bundle}
-					onPasteSignatures={chainState === undefined || allowsSigning(chainState) ? onPasteSignatures : undefined}
+					onPasteSignatures={
+						!proposal.provisionalStatus && allowsSigning(chainState ?? 'unknown') ? onPasteSignatures : undefined
+					}
 					checkBundleProposal={checkBundleProposal}
 				/>
 			</div>

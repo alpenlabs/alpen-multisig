@@ -1,3 +1,5 @@
+import { stateLabels } from '@/lib/asm-proposal-state'
+import { deriveProposalActions } from '@/domain/proposal-detail/model/derive-proposal-actions'
 import { useEffect, useMemo, useState } from 'react'
 import { PendingExpiryCountdown } from '@/components/pending-expiry-countdown'
 import { Navigate, useNavigate, useParams } from 'react-router-dom'
@@ -55,7 +57,7 @@ export function SignScreen() {
 		proposal !== null &&
 		signerPubkey !== null &&
 		proposal.signatures.some((signature) => signature.signerPubkey.toLowerCase() === signerPubkey.toLowerCase())
-	const canSign = proposal?.status === 'pending' && !signerAlreadySigned
+	const canSign = proposal !== null && deriveProposalActions(proposal, signerPubkey).canSign
 	const proposalTypeLabel = useMemo(() => {
 		if (proposal === null) return 'Proposal update'
 		return inferProposalTypeLabel(proposal)
@@ -206,6 +208,7 @@ export function SignScreen() {
 			const signed = await adapter.signSighash(sighashHex, {
 				seqno: proposal.seqNo,
 				actionHex: decodedActionHex,
+				collected: { signerKeys: [], record: { baseUrl: getOrchestratorBaseUrl(), actionId: proposal.actionId } },
 			})
 			assertWalletPubkeyBinding(signerPubkey, signed.publicKeyHex)
 			const approved = await approveProposal({
@@ -356,9 +359,14 @@ export function SignScreen() {
 							signingMessage={signingMessageSection(deviceDisplay, deviceMessage)}
 							signResult={signResult}
 							isSigning={isSigning}
-							error={signError}
+							error={
+								signError ??
+								(proposal.chainState && !canSign && !['open', 'too_early'].includes(proposal.chainState)
+									? stateLabels[proposal.chainState]
+									: null)
+							}
 							walletVendor={adapter.vendor}
-							onSign={() => void handleSignWithHw()}
+							onSign={canSign ? () => void handleSignWithHw() : undefined}
 						/>
 					</div>
 				) : null}

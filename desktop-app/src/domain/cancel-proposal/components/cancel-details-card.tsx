@@ -1,10 +1,12 @@
+import { allowsSigning, type AsmProposalState } from '@/lib/asm-proposal-state'
 import type { SequenceNumber } from '@/lib/sequence-number'
 import { CopyButton } from '@/components/copy-button'
 import { ApprovalsList } from '@/components/approvals-list'
 import { CheckCircleEmeraldIcon } from '@/assets/icons'
-import type { CancelProposalSummary, ProposalStatus } from '@/api/proposals'
+import type { CancelProposalSummary, Proposal, ProposalStatus } from '@/api/proposals'
 import { deviceCopy } from '@/lib/device-copy'
 import { isTerminalProposalStatus } from '@/lib/proposal-status'
+import { isAbandonedCommitClaim } from '@/lib/proposal-send-state'
 import { truncatePubkey } from '@/lib/pubkey'
 import type { WalletVendor } from '@/wallet/types'
 
@@ -17,6 +19,11 @@ const CANCEL_OUTCOME_COPY: Partial<Record<ProposalStatus, string>> = {
 }
 
 type Props = {
+	chainState: AsmProposalState
+	broadcastStatus: Proposal['broadcastStatus'] | undefined
+	claimStale: boolean
+	provisional: boolean
+	stateLabel: string | null
 	cancelProposal: CancelProposalSummary
 	/** The cancellation's own sequence number — null while its proposal row is still loading. */
 	cancelSeqNo: SequenceNumber | null
@@ -40,6 +47,11 @@ type Props = {
 }
 
 export function CancelDetailsCard({
+	chainState,
+	provisional,
+	broadcastStatus,
+	claimStale,
+	stateLabel,
 	cancelProposal,
 	cancelSeqNo,
 	cancelActionHex,
@@ -56,9 +68,17 @@ export function CancelDetailsCard({
 	const collected = cancelProposal.signatures.length
 	const required = cancelProposal.requiredSignatures
 	const progress = required === 0 ? 100 : Math.min((collected / required) * 100, 100)
-	const hasQuorum = collected >= required
+	const hasQuorum = 0 < required && required <= collected
+	const canSend =
+		hasQuorum &&
+		chainState === 'open' &&
+		cancelProposal.status === 'approved' &&
+		(broadcastStatus === 'idle' ||
+			broadcastStatus === 'failed' ||
+			(broadcastStatus !== undefined && isAbandonedCommitClaim(broadcastStatus, claimStale)))
 	const isTerminal = isTerminalProposalStatus(cancelProposal.status)
-	const isActionable = !isTerminal && !isTerminalProposalStatus(targetStatus)
+	const isActionable =
+		!provisional && allowsSigning(chainState) && !isTerminal && !isTerminalProposalStatus(targetStatus)
 	const alreadySigned =
 		signerPubkey !== null &&
 		cancelProposal.signatures.some((s) => s.signerPubkey.toLowerCase() === signerPubkey.toLowerCase())
@@ -135,6 +155,7 @@ export function CancelDetailsCard({
 						</div>
 					)}
 
+					{stateLabel && <p role="status">{stateLabel}</p>}
 					{/* Outcome of a finished cancel, or the actions of a live one */}
 					{isTerminal ? (
 						<p className="m-0 inline-flex items-center gap-1.5 text-body-sm font-medium text-[#374151]">
@@ -146,14 +167,14 @@ export function CancelDetailsCard({
 					) : (
 						isActionable && (
 							<>
-								{hasQuorum && (
+								{canSend && (
 									<p className="m-0 inline-flex items-center gap-1.5 text-body-sm font-medium text-[#0f9d7a]">
 										<CheckCircleEmeraldIcon width={14} height={14} className="block shrink-0" />
 										Quorum reached — ready to send
 									</p>
 								)}
 
-								{hasQuorum ? (
+								{canSend ? (
 									<button
 										type="button"
 										className="w-full rounded-xl border border-[#111827] bg-[#111827] px-4 py-2.5 text-body font-medium text-white transition hover:bg-black"
@@ -162,6 +183,7 @@ export function CancelDetailsCard({
 										Send cancel tx
 									</button>
 								) : (
+									broadcastStatus === 'idle' &&
 									!alreadySigned && (
 										<button
 											type="button"

@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { ApiResult } from '@/types'
 import { tauriCall } from '@/api/tauri-bridge'
 import {
+	chainStateSchema,
 	authorityMembershipsSchema,
 	currentVkSchema,
 	multisigConfigSchema,
@@ -64,15 +65,7 @@ export async function getProposalState(
 		'get_proposal_state',
 		{ actionHex, seqNo, collected },
 		z.object({
-			kind: z.enum([
-				'open',
-				'too_early',
-				'stale_signatures',
-				'queued',
-				'sequence_number_used',
-				'target_not_queued',
-				'unknown',
-			]),
+			kind: chainStateSchema,
 		}),
 	)
 

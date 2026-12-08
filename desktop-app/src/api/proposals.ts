@@ -1,3 +1,4 @@
+import type { AsmProposalState } from '@/lib/asm-proposal-state'
 import type { SequenceNumber } from '@/lib/sequence-number'
 import type { ApiResult } from '@/types'
 import { broadcastResultSchema, proposalSchema, type PROPOSAL_ACTION_TYPES } from '@/api/ipc-schemas'
@@ -26,6 +27,8 @@ export type CancelProposalSummary = {
 }
 
 export type Proposal = {
+	chainState?: AsmProposalState
+	provisionalStatus?: 'enacted' | 'canceled' | 'expired' | 'superseded'
 	actionId: string
 	seqNo: SequenceNumber
 	authority: string
@@ -95,7 +98,7 @@ export type GetNextSeqNoInput = {
 
 export type CreateProposalInput = {
 	baseUrl: string
-	seqNo: number
+	seqNo: SequenceNumber
 	actionHex: string
 	signerPubkey: string
 	signatureHex: string
@@ -119,8 +122,8 @@ export type ApproveProposalInput = {
 	signatureHex: string
 }
 
-export function getNextSeqNo(input: GetNextSeqNoInput): Promise<ApiResult<number>> {
-	return tauriCall<number>('proposals_get_next_seq_no', { input })
+export function getNextSeqNo(input: GetNextSeqNoInput): Promise<ApiResult<SequenceNumber>> {
+	return tauriCall<SequenceNumber>('proposals_get_next_seq_no', { input })
 }
 
 export function createProposal(input: CreateProposalInput): Promise<ApiResult<Proposal>> {

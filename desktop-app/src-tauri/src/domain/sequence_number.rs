@@ -31,3 +31,7 @@ pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D:
         .parse()
         .map_err(serde::de::Error::custom)
 }
+
+#[derive(serde::Serialize)]
+#[serde(transparent)]
+pub struct SequenceNumberOutput(#[serde(serialize_with = "serialize")] pub u64);

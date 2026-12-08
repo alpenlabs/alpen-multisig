@@ -19,6 +19,7 @@ import { lastChangeLabel } from '@/lib/last-change-label'
 import { changedNothingActionIds, harborFrozeDestination } from '@/lib/safe-harbor-redundancy'
 import { buildProposalTitle } from '@/lib/proposal-title'
 import {
+	observedLabel,
 	PROPOSAL_STATUS_STYLE,
 	proposalDisplayStatus,
 	showsActivationCountdown,
@@ -482,7 +483,7 @@ function ProposalCard({
 		harborFrozeDestination: harborFrozeDestination(proposal, safeHarborActivated),
 	})
 	const lastChange = lastChangeLabel(proposal.updatedAtMs)
-	const awaitingEnactment = sendState.kind === 'confirmed'
+	const awaitingEnactment = proposal.chainState === 'queued' && !proposal.provisionalStatus
 
 	const signButton = canSign ? (
 		<button
@@ -532,7 +533,11 @@ function ProposalCard({
 						)}
 					</p>
 				</div>
-				<StatusBadge status={proposalDisplayStatus(proposal)} />
+				{observedLabel(proposal) ? (
+					<span role="status">{observedLabel(proposal)}</span>
+				) : (
+					<StatusBadge status={proposalDisplayStatus(proposal)} />
+				)}
 			</div>
 
 			<div className="mt-4">
@@ -648,7 +653,7 @@ function ProposalCard({
 						)}
 					</div>
 				</div>
-			) : sendState.kind === 'in-flight' ? (
+			) : proposal.chainState === 'open' && !proposal.provisionalStatus && sendState.kind === 'in-flight' ? (
 				<button
 					type="button"
 					className="mt-4 w-full border-t border-[#eceff3] pt-3 text-left"

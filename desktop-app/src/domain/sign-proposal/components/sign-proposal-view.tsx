@@ -35,7 +35,7 @@ type SignProposalViewProps = {
 	isSigning: boolean
 	error: string | null
 	walletVendor: WalletVendor
-	onSign: () => void
+	onSign?: () => void
 }
 
 function shortenHex(hex: string) {
@@ -317,22 +317,24 @@ export function SignProposalView({
 				)}
 			</div>
 
-			<div className="mt-5 flex justify-end">
-				<button
-					type="button"
-					data-testid="e2e-sign-proposal-submit"
-					className={`inline-flex items-center gap-1.5 rounded-lg border px-4 py-2 text-body font-medium text-white transition disabled:cursor-not-allowed disabled:opacity-60 ${
-						isDestructive
-							? 'border-danger bg-danger hover:bg-danger-strong'
-							: 'border-[#0a0a0a] bg-[#0a0a0a] hover:bg-[#232323]'
-					}`}
-					onClick={onSign}
-					disabled={isSigning}
-				>
-					<PencilWhiteIcon width={14} height={14} />
-					{isSigning ? `Waiting for ${label}...` : `Sign with ${label}`}
-				</button>
-			</div>
+			{onSign && (
+				<div className="mt-5 flex justify-end">
+					<button
+						type="button"
+						data-testid="e2e-sign-proposal-submit"
+						className={`inline-flex items-center gap-1.5 rounded-lg border px-4 py-2 text-body font-medium text-white transition disabled:cursor-not-allowed disabled:opacity-60 ${
+							isDestructive
+								? 'border-danger bg-danger hover:bg-danger-strong'
+								: 'border-[#0a0a0a] bg-[#0a0a0a] hover:bg-[#232323]'
+						}`}
+						onClick={onSign}
+						disabled={isSigning}
+					>
+						<PencilWhiteIcon width={14} height={14} />
+						{isSigning ? `Waiting for ${label}...` : `Sign with ${label}`}
+					</button>
+				</div>
+			)}
 
 			{error ? (
 				<div className="mt-4 rounded-lg border border-danger-border bg-danger-surface px-3 py-2">

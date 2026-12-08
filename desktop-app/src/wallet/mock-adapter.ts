@@ -1,3 +1,4 @@
+import { withSigningKey } from '@/lib/asm-proposal-state'
 import { tauriCall } from '@/api/tauri-bridge'
 import type { WalletAccountInfo, WalletAdapter } from './types'
 
@@ -45,12 +46,12 @@ export function createMockAdapter(): WalletAdapter {
 		},
 
 		async signSighash(sighashHex, context) {
-			if (!connected || !secretKeyHex) {
+			if (!connected || !secretKeyHex || !cachedPublicKeyHex) {
 				throw new Error('Connect the Mock wallet first.')
 			}
 			const result = await tauriCall<{ public_key_hex: string; signature_hex: string }>('sign_action_sighash', {
 				secretKeyHex,
-				context: context?.collected ? context : undefined,
+				context: context ? { ...context, collected: withSigningKey(context.collected, cachedPublicKeyHex) } : undefined,
 				sighashHex,
 			})
 			if (!result.ok) {

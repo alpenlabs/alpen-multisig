@@ -1,3 +1,4 @@
+import { withSigningKey } from '@/lib/asm-proposal-state'
 import { tauriCall } from '@/api/tauri-bridge'
 import type {
 	SignSighashResult,
@@ -93,7 +94,7 @@ export function createHwAdapter(vendor: WalletVendor): WalletAdapter {
 			const result = await tauriCall<SignatureResult>('hw_wallet_sign', {
 				vendor,
 				seqno: context.seqno,
-				collected: context.collected,
+				collected: withSigningKey(context.collected, publicKeyHex),
 				actionHex: context.actionHex,
 				derivationPath: currentDerivationPath,
 			})

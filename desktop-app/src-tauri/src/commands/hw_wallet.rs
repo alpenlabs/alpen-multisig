@@ -83,13 +83,13 @@ pub async fn hw_wallet_sign(
     let network = network_from_env().map_err(|e| e.to_string())?;
     let seqno = seqno.parse()?;
     let message = signing::render_signing_message(seqno, &action_hex, network)?;
-    if let Some(collected) = collected {
+    {
         let url = super::asm_state::strata_rpc_url(&node_config)?;
         super::proposal_state::require(
             &url,
             &action_hex,
             seqno,
-            &collected,
+            &collected.unwrap_or_default(),
             super::proposal_state::Operation::Sign,
         )
         .await?;

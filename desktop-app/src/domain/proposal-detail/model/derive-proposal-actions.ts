@@ -1,3 +1,4 @@
+import { allowsSigning, type AsmProposalState } from '@/lib/asm-proposal-state'
 import type { ActionType, BroadcastStatus, ProposalStatus } from '@/api/proposals'
 import { isAbandonedCommitClaim } from '@/lib/proposal-send-state'
 import { hasProposalQuorum, isTerminalProposalStatus } from '@/lib/proposal-status'
@@ -6,6 +7,8 @@ import { hasProposalQuorum, isTerminalProposalStatus } from '@/lib/proposal-stat
 // Kept as a structural subset of `Proposal` so callers pass the real domain
 // object while tests can build lean fixtures.
 export type ProposalActionInput = {
+	chainState?: AsmProposalState
+	provisionalStatus?: string
 	status: ProposalStatus
 	broadcastStatus: BroadcastStatus
 	broadcastClaimStale?: boolean
@@ -26,19 +29,22 @@ export type ProposalActions = {
 }
 
 type CancelableInput = {
+	chainState?: AsmProposalState
+	provisionalStatus?: string
+	cancelProposal?: { actionId: string } | null
 	status: ProposalStatus
 	broadcastStatus: BroadcastStatus
 	isCancelable: boolean
 }
 
-// Whether to offer starting a cancel against this proposal.
-//
-// Two halves. Whether the action can be cancelled at all is the backend's answer from live
-// confirmation depth — the same gate `create_cancel_proposal` uses; the desktop holds no authority
-// allow-list. Whether there is anything to cancel yet is the chain's: a cancel names the update's
-// id in the ASM queue, and the update is queued only once its reveal confirms.
 export function canCancelProposal(proposal: CancelableInput): boolean {
-	return proposal.isCancelable && proposal.status === 'approved' && proposal.broadcastStatus === 'reveal_confirmed'
+	// If a used update is queued, then only cancel actions are offered.
+	return (
+		proposal.chainState === 'queued' &&
+		!proposal.provisionalStatus &&
+		!isTerminalProposalStatus(proposal.status) &&
+		proposal.cancelProposal == null
+	)
 }
 
 // Single source of truth for signer-facing action availability on a proposal.
@@ -56,7 +62,13 @@ export function deriveProposalActions(proposal: ProposalActionInput, signerPubke
 		signerPubkey !== null &&
 		proposal.signatures.some((s) => s.signerPubkey.toLowerCase() === signerPubkey.toLowerCase())
 
-	const canSign = !isTerminal && !broadcastStarted && signerPubkey !== null && !alreadySigned
+	const canSign =
+		!proposal.provisionalStatus &&
+		allowsSigning(proposal.chainState ?? 'unknown') &&
+		!isTerminal &&
+		!broadcastStarted &&
+		signerPubkey !== null &&
+		!alreadySigned
 
 	// `failed` re-opens sending on purpose. The backend accepts a re-broadcast from
 	// `Idle | Failed` and rejects every other state with a conflict, so hiding the
@@ -65,6 +77,8 @@ export function deriveProposalActions(proposal: ProposalActionInput, signerPubke
 	// same hole: the app died before any txid was stored, and the backend takes that
 	// row again. Inside the window the claimer may still be signing, so no button.
 	const canBroadcast =
+		!proposal.provisionalStatus &&
+		proposal.chainState === 'open' &&
 		hasQuorum &&
 		proposal.status === 'approved' &&
 		(proposal.broadcastStatus === 'idle' ||

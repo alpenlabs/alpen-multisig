@@ -1,3 +1,5 @@
+use desktop_app::application::{orchestrator_auth, orchestrator_client::OrchestratorClient};
+use desktop_app::domain::proposal::Proposal;
 use desktop_app::domain::signer_id::SignerId;
 use desktop_app::infrastructure::{
     asm_proposal_state::{proposal_state, ProposalState, SigningRoleState},
@@ -12,14 +14,48 @@ use strata_asm_txs_admin::actions::MultisigAction;
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CollectedSigners {
+    pub record: Option<Record>,
+
     pub signer_keys: Vec<String>,
     pub required_signatures: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Record {
+    base_url: String,
+    action_id: String,
+}
+
+impl From<&Proposal> for CollectedSigners {
+    fn from(proposal: &Proposal) -> Self {
+        Self {
+            signer_keys: proposal
+                .signatures
+                .iter()
+                .map(|signature| signature.signer_pubkey.clone())
+                .collect(),
+            required_signatures: Some(u32::from(proposal.required_signatures)),
+            record: None,
+        }
+    }
+}
+
+pub fn require_unfinished(proposal: &Proposal) -> Result<(), String> {
+    if !matches!(proposal.status.as_str(), "pending" | "approved")
+        || proposal.provisional_status.is_some()
+    {
+        return Err("This proposal is no longer open for actions.".into());
+    }
+
+    Ok(())
 }
 
 pub struct Observation {
     pub state: ProposalState,
     pub last_seqno: Option<u64>,
     has_quorum: bool,
+    pub(super) missing_target: bool,
 }
 
 pub async fn observe(
@@ -69,6 +105,9 @@ pub fn from_admin(
 
     Ok(Observation {
         state,
+        missing_target: role
+            .as_ref()
+            .is_some_and(|role| role.missing_cancel_target(&action)),
         last_seqno: role.map(|role| role.last_seqno),
         has_quorum,
     })
@@ -102,8 +141,44 @@ pub async fn require(
 ) -> Result<(), String> {
     // If the app signs or sends, then the command doing so reads the ASM and requires an allowed state.
     // If the ASM cannot answer, then only Copy and Download bundle remain available.
+    let mut fresh;
+    let mut signing_closed = false;
+    let collected = if let Some(record) = &collected.record {
+        let client = orchestrator_auth::authenticated_client_for(&record.base_url)?;
+        let proposal = client
+            .get_proposal(&record.action_id)
+            .await
+            .map_err(|error| error.to_string())?;
+
+        let reviewed = action_hex.strip_prefix("0x").unwrap_or(action_hex);
+        let stored = proposal
+            .action_hex
+            .strip_prefix("0x")
+            .unwrap_or(&proposal.action_hex);
+
+        if proposal.seq_no != seq_no || !stored.eq_ignore_ascii_case(reviewed) {
+            return Err("The proposal does not match the reviewed action.".into());
+        }
+
+        signing_closed =
+            proposal.broadcast_status != "idle" || require_unfinished(&proposal).is_err();
+        fresh = CollectedSigners::from(&proposal);
+        fresh.signer_keys.extend_from_slice(&collected.signer_keys);
+        &fresh
+    } else {
+        collected
+    };
     let observation = observe(rpc_url, action_hex, seq_no, collected).await?;
+    // If the state is Too early, then only signing is allowed. If Open, then sending also needs quorum.
+    // If a cancel target left the queue, then signing and sending the cancel are refused.
+    if observation.missing_target {
+        return Err("This update is no longer in the queue. Nothing to cancel.".into());
+    }
+
     match observation.state {
+        ProposalState::Open | ProposalState::TooEarly if signing_closed => {
+            Err("Signing is closed for this proposal.".into())
+        }
         ProposalState::Open if matches!(operation, Operation::Send) && !observation.has_quorum => {
             Err("More signatures are needed to send.".into())
         }

@@ -1,3 +1,4 @@
+import { parseSequenceNumber, type SequenceNumber } from '@/lib/sequence-number'
 import { useCallback, useEffect, useState } from 'react'
 import { getCurrentOperators, getCurrentVk } from '@/api/asm-state'
 import type { CurrentVk } from '@/api/asm-state'
@@ -34,7 +35,7 @@ export function isSessionExpiredReauthError(error: unknown): boolean {
 }
 
 export type UseCreateProposalReturn = {
-	nextSeqNo: number | null
+	nextSeqNo: SequenceNumber | null
 	isLoadingSeqNo: boolean
 	currentVk: CurrentVk | null
 	isLoadingCurrentVk: boolean
@@ -52,7 +53,7 @@ export function useCreateProposal(): UseCreateProposalReturn {
 	const { adapter } = useWalletSession()
 	const { selectedRole } = useSession()
 
-	const [nextSeqNo, setNextSeqNo] = useState<number | null>(null)
+	const [nextSeqNo, setNextSeqNo] = useState<SequenceNumber | null>(null)
 	const [isLoadingSeqNo, setIsLoadingSeqNo] = useState(true)
 	const [currentVk, setCurrentVk] = useState<CurrentVk | null>(null)
 	const [isLoadingCurrentVk, setIsLoadingCurrentVk] = useState(true)
@@ -190,8 +191,8 @@ export function useCreateProposal(): UseCreateProposalReturn {
 		setError(null)
 		setIsSubmitting(true)
 		try {
-			const seqNo = Number(formData.seqNo.trim())
-			if (!Number.isInteger(seqNo) || seqNo < 0) {
+			const seqNo = parseSequenceNumber(formData.seqNo.trim())
+			if (seqNo === null) {
 				throw new Error('Sequence number must be a valid non-negative integer')
 			}
 
@@ -202,7 +203,11 @@ export function useCreateProposal(): UseCreateProposalReturn {
 			const sighashResult = await computeSighash(seqNo, actionHex)
 			if (!sighashResult.ok) throw new Error(sighashResult.error)
 
-			const sig = await adapter.signSighash(sighashResult.data.sighashHex, { seqno: seqNo, actionHex })
+			const sig = await adapter.signSighash(sighashResult.data.sighashHex, {
+				seqno: seqNo,
+				actionHex,
+				collected: { signerKeys: [] },
+			})
 
 			const createResult = await createProposal({
 				baseUrl: getOrchestratorBaseUrl(),
@@ -227,8 +232,8 @@ export function useCreateProposal(): UseCreateProposalReturn {
 	async function computeProposalPreview(formData: CreateProposalFormValues): Promise<ProposalPreview | null> {
 		setError(null)
 		try {
-			const seqNo = Number(formData.seqNo.trim())
-			if (!Number.isInteger(seqNo) || seqNo < 0) {
+			const seqNo = parseSequenceNumber(formData.seqNo.trim())
+			if (seqNo === null) {
 				throw new Error('Sequence number must be a valid non-negative integer')
 			}
 			await assertValidSessionForProposalCreation()

@@ -1,3 +1,5 @@
+import { stateLabels } from './asm-proposal-state'
+import type { Proposal } from '@/api/proposals'
 import type { ActionType, BroadcastStatus, ProposalStatus } from '@/api/proposals'
 
 /**
@@ -126,14 +128,24 @@ export function isTerminalProposalStatus(status: ProposalStatus): boolean {
 
 type QuorumInput = {
 	status: ProposalStatus
-	signatures: readonly unknown[]
+	signatures: ReadonlyArray<{ signerPubkey: string }>
 	requiredSignatures: number
 }
 
-/** A live proposal that is approved or has collected enough signatures. Never true once terminal. */
+/** Queue evidence can mark a proposal approved before any signatures reach the orchestrator. */
 export function hasProposalQuorum(proposal: QuorumInput): boolean {
 	return (
 		!isTerminalProposalStatus(proposal.status) &&
-		(proposal.status === 'approved' || proposal.signatures.length >= proposal.requiredSignatures)
+		0 < proposal.requiredSignatures &&
+		proposal.requiredSignatures <=
+			new Set(proposal.signatures.map((signature) => signature.signerPubkey.toLowerCase())).size
 	)
+}
+
+// If only the tip implies an end state, then mark the word as not yet final.
+// If the ASM cannot answer, then the page keeps the last known label.
+export function observedLabel(proposal: Pick<Proposal, 'status' | 'chainState' | 'provisionalStatus'>) {
+	if (isTerminalProposalStatus(proposal.status)) return null
+	if (proposal.provisionalStatus) return PROPOSAL_STATUS_STYLE[proposal.provisionalStatus].label + ', not yet final'
+	return proposal.chainState && proposal.chainState !== 'unknown' ? stateLabels[proposal.chainState] : null
 }

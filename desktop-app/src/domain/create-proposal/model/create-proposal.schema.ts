@@ -1,3 +1,4 @@
+import { parseSequenceNumber } from '@/lib/sequence-number'
 import { z } from 'zod'
 import { VK_PREDICATE_TYPES } from '@/lib/vk-predicate'
 import { normalizeAdminId } from '@/lib/admin-id'
@@ -113,8 +114,7 @@ export function buildCreateProposalFormSchema({
 		} else if (!/^\d+$/.test(seqNoTrim)) {
 			ctx.addIssue({ code: 'custom', path: ['seqNo'], message: 'Must be a non-negative integer' })
 		} else {
-			const seqNo = Number(seqNoTrim)
-			if (!Number.isInteger(seqNo) || seqNo < 0) {
+			if (parseSequenceNumber(seqNoTrim) === null) {
 				ctx.addIssue({
 					code: 'custom',
 					path: ['seqNo'],

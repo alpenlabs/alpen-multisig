@@ -10,8 +10,16 @@ export const stateLabels = {
 
 export type AsmProposalState = keyof typeof stateLabels
 
-export type CollectedSigners = { signerKeys: string[]; requiredSignatures?: number }
+export type CollectedSigners = {
+	record?: { baseUrl: string; actionId: string }
+	signerKeys: string[]
+	requiredSignatures?: number
+}
 
 export function allowsSigning(state: AsmProposalState) {
 	return state === 'open' || state === 'too_early'
+}
+
+export function withSigningKey(collected: CollectedSigners | undefined, publicKeyHex: string): CollectedSigners {
+	return { ...collected, signerKeys: [...(collected?.signerKeys ?? []), publicKeyHex] }
 }

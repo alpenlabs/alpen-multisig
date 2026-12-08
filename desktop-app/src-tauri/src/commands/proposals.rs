@@ -1,3 +1,4 @@
+use super::proposal_state::{self, CollectedSigners, Operation};
 use desktop_app::application::commit_funding::AdminWalletCommitFunding;
 use desktop_app::application::orchestrator_auth;
 use desktop_app::application::orchestrator_client::{
@@ -24,12 +25,14 @@ use desktop_app::infrastructure::node_config_store::NodeConfigState;
 use desktop_app::infrastructure::orchestrator_client::HttpOrchestratorClient;
 use desktop_app::infrastructure::rpc_timeout::RPC_TIMEOUT;
 use desktop_app::infrastructure::tx_lookups::{ElectrumTxLookup, NodeTxLookup};
+use desktop_app::infrastructure::{asm_proposal_state::ProposalState, asm_status_rpc};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateProposalInput {
     pub base_url: String,
+    #[serde(deserialize_with = "desktop_app::domain::sequence_number::deserialize")]
     pub seq_no: u64,
     pub action_hex: String,
     pub signer_pubkey: String,
@@ -98,6 +101,8 @@ pub struct CancelProposalSummaryDto {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProposalDto {
+    pub chain_state: Option<ProposalState>,
+    pub provisional_status: Option<desktop_app::domain::proposal::ProvisionalStatus>,
     pub action_id: String,
     #[serde(serialize_with = "desktop_app::domain::sequence_number::serialize")]
     pub seq_no: u64,
@@ -137,8 +142,45 @@ pub struct BroadcastAttemptDto {
 #[tauri::command]
 pub async fn proposals_create_cancel(
     input: CreateCancelProposalInput,
+    node_config: tauri::State<'_, NodeConfigState>,
 ) -> Result<ProposalDto, String> {
     let client = build_client(input.base_url)?;
+    let url = super::asm_state::strata_rpc_url(&node_config)?;
+    let target = client
+        .get_proposal(&input.target_action_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let admin = asm_status_rpc::fetch_admin_state(&url)
+        .await
+        .map_err(|_| "The ASM could not answer.")?;
+    let observation = proposal_state::from_admin(
+        Some(&admin),
+        &target.action_hex,
+        target.seq_no,
+        &CollectedSigners::from(&target),
+    )?;
+    let ProposalState::Queued { update_id } = observation.state else {
+        return Err("This update is no longer in the queue. Nothing to cancel.".into());
+    };
+    proposal_state::require_unfinished(&target)?;
+    let expected = desktop_app::infrastructure::action_codec::encode_cancel_hex_for_target(
+        &target.action_hex,
+        u64::from(update_id),
+    )
+    .map_err(|error| error.to_string())?;
+
+    if !expected.eq_ignore_ascii_case(&input.action_hex) || target.cancel_proposal.is_some() {
+        return Err("The queued target or its cancel changed. Reload the proposal.".into());
+    }
+
+    proposal_state::require(
+        &url,
+        &input.action_hex,
+        input.seq_no,
+        &CollectedSigners::default(),
+        Operation::Sign,
+    )
+    .await?;
     let signature = Signature {
         signer_pubkey: input.signer_pubkey,
         signature_hex: input.signature_hex,
@@ -249,6 +291,8 @@ fn map_proposal(proposal: Proposal) -> ProposalDto {
     let updated_at_ms = proposal.updated_at as u64;
     let expires_at_ms = proposal.expires_at.map(|ms| ms as u64);
     ProposalDto {
+        chain_state: None,
+        provisional_status: proposal.provisional_status,
         action_id: proposal.action_id,
         seq_no: proposal.seq_no,
         authority: proposal.authority.as_str().to_string(),
@@ -283,6 +327,48 @@ fn map_proposal(proposal: Proposal) -> ProposalDto {
                 .collect()
         }),
     }
+}
+
+fn map_observed(
+    proposal: Proposal,
+    admin: Option<&strata_asm_proto_administration::AdministrationSubprotoState>,
+) -> ProposalDto {
+    let state = matches!(proposal.status.as_str(), "pending" | "approved").then(|| {
+        proposal_state::from_admin(
+            admin,
+            &proposal.action_hex,
+            proposal.seq_no,
+            &CollectedSigners::from(&proposal),
+        )
+        .map_or(ProposalState::Unknown, |observation| observation.state)
+    });
+    let mut dto = map_proposal(proposal);
+    dto.chain_state = state;
+
+    dto
+}
+
+async fn check_online_action(
+    client: &HttpOrchestratorClient,
+    rpc_url: &str,
+    id: &str,
+    operation: Operation,
+) -> Result<(), String> {
+    let proposal = client
+        .get_proposal(id)
+        .await
+        .map_err(|error| error.to_string())?;
+    // Ask the ASM first so a missing cancel target has the same refusal on every screen.
+    proposal_state::require(
+        rpc_url,
+        &proposal.action_hex,
+        proposal.seq_no,
+        &CollectedSigners::from(&proposal),
+        operation,
+    )
+    .await?;
+
+    proposal_state::require_unfinished(&proposal)
 }
 
 fn build_client(base_url: String) -> Result<HttpOrchestratorClient, String> {
@@ -415,7 +501,7 @@ pub async fn proposals_resubmit_reveal(
     pending: tauri::State<'_, PendingReveals>,
 ) -> Result<String, String> {
     // Validates the base URL and the orchestrator session, as every proposal command does.
-    build_client(input.base_url)?;
+    let client = build_client(input.base_url)?;
     let cfg = node_config
         .0
         .read()
@@ -427,6 +513,7 @@ pub async fn proposals_resubmit_reveal(
         HttpBitcoinRpcClient::new(&env.btc_rpc_url, &env.btc_rpc_user, &env.btc_rpc_pass),
     );
     let broadcasters = broadcaster_chain(cfg.electrum_url(), btc_rpc);
+    check_online_action(&client, &env.asm_rpc_url, &input.action_id, Operation::Send).await?;
     proposals::resubmit_reveal(&pending, &broadcasters, &input.action_id)
         .await
         .map_err(|e| match e {
@@ -817,11 +904,14 @@ fn serialize_wallet_error<E: serde::Serialize + std::fmt::Debug>(e: E) -> String
 }
 
 #[tauri::command]
-pub async fn proposals_get_next_seq_no(input: GetNextSeqNoInput) -> Result<u64, String> {
+pub async fn proposals_get_next_seq_no(
+    input: GetNextSeqNoInput,
+) -> Result<desktop_app::domain::sequence_number::SequenceNumberOutput, String> {
     let client = build_client(input.base_url)?;
     client
         .get_next_seq_no()
         .await
+        .map(desktop_app::domain::sequence_number::SequenceNumberOutput)
         .map_err(|e: OrchestratorError| e.to_string())
 }
 
@@ -845,35 +935,115 @@ pub async fn proposals_create(input: CreateProposalInput) -> Result<ProposalDto,
 }
 
 #[tauri::command]
-pub async fn proposals_list(input: ListProposalsInput) -> Result<Vec<ProposalDto>, String> {
+pub async fn proposals_list(
+    input: ListProposalsInput,
+    node_config: tauri::State<'_, NodeConfigState>,
+) -> Result<Vec<ProposalDto>, String> {
     let client = build_client(input.base_url)?;
     let proposals = proposals::list_proposals(&client, input.status.as_deref())
         .await
         .map_err(map_proposal_error)?;
-    Ok(proposals.into_iter().map(map_proposal).collect())
+    let url = super::asm_state::strata_rpc_url(&node_config);
+    // If the ASM cannot answer during a list read, then keep every row and its last known label.
+    let admin = if proposals
+        .iter()
+        .any(|proposal| matches!(proposal.status.as_str(), "pending" | "approved"))
+    {
+        match url {
+            Ok(url) => asm_status_rpc::fetch_admin_state(&url).await.ok(),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+
+    let mut rows: Vec<_> = proposals
+        .into_iter()
+        .map(|proposal| map_observed(proposal, admin.as_ref()))
+        .collect();
+    let cancels: std::collections::HashMap<_, _> = rows
+        .iter()
+        .filter_map(|row| {
+            Some((
+                row.target_action_id.clone()?,
+                CancelProposalSummaryDto {
+                    action_id: row.action_id.clone(),
+                    status: row.status.clone(),
+                    signatures: row.signatures.clone(),
+                    required_signatures: row.required_signatures,
+                },
+            ))
+        })
+        .collect();
+
+    for row in &mut rows {
+        row.cancel_proposal = cancels.get(&row.action_id).cloned();
+    }
+
+    Ok(rows)
 }
 
 #[tauri::command]
-pub async fn proposals_get(input: GetProposalInput) -> Result<ProposalDto, String> {
+pub async fn proposals_get(
+    input: GetProposalInput,
+    node_config: tauri::State<'_, NodeConfigState>,
+) -> Result<ProposalDto, String> {
     let client = build_client(input.base_url)?;
     let proposal = proposals::get_update_action(&client, &input.action_id)
         .await
         .map_err(map_proposal_error)?;
-    Ok(map_proposal(proposal))
+    let admin = if matches!(proposal.status.as_str(), "pending" | "approved") {
+        match super::asm_state::strata_rpc_url(&node_config) {
+            Ok(url) => asm_status_rpc::fetch_admin_state(&url).await.ok(),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+
+    Ok(map_observed(proposal, admin.as_ref()))
 }
 
 /// Pre-broadcast guard for a Cancel proposal: is its target action still queued on the ASM?
 #[tauri::command]
-pub async fn proposals_check_cancel_target_queued(input: GetProposalInput) -> Result<bool, String> {
+pub async fn proposals_check_cancel_target_queued(
+    input: GetProposalInput,
+    node_config: tauri::State<'_, NodeConfigState>,
+) -> Result<bool, String> {
     let client = build_client(input.base_url)?;
-    proposals::get_cancel_target_status(&client, &input.action_id)
+    let proposal = client
+        .get_proposal(&input.action_id)
         .await
-        .map_err(map_proposal_error)
+        .map_err(|error| error.to_string())?;
+
+    if proposal.target_action_id.is_none() {
+        return Err("This proposal is not a cancel.".into());
+    }
+
+    let url = super::asm_state::strata_rpc_url(&node_config)?;
+    let observation = proposal_state::observe(
+        &url,
+        &proposal.action_hex,
+        proposal.seq_no,
+        &CollectedSigners::from(&proposal),
+    )
+    .await?;
+
+    if observation.state == ProposalState::Unknown {
+        return Err("The ASM could not answer.".into());
+    }
+
+    Ok(!observation.missing_target)
 }
 
 #[tauri::command]
-pub async fn proposals_approve(input: ApproveProposalInput) -> Result<ProposalDto, String> {
+pub async fn proposals_approve(
+    input: ApproveProposalInput,
+    node_config: tauri::State<'_, NodeConfigState>,
+) -> Result<ProposalDto, String> {
     let client = build_client(input.base_url)?;
+    let url = super::asm_state::strata_rpc_url(&node_config)?;
+    check_online_action(&client, &url, &input.action_id, Operation::Sign).await?;
     let signature = Signature {
         signer_pubkey: input.signer_pubkey,
         signature_hex: input.signature_hex,
@@ -1024,6 +1194,7 @@ pub async fn proposals_prepare_broadcast(
     let fee_rate = FeeRate::new(input.fee_rate_sat_per_kvb, FALLBACK_MIN_RELAY_SAT_PER_KVB)
         .map_err(|e| e.to_string())?;
 
+    check_online_action(&client, &env.asm_rpc_url, &input.action_id, Operation::Send).await?;
     let (commit_address, commit_amount_sats, estimated_fee_sats) =
         proposals::prepare_broadcast_local(
             &client,
@@ -1084,6 +1255,13 @@ pub async fn proposals_broadcast(
     } else {
         proposals::SendMode::Claim
     };
+    check_online_action(
+        client.as_ref(),
+        &env.asm_rpc_url,
+        &input.action_id,
+        Operation::Send,
+    )
+    .await?;
     let (commit_txid, reveal_txid) = proposals::submit_commit_then_reveal(
         client.as_ref(),
         &broadcasters,
@@ -1301,6 +1479,7 @@ pub async fn proposals_prepare_broadcast_manual(
         .map_err(|e| e.to_string())?;
 
     let collected = super::proposal_state::CollectedSigners {
+        record: None,
         signer_keys: input
             .signatures
             .iter()
@@ -1385,6 +1564,7 @@ pub async fn proposals_broadcast_manual(
         .map_err(|e| e.to_string())?;
 
     let collected = super::proposal_state::CollectedSigners {
+        record: None,
         signer_keys: input
             .signatures
             .iter()

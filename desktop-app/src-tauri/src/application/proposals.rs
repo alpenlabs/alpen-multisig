@@ -1709,6 +1709,7 @@ mod tests {
                 });
             }
             let response = OrcProposal {
+                provisional_status: None,
                 action_id: format!("action_{}", request.seq_no),
                 authority: Authority::StrataAdmin,
                 seq_no: request.seq_no,
@@ -1765,6 +1766,7 @@ mod tests {
             // A `cancel_` prefix keeps the cancel proposal's own id distinguishable from the
             // target's `action_` id, so tests can prove which one the transition targets.
             let response = OrcProposal {
+                provisional_status: None,
                 action_id: format!("cancel_{}", request.seq_no),
                 authority: Authority::StrataAdmin,
                 seq_no: request.seq_no,
@@ -1804,6 +1806,7 @@ mod tests {
                 });
             }
             Ok(OrcProposal {
+                provisional_status: None,
                 action_id: action_id.to_string(),
                 authority: Authority::StrataAdmin,
                 seq_no: 1,
@@ -1864,6 +1867,7 @@ mod tests {
                 })
                 .collect();
             Ok(OrcProposal {
+                provisional_status: None,
                 action_id: action_id.to_string(),
                 authority: Authority::StrataAdmin,
                 seq_no: 1,
@@ -1897,6 +1901,7 @@ mod tests {
             *self.transition_called.lock().unwrap() = true;
             *self.last_transition_action_id.lock().unwrap() = Some(action_id.to_string());
             Ok(OrcProposal {
+                provisional_status: None,
                 action_id: action_id.to_string(),
                 authority: Authority::StrataAdmin,
                 seq_no: 1,
@@ -1942,6 +1947,7 @@ mod tests {
                 });
             }
             Ok(vec![OrcProposal {
+                provisional_status: None,
                 action_id: "action_1".to_string(),
                 authority: Authority::StrataAdmin,
                 seq_no: 1,
@@ -1986,6 +1992,7 @@ mod tests {
             }
             *self.claim_broadcast_called.lock().unwrap() = true;
             Ok(OrcProposal {
+                provisional_status: None,
                 action_id: action_id.to_string(),
                 authority: Authority::StrataAdmin,
                 seq_no: 1,
@@ -2025,6 +2032,7 @@ mod tests {
             *self.report_broadcast_called.lock().unwrap() = true;
             *self.last_report_request.lock().unwrap() = Some(request.clone());
             Ok(OrcProposal {
+                provisional_status: None,
                 action_id: action_id.to_string(),
                 authority: Authority::StrataAdmin,
                 seq_no: 1,
@@ -2616,6 +2624,7 @@ mod tests {
                 (None, None) => ("idle".to_string(), None),
             };
             Ok(OrcProposal {
+                provisional_status: None,
                 action_id: action_id.to_string(),
                 authority: Authority::StrataAdmin,
                 seq_no: 1,
@@ -2679,6 +2688,7 @@ mod tests {
         async fn claim_broadcast(&self, action_id: &str) -> Result<OrcProposal, OrchestratorError> {
             *self.claimed.lock().unwrap() = true;
             Ok(OrcProposal {
+                provisional_status: None,
                 action_id: action_id.to_string(),
                 authority: Authority::StrataAdmin,
                 seq_no: 1,
@@ -2729,6 +2739,7 @@ mod tests {
                 .map(str::to_string)
                 .or(request.reveal_txid);
             Ok(OrcProposal {
+                provisional_status: None,
                 action_id: action_id.to_string(),
                 authority: Authority::StrataAdmin,
                 seq_no: 1,

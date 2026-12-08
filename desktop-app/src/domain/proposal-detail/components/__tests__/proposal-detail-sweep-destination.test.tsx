@@ -66,6 +66,7 @@ function renderForSigner(signBlockedReason: string | null): string {
 	return renderToStaticMarkup(
 		<ProposalDetail
 			proposal={PROPOSAL}
+			chainState="open"
 			signerPubkey={SIGNER}
 			decodedData={{ ...NOTHING_DECODED, safeHarborProposed: PROPOSED }}
 			signBlockedReason={signBlockedReason}
@@ -85,3 +86,38 @@ const ready = renderForSigner(null)
 assert.ok(ready.match(SIGN_BUTTON) !== null, 'Sign is offered to a signer of a pending proposal')
 assert.doesNotMatch(ready.match(SIGN_BUTTON)?.[0] ?? '', /disabled=""/, 'Sign is enabled when nothing blocks it')
 console.log('ProposalDetail: Sign blocked only while a reason is given OK')
+
+for (const chainState of [
+	'unknown',
+	'queued',
+	'stale_signatures',
+	'sequence_number_used',
+	'target_not_queued',
+] as const) {
+	const html = renderToStaticMarkup(
+		<ProposalDetail
+			proposal={{ ...PROPOSAL, chainState }}
+			signerPubkey={SIGNER}
+			decodedData={NOTHING_DECODED}
+			onSign={() => {}}
+			onBroadcast={() => {}}
+			onPasteSignatures={() => {}}
+		/>,
+	)
+	assert.doesNotMatch(html, SIGN_BUTTON)
+	assert.doesNotMatch(html, /aria-label="Import bundle"/)
+	assert.match(html, /aria-label="Copy bundle"/)
+	assert.match(html, /aria-label="Download bundle"/)
+}
+
+const provisional = renderToStaticMarkup(
+	<ProposalDetail
+		proposal={{ ...PROPOSAL, chainState: 'open', provisionalStatus: 'canceled' }}
+		signerPubkey={SIGNER}
+		decodedData={NOTHING_DECODED}
+		onSign={() => {}}
+		onBroadcast={() => {}}
+	/>,
+)
+assert.match(provisional, /Canceled, not yet final/)
+assert.doesNotMatch(provisional, SIGN_BUTTON)

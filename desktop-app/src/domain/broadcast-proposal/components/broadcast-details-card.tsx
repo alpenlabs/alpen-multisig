@@ -242,7 +242,11 @@ export function BroadcastDetailsCard({
 				<button
 					type="button"
 					data-testid="e2e-broadcast-confirm"
-					disabled={isBroadcastConfirmDisabled({ isBroadcasting, canSign, targetQueued, adminWalletInfo })}
+					disabled={
+						proposal?.chainState !== 'open' ||
+						Boolean(proposal?.provisionalStatus) ||
+						isBroadcastConfirmDisabled({ isBroadcasting, canSign, targetQueued, adminWalletInfo })
+					}
 					onClick={onBroadcast}
 					className="w-full rounded-xl border border-[#111827] bg-[#111827] px-4 py-2.5 text-body font-medium text-white transition hover:bg-black disabled:cursor-not-allowed disabled:opacity-60"
 				>
@@ -250,8 +254,7 @@ export function BroadcastDetailsCard({
 				</button>
 				{targetQueued === false && (
 					<p className="mt-2 text-center text-label text-danger-strong">
-						The action targeted by this cancel is no longer queued on the ASM (it was already enacted or removed) — this
-						cancel can no longer be sent.
+						This update is no longer in the queue. Nothing to cancel.
 					</p>
 				)}
 				{!canSign && (

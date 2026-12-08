@@ -325,6 +325,8 @@ Copy and Download bundle are available in every state. The orchestrator owns the
 - If the orchestrator stores Enacted, Canceled or Superseded, then the ASM state six blocks below its current block implied that word at the time of the write. The same rule applies to a cancel's matching end state.
 - If a word comes from the tip alone, then mark it “not yet final,” keep the record in In progress and hide its action buttons. A later read can change the word. Commit and reveal confirmation follow the send rules.
 
+The dashboard and proposal page combine the app's ASM check with the orchestrator's send lock and signature records. Sending another pair requires the same check. Online cancel creation keeps the orchestrator's sequence-number allocation.
+
 Known limits in addition to the missing online records described above:
 
 - A target canceled offline shows as Superseded online. A zero-depth update sent manually also shows as Superseded even though it took effect.

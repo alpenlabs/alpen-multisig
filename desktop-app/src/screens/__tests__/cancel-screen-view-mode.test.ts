@@ -21,10 +21,6 @@ const cardSource = readFileSync(
 // The guards only run while no cancel exists yet.
 assert.match(cancelScreen, /isInitiateMode = .*cancelProposal === null/, 'initiate mode means no cancel yet')
 assert.ok(
-	cancelScreen.includes("isInitiateMode && proposal.status !== 'approved'"),
-	'cancel-proposal-screen.tsx: the approved guard must only run in initiate mode',
-)
-assert.ok(
 	cancelScreen.includes('isInitiateMode && !canCancelProposal'),
 	'cancel-proposal-screen.tsx: the cancelable guard must only run in initiate mode',
 )
@@ -36,7 +32,7 @@ assert.ok(
 	'cancel-proposal-screen.tsx: an existing cancel must render on its own',
 )
 assert.ok(
-	cancelScreen.includes("cancelProposal === null && proposal.status === 'approved'"),
+	cancelScreen.includes('cancelProposal === null && canCancelProposal(proposal)'),
 	'cancel-proposal-screen.tsx: the initiate prompt needs no cancel and an approved target',
 )
 console.log('cancel-proposal-screen: existing cancel always rendered OK')
@@ -58,7 +54,10 @@ const bundleActions = readFileSync(join(proposalDetailDir, 'components', 'propos
 const importHook = readFileSync(join(proposalDetailDir, 'hooks', 'use-import-bundle.ts'), 'utf8')
 
 assert.match(cancelScreen, /<ProposalBundleActions\s+[^>]*proposal=\{cancelDetails.cancelProposal\}/)
-assert.match(cancelScreen, /onPasteSignatures=\{handlePasteSignatures\}/)
+assert.match(
+	cancelScreen,
+	/onPasteSignatures=\{\s*!cancelDetails\.cancelProposal\.provisionalStatus &&\s*allowsSigning\([\s\S]*?\? handlePasteSignatures\s*: undefined/,
+)
 for (const label of ['Import bundle', 'Copy bundle', 'Download bundle']) {
 	assert.ok(bundleActions.includes(`aria-label="${label}"`), `cancel screen must offer ${label}`)
 }

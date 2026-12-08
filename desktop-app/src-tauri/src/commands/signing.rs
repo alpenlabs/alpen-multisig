@@ -132,11 +132,11 @@ pub(crate) async fn sign_with_mnemonic_path(
     passphrase: Option<String>,
     derivation_path: String,
     sighash_hex: String,
-    context: Option<ProposalSigningContext>,
+    context: ProposalSigningContext,
     node_config: tauri::State<'_, NodeConfigState>,
 ) -> Result<signing::SignatureResult, String> {
     dev_secrets::ensure_dev_mnemonic_signing_allowed()?;
-    check_signed_hash(context, &sighash_hex, &node_config).await?;
+    check_signed_hash(Some(context), &sighash_hex, &node_config).await?;
     signing::sign_with_mnemonic_path(
         &mnemonic,
         passphrase.as_deref().unwrap_or(""),

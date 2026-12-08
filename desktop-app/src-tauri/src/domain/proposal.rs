@@ -13,9 +13,19 @@ pub struct CancelProposalSummary {
     pub required_signatures: u16,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProvisionalStatus {
+    Enacted,
+    Canceled,
+    Superseded,
+    Expired,
+}
+
 /// A proposal as seen by the desktop client.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Proposal {
+    pub provisional_status: Option<ProvisionalStatus>,
     pub action_id: String,
     pub seq_no: u64,
     pub authority: Authority,

@@ -1,3 +1,4 @@
+import { parseSequenceNumber } from '@/lib/sequence-number'
 import { z } from 'zod'
 
 import { AuthRole } from '@/types/auth-role'
@@ -52,10 +53,25 @@ const cancelProposalSummarySchema = z.object({
 	requiredSignatures: z.number(),
 })
 
+export const chainStateSchema = z.enum([
+	'open',
+	'too_early',
+	'queued',
+	'stale_signatures',
+	'sequence_number_used',
+	'unknown',
+	'target_not_queued',
+])
+
 export const proposalSchema = z
 	.object({
 		actionId: z.string(),
-		seqNo: z.union([z.int().nonnegative(), z.string().regex(/^\d{1,20}$/)]),
+		chainState: z
+			.object({ kind: chainStateSchema })
+			.nullish()
+			.transform((state) => state?.kind),
+		provisionalStatus: nullishToUndefined(z.enum(['enacted', 'canceled', 'expired', 'superseded'])),
+		seqNo: z.union([z.int().nonnegative(), z.string()]).refine((value) => parseSequenceNumber(value) !== null),
 		authority: z.string(),
 		status: proposalStatusSchema,
 		requiredSignatures: z.number(),

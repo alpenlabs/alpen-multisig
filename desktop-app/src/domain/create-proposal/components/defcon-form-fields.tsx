@@ -1,3 +1,4 @@
+import { parseSequenceNumber } from '@/lib/sequence-number'
 import { useEffect } from 'react'
 import { useFormContext, useWatch } from 'react-hook-form'
 import { DefconCallout } from '@/components/defcon-callout'
@@ -9,12 +10,6 @@ import { useDefconActionHex } from '../hooks/use-defcon-action-hex'
 import { SigningMessagePanel, SIGNING_MESSAGE_UNRESOLVED } from '@/components/signing-message-panel'
 import type { CreateProposalFormValues } from '../model/create-proposal.schema'
 import { fieldErrorClass, monoInputDangerClass } from '../model/create-proposal-form-styles'
-
-/** `seqNo` is a free-text field; the signing message can only be resolved for a real number. */
-function parseSeqNo(raw: string | undefined): number | null {
-	const trimmed = (raw ?? '').trim()
-	return /^\d+$/.test(trimmed) ? Number(trimmed) : null
-}
 
 /**
  * One form for both Defcon levers. They differ in three strings, all of them read from
@@ -39,7 +34,7 @@ export function DefconFormFields({ level }: { level: DefconLevel }) {
 
 	const { actionHex, error: actionHexError } = useDefconActionHex(level)
 	const safeHarborActivated = useSafeHarborActivated()
-	const seqNo = parseSeqNo(useWatch({ control, name: 'seqNo' }))
+	const seqNo = parseSequenceNumber(useWatch({ control, name: 'seqNo' })?.trim())
 	// Rendered, never written: the four canonical lines come from the same Rust renderer the
 	// device signs over, so they cannot drift from what the signer is about to confirm.
 	const { message } = useDeviceSigningMessage(seqNo, actionHex)

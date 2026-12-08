@@ -1,3 +1,4 @@
+import type { SequenceNumber } from '@/lib/sequence-number'
 import type { CREATE_ACTION_TYPES } from './create-proposal.schema'
 
 export type { CreateProposalFormValues } from './create-proposal.schema'
@@ -15,6 +16,6 @@ export type MultisigConfigSnapshot = {
  * is deliberately absent — no device renders it, and signing recomputes it (#402).
  */
 export type ProposalPreview = {
-	seqNo: number
+	seqNo: SequenceNumber
 	actionHex: string
 }
