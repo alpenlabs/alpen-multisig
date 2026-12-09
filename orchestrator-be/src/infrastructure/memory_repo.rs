@@ -251,6 +251,28 @@ impl ProposalRepository for InMemoryProposalRepository {
         Ok(proposal.clone())
     }
 
+    async fn set_status_if_pending(
+        &self,
+        action_id: &ActionId,
+        status: ProposalStatus,
+    ) -> Result<Option<Proposal>, AppError> {
+        let mut proposals = self
+            .proposals
+            .write()
+            .map_err(|_| AppError::Internal(anyhow::anyhow!("repo lock poisoned")))?;
+        let Some(row) = proposals.get_mut(action_id) else {
+            return Ok(None);
+        };
+
+        if row.status == ProposalStatus::Pending {
+            row.status = status;
+            row.updated_at = Utc::now();
+        }
+
+        Ok(Some(row.clone()))
+    }
+
+    #[cfg(test)]
     async fn update_broadcast_status(
         &self,
         action_id: &ActionId,

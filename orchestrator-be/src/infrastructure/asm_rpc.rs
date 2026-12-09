@@ -48,22 +48,29 @@ pub(crate) async fn proposal_states(
     let status = rpc_call(url, "strata_asm_getStatus", json!([])).await?;
     let block: AsmBlock =
         serde_json::from_value(status["cur_block"].clone()).map_err(|error| error.to_string())?;
-    let tip =
-        ProposalSnapshot::from_anchor(decode_anchor_state_from_status(&status)?, block.height)?;
+    let tip = ProposalSnapshot::from_anchor(
+        decode_anchor_state_from_status(&status)?,
+        block.height,
+        block.blkid,
+    )?;
     let buried = async {
         let height = block.height.checked_sub(6)?;
-        let hash = bitcoin.ancestor_six_blocks_back(block.blkid).await.ok()?;
-        let result = rpc_call(url, "strata_asm_getAnchorState", json!([hash]))
+        let hash = bitcoin
+            .ancestor_at(block.blkid, block.height, height)
             .await
             .ok()?;
-        let bytes: Vec<u8> = serde_json::from_value(result).ok()?;
-        let anchor = AnchorState::from_ssz_bytes(&bytes).ok()?;
-
-        ProposalSnapshot::from_anchor(anchor, height).ok()
+        ProposalSnapshot::from_anchor(anchor_at(url, hash).await.ok()?, height, hash).ok()
     }
     .await;
 
     Ok(ProposalStates { tip, buried })
+}
+
+pub(crate) async fn anchor_at(url: &str, hash: bitcoin::BlockHash) -> Result<AnchorState, String> {
+    let result = rpc_call(url, "strata_asm_getAnchorState", json!([hash])).await?;
+
+    serde_json::from_value(result)
+        .map_err(|error| format!("Could not read ASM state at {hash}: {error}"))
 }
 
 #[derive(serde::Deserialize)]
@@ -83,6 +90,7 @@ pub(crate) enum ProposalSnapshot {
         anchor: Box<AnchorState>,
         admin: AdministrationSubprotoState,
         height: u32,
+        hash: bitcoin::BlockHash,
     },
     #[cfg(any(test, feature = "dev-mocks"))]
     Fixture {
@@ -93,10 +101,15 @@ pub(crate) enum ProposalSnapshot {
 }
 
 impl ProposalSnapshot {
-    fn from_anchor(anchor: AnchorState, height: u32) -> Result<Self, String> {
+    fn from_anchor(
+        anchor: AnchorState,
+        height: u32,
+        hash: bitcoin::BlockHash,
+    ) -> Result<Self, String> {
         let admin = decode_admin_state(&anchor)?;
 
         Ok(Self::Chain {
+            hash,
             anchor: Box::new(anchor),
             admin,
             height,

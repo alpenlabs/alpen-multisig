@@ -602,6 +602,18 @@ impl ProposalRepository for PostgresProposalRepository {
             .ok_or(AppError::NotFound)
     }
 
+    async fn set_status_if_pending(
+        &self,
+        action_id: &ActionId,
+        status: ProposalStatus,
+    ) -> Result<Option<Proposal>, AppError> {
+        sqlx::query("UPDATE proposals SET status = $2, updated_at = NOW() WHERE action_id = $1 AND status = 'pending'")
+            .bind(&action_id.0).bind(status_to_db(status)).execute(&self.pool).await.map_err(|error| AppError::Internal(error.into()))?;
+
+        self.find_by_action_id(action_id).await
+    }
+
+    #[cfg(test)]
     async fn update_broadcast_status(
         &self,
         action_id: &ActionId,

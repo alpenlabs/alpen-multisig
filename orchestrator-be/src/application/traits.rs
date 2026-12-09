@@ -62,7 +62,15 @@ pub(crate) trait ProposalRepository: Send + Sync {
         abandoned: &[String],
     ) -> Result<Proposal, AppError>;
 
-    /// Update broadcast sub-status and related txids/error for an approved proposal.
+    /// If a newer read already found the update in the queue or retired it, then ordinary
+    /// approval and age-based expiry leave that evidence in place.
+    async fn set_status_if_pending(
+        &self,
+        action_id: &ActionId,
+        status: ProposalStatus,
+    ) -> Result<Option<Proposal>, AppError>;
+
+    #[cfg(test)]
     async fn update_broadcast_status(
         &self,
         action_id: &ActionId,

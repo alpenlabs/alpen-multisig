@@ -279,16 +279,9 @@ pub(crate) async fn transition_to_approved(
 
     ensure_threshold_snapshot_current(&raw, asm_rpc_url).await?;
 
-    repo.update_broadcast_status(
-        action_id,
-        raw.broadcast_status,
-        Some(ProposalStatus::Approved),
-        None,
-        None,
-        None,
-    )
-    .await?
-    .ok_or(AppError::NotFound)
+    repo.set_status_if_pending(action_id, ProposalStatus::Approved)
+        .await?
+        .ok_or(AppError::NotFound)
 }
 
 fn require_proposal_authority(proposal: &Proposal, authority: Authority) -> Result<(), AppError> {
@@ -422,16 +415,9 @@ pub(crate) async fn expire_if_overdue(
     if expires_at(&proposal, expiry_days) > Utc::now() {
         return Ok(proposal);
     }
-    repo.update_broadcast_status(
-        &proposal.action_id,
-        proposal.broadcast_status,
-        Some(ProposalStatus::Expired),
-        None,
-        None,
-        None,
-    )
-    .await?
-    .ok_or(AppError::NotFound)
+    repo.set_status_if_pending(&proposal.action_id, ProposalStatus::Expired)
+        .await?
+        .ok_or(AppError::NotFound)
 }
 
 // ---------------------------------------------------------------------------
@@ -1461,9 +1447,76 @@ enum Observation {
     End(ProposalStatus),
 }
 
+/// An update still in the queue at the end of the preceding block is applied before
+/// any cancel in the activation block. A later matching setting cannot prove that.
+async fn queued_at_activation(
+    proposal: &Proposal,
+    states: &ProposalStates,
+    asm_rpc_url: &str,
+    bitcoin: &dyn BitcoinRpcClient,
+) -> Option<bool> {
+    let (
+        Some(id),
+        Some(activation),
+        ProposalSnapshot::Chain {
+            height,
+            hash,
+            admin,
+            ..
+        },
+    ) = (
+        proposal.update_id_in_queue,
+        proposal.activation_height,
+        &states.tip,
+    )
+    else {
+        return None;
+    };
+    let activation = u32::try_from(activation).ok()?;
+
+    if *height < activation || proposal.broadcast_status != BroadcastStatus::RevealConfirmed {
+        return None;
+    }
+
+    let action = action_codec::decode_multisig_action_hex(&proposal.action_hex).ok()?;
+    if admin.authority(action.required_role())?.last_seqno() < proposal.seq_no {
+        return None;
+    }
+
+    let MultisigAction::Update(update) = action else {
+        return None;
+    };
+    if admin.queued().iter().any(|entry| entry.action() == &update) {
+        return None;
+    }
+
+    let previous = activation.checked_sub(1)?;
+    let queued = |admin: &strata_asm_proto_administration::AdministrationSubprotoState| {
+        admin.find_queued(&id).is_some_and(|entry| {
+            entry.action() == &update && entry.activation_height() == activation
+        })
+    };
+
+    if let Some(ProposalSnapshot::Chain { height, admin, .. }) = &states.buried {
+        if *height == previous {
+            return Some(queued(admin));
+        }
+    }
+
+    let block = bitcoin.ancestor_at(*hash, *height, previous).await.ok()?;
+    let anchor = crate::infrastructure::asm_rpc::anchor_at(asm_rpc_url, block)
+        .await
+        .ok()?;
+
+    Some(queued(
+        &crate::infrastructure::asm_rpc::decode_admin_state(&anchor).ok()?,
+    ))
+}
+
 fn observe_proposal(
     state: &ProposalSnapshot,
     proposal: &Proposal,
+    queued_at_activation: Option<bool>,
 ) -> Result<Observation, AppError> {
     let confirmed = proposal.broadcast_status == BroadcastStatus::RevealConfirmed;
     let (last, queued, enacted) = match state {
@@ -1471,6 +1524,7 @@ fn observe_proposal(
             anchor,
             admin,
             height,
+            ..
         } => {
             let action = action_codec::decode_multisig_action_hex(&proposal.action_hex)
                 .map_err(AppError::BadRequest)?;
@@ -1494,6 +1548,28 @@ fn observe_proposal(
             let reached_activation = proposal
                 .activation_height
                 .is_none_or(|activation| activation <= u64::from(*height));
+            if confirmed
+                && queued.is_none()
+                && reached_activation
+                && proposal.update_id_in_queue.is_some()
+                && proposal.activation_height.is_some()
+                && matches!(action, MultisigAction::Update(_))
+            {
+                return queued_at_activation
+                    .map(|present| {
+                        Observation::End(if present {
+                            ProposalStatus::Enacted
+                        } else {
+                            ProposalStatus::Superseded
+                        })
+                    })
+                    .ok_or_else(|| {
+                        AppError::BadRequest(
+                            "The ASM could not confirm the queue before activation.".into(),
+                        )
+                    });
+            }
+
             let enacted = confirmed
                 && queued.is_none()
                 && reached_activation
@@ -1563,8 +1639,9 @@ async fn reconcile_one(
         }
     }
 
+    let at_activation = queued_at_activation(&proposal, states, asm_rpc_url, btc_client).await;
     let observe = |snapshot: &ProposalSnapshot| {
-        let observed = observe_proposal(snapshot, &proposal).ok()?;
+        let observed = observe_proposal(snapshot, &proposal, at_activation).ok()?;
 
         if let (
             ProposalSnapshot::Chain { height, .. },
@@ -4316,6 +4393,97 @@ mod tests {
                 assert!(proposal.reveal_txid.is_none());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn late_read_distinguishes_an_offline_cancel_from_an_applied_update() {
+        use bitcoin::hashes::Hash;
+        use strata_asm_common::{
+            AnchorState, AsmHistoryAccumulatorState, ChainViewState, HeaderVerificationState,
+        };
+        use strata_asm_proto_administration::{AdministrationSubprotoState, QueuedUpdate};
+
+        const QUEUE_ID: u32 = 17;
+        const ACTIVATION: u32 = 106;
+        let parameters: serde_json::Value =
+            serde_json::from_str(include_str!("../../../scripts/asm-params.example.json")).unwrap();
+        let config =
+            serde_json::from_value(parameters["subprotocols"][0]["Admin"].clone()).unwrap();
+        let admin = AdministrationSubprotoState::new(&config);
+        let hash = bitcoin::BlockHash::all_zeros();
+        let mut block = parameters["anchor"].clone();
+        block["block"]["blkid"] = serde_json::json!(hash);
+        let anchor = Box::new(AnchorState {
+            spec_id: 0,
+            magic: (*b"ALPN").into(),
+            sections: Default::default(),
+            chain_view: ChainViewState {
+                pow_state: HeaderVerificationState::init(serde_json::from_value(block).unwrap()),
+                history_accumulator: AsmHistoryAccumulatorState::new(0),
+            },
+        });
+        let snapshot = |height, admin| ProposalSnapshot::Chain {
+            anchor: anchor.clone(),
+            admin,
+            height,
+            hash,
+        };
+        let repo = new_repo();
+        let id = save_approved(&repo, 1).await;
+        let mut proposal = repo.find_by_action_id(&id).await.unwrap().unwrap();
+        proposal.seq_no = 0;
+        proposal.update_id_in_queue = Some(QUEUE_ID);
+        proposal.activation_height = Some(u64::from(ACTIVATION));
+        proposal.broadcast_status = BroadcastStatus::RevealConfirmed;
+        let MultisigAction::Update(update) =
+            action_codec::decode_multisig_action_hex(&proposal.action_hex).unwrap()
+        else {
+            panic!("expected update")
+        };
+        let mut queued = admin.clone();
+        queued.enqueue(QueuedUpdate::new(QUEUE_ID, update, ACTIVATION));
+
+        for (previous, expected) in [
+            (admin.clone(), ProposalStatus::Superseded),
+            (queued, ProposalStatus::Enacted),
+        ] {
+            let states = ProposalStates {
+                tip: snapshot(ACTIVATION + 5, admin.clone()),
+                buried: Some(snapshot(ACTIVATION - 1, previous)),
+            };
+            let included =
+                queued_at_activation(&proposal, &states, MOCK_MEMBERSHIP_URL, &mock_btc()).await;
+            assert_eq!(
+                observe_proposal(&states.tip, &proposal, included).unwrap(),
+                Observation::End(expected)
+            );
+            assert!(observe_proposal(&states.tip, &proposal, None).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn overdue_pending_read_cannot_expire_a_newly_observed_queue_entry() {
+        let repo = new_repo();
+        let id = save_approved(&repo, 1).await;
+        let mut earlier = repo
+            .update_broadcast_status(
+                &id,
+                BroadcastStatus::Idle,
+                Some(ProposalStatus::Pending),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        earlier.created_at = Utc::now() - chrono::Duration::days(8);
+        repo.record_queue_entry(&id, 7, 106).await.unwrap();
+
+        let current = expire_if_overdue(&repo, earlier, 7).await.unwrap();
+        assert_eq!(current.status, ProposalStatus::Approved);
+        assert_eq!(current.broadcast_status, BroadcastStatus::RevealConfirmed);
+        assert_eq!(current.update_id_in_queue, Some(7));
     }
 
     #[tokio::test]

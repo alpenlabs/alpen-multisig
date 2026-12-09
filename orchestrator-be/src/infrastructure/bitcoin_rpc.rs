@@ -34,9 +34,11 @@ pub(crate) trait BitcoinRpcClient: Send + Sync {
         })
     }
 
-    async fn ancestor_six_blocks_back(
+    async fn ancestor_at(
         &self,
         _tip: bitcoin::BlockHash,
+        _tip_height: u32,
+        _height: u32,
     ) -> Result<bitcoin::BlockHash, AppError> {
         Err(AppError::BadRequest(
             "Bitcoin block headers unavailable".into(),
@@ -274,11 +276,33 @@ impl BitcoinRpcClient for HttpBitcoinRpcClient {
             })
     }
 
-    async fn ancestor_six_blocks_back(
+    async fn ancestor_at(
         &self,
         mut tip: bitcoin::BlockHash,
+        tip_height: u32,
+        height: u32,
     ) -> Result<bitcoin::BlockHash, AppError> {
-        for _ in 0..6 {
+        let distance = tip_height
+            .checked_sub(height)
+            .ok_or_else(|| AppError::BadRequest("Requested block is above the ASM tip.".into()))?;
+
+        if 6 < distance {
+            // The requested block is already buried. Only use Bitcoin's height index while
+            // it agrees with this ASM branch. Shallow forks are walked by hash below.
+            let ancestor = self.call("getblockhash", json!([height])).await?;
+            let indexed_tip = self.call("getblockhash", json!([tip_height])).await?;
+
+            if indexed_tip != json!(tip) {
+                return Err(AppError::BadRequest(
+                    "Bitcoin and the ASM disagree on the block at this height.".into(),
+                ));
+            }
+
+            return serde_json::from_value(ancestor)
+                .map_err(|error| AppError::BadRequest(error.to_string()));
+        }
+
+        for _ in 0..distance {
             let header = self.call("getblockheader", json!([tip, true])).await?;
             tip = serde_json::from_value(header["previousblockhash"].clone()).map_err(|error| {
                 AppError::BadRequest(format!("Missing Bitcoin parent hash: {error}"))
@@ -304,6 +328,36 @@ mod ancestry_tests {
     use bitcoin::{hashes::Hash, BlockHash};
 
     #[tokio::test]
+    async fn an_older_block_requires_the_height_index_to_agree_with_the_asm() {
+        let tip = BlockHash::from_byte_array([10; 32]);
+        let ancestor = BlockHash::from_byte_array([1; 32]);
+        let rpc = Router::new().route(
+            "/",
+            post(move |Json(request): Json<Value>| async move {
+                assert_eq!(request["method"], "getblockhash");
+                let hash = match request["params"][0].as_u64() {
+                    Some(10) => tip,
+                    Some(1) => ancestor,
+                    other => panic!("unexpected height {other:?}"),
+                };
+
+                Json(json!({"result": hash}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, rpc).await.unwrap() });
+        let client = HttpBitcoinRpcClient::new(&url, "", "");
+        assert_eq!(client.ancestor_at(tip, 10, 1).await.unwrap(), ancestor);
+        assert!(client
+            .ancestor_at(BlockHash::all_zeros(), 10, 1)
+            .await
+            .is_err());
+        assert!(client.ancestor_at(tip, 10, 11).await.is_err());
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn follows_six_parents_from_the_supplied_asm_block() {
         let blocks =
             [0, 1, 2, 3, 4, 5, 6, 7].map(|marker| BlockHash::from_byte_array([marker; 32]));
@@ -323,7 +377,7 @@ mod ancestry_tests {
         let server = tokio::spawn(async move { axum::serve(listener, rpc).await.unwrap() });
         let client = HttpBitcoinRpcClient::new(&url, "", "");
         assert_eq!(
-            client.ancestor_six_blocks_back(blocks[6]).await.unwrap(),
+            client.ancestor_at(blocks[6], 6, 0).await.unwrap(),
             blocks[0]
         );
         server.abort();

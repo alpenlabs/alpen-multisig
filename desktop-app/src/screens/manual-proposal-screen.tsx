@@ -91,6 +91,13 @@ export function ManualProposalScreen() {
 
 	const stepIndex = manual.step === 'import' ? 0 : manual.step === 'sign-collect' ? 1 : 2
 
+	const cancelNumberWarning = manual.importData?.actionType === 'cancel' && (
+		<p>
+			This cancel uses sequence number {manual.importData.seqNo}. Once the cancel is mined, a pending proposal of this
+			role with the same number can no longer be sent and must be created again.
+		</p>
+	)
+
 	return (
 		<>
 			<ScreenShell
@@ -171,12 +178,7 @@ export function ManualProposalScreen() {
 										Create cancel
 									</button>
 								)}
-								{manual.importData.actionType === 'cancel' && (
-									<p>
-										This cancel uses sequence number {manual.importData.seqNo}. Once the cancel is mined, a pending
-										proposal of this role with the same number can no longer be sent and must be created again.
-									</p>
-								)}
+								{cancelNumberWarning}
 								<ManualSignCollect
 									chainState={manual.chainState}
 									importData={manual.importData}
@@ -211,6 +213,7 @@ export function ManualProposalScreen() {
 								{manual.broadcastPhase === 'confirming' && manual.broadcastBundle && (
 									<div className="rounded-xl border border-[#e5e7eb] bg-white p-6 shadow-sm">
 										<h2 className="m-0 mb-4 text-body-lg font-semibold text-[#111827]">Confirm send</h2>
+										{cancelNumberWarning}
 										{feeState.status === 'ready' && (
 											<div className="mb-4">
 												<FeeRateSelector
