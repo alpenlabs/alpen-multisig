@@ -397,17 +397,11 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 		const authority = typeof obj.authority === 'string' ? obj.authority : ''
 		const signatures = Array.isArray(obj.signatures) ? (obj.signatures as ManualBundleJson['signatures']) : []
 
-		const threshold = obj.requiredSignatures
-		if (threshold != null && (typeof threshold !== 'number' || !Number.isSafeInteger(threshold) || threshold < 1)) {
-			setImportErrors({ actionHex: 'Bundle: invalid required signature count' })
-			return
-		}
 		await processBundle({
 			actionHex: rawHex,
 			seqNo: seqNoRaw,
 			authority,
 			signatures,
-			requiredSignatures: threshold ?? undefined,
 			status: proposalStatusSchema.safeParse(obj.status).data,
 			broadcastStatus: broadcastStatusSchema.safeParse(obj.broadcastStatus).data,
 			hasCancel: obj.cancelProposal != null || obj.hasCancel === true,

@@ -312,7 +312,7 @@ A proposal is checked against one ASM snapshot, using the role that signs the ac
 2. **Queued.** If the role has used the number and the tip queue contains an equal update, then show **Awaiting enactment** and offer only cancel actions. Offer Create cancel once when no cancel is known.
 3. **Sequence number used.** If the role has used the number and the proposal did not match a queued update, then display it without actions.
 4. **Target not queued.** If a cancel's number is free but its queue ID and embedded update do not match the same entry, then refuse the cancel. Show “This update is no longer in the queue. Nothing to cancel.”
-5. **Stale signatures.** If a collected signer left the signing role or its stored threshold differs from the live threshold, then refuse Sign and Send. Tell the signer that the signer set or threshold changed and to create a new proposal.
+5. **Stale signatures.** If a collected signer left the signing role or its stored threshold differs from the live threshold, then refuse Sign and Send. Tell the signer that the signer set or threshold changed and to create a new proposal. A downloaded bundle carries no threshold, so for an imported bundle this state covers only a changed signer set.
 6. **Too early.** If the number exceeds the role's last used number by more than the maximum gap, then allow Sign only.
 7. **Open.** If the number is in range and the signatures fit, then allow Sign and allow Send at quorum.
 

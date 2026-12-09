@@ -40,7 +40,7 @@ assert.deepEqual(
 )
 
 const bundle = buildManualBundle(atQuorum)
-assert.deepEqual(Object.keys(bundle), ['actionHex', 'seqNo', 'authority', 'status', 'signatures', 'requiredSignatures'])
+assert.deepEqual(Object.keys(bundle), ['actionHex', 'seqNo', 'authority', 'status', 'signatures'])
 assert.equal(bundle.status, 'approved')
 assert.equal(buildManualBundle(belowQuorum).status, 'pending')
 
