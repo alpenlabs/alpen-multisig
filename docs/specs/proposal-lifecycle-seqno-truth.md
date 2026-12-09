@@ -330,7 +330,7 @@ The dashboard and proposal page combine the app's ASM check with the orchestrato
 Known limits in addition to the missing online records described above:
 
 - A target canceled offline shows as Superseded online. A zero-depth update sent manually also shows as Superseded even though it took effect.
-- A cancel created online but sent on the manual screen ends as Expired online, and its target as Superseded, although the cancel worked. The orchestrator has queue evidence only for updates, not for cancels.
+- A cancel created online but sent on the manual screen ends as Expired online, and its target as Superseded, although the cancel worked. The orchestrator has queue evidence only for updates, not for cancels. This already happened before the ASM check was added: the target ended Superseded and the cancel Superseded or Expired. A fix would need the orchestrator to accept "the cancel's number is used and the target left the queue before activation" as proof that the cancel worked.
 - The cancel sign and send screens omit the deadline. The cancel must be mined before the target's activation height.
 - Equal updates share the same queue evidence. A lagging ASM node can show Open after the number was used.
 - Send progress can stay ahead of the chain after a reorganization. Reorganizations deeper than six blocks are not handled.

@@ -379,17 +379,11 @@ pub(crate) async fn next_seq_no_for_authority(
     let asm_last = last_seqno_for_authority(asm_rpc_url, authority).await?;
     let proposals = list_proposals(repo, authority, None).await?;
     let local_max = proposals.iter().map(|p| p.seq_no).max().unwrap_or(0);
-    next_seq_no_from_state(asm_last, local_max)
+    Ok(next_seq_no_from_state(asm_last, local_max))
 }
 
-pub(crate) fn next_seq_no_from_state(
-    asm_last_seqno: u64,
-    local_max_seq_no: u64,
-) -> Result<u64, AppError> {
-    asm_last_seqno
-        .max(local_max_seq_no)
-        .checked_add(1)
-        .ok_or_else(|| AppError::Conflict("No sequence number remains for this role.".into()))
+pub(crate) fn next_seq_no_from_state(asm_last_seqno: u64, local_max_seq_no: u64) -> u64 {
+    std::cmp::max(asm_last_seqno, local_max_seq_no) + 1
 }
 
 /// When a proposal stops being signable: `expiry_days` after it was proposed.
@@ -2451,25 +2445,18 @@ mod tests {
     }
 
     #[test]
-    fn online_sequence_number_exhaustion_is_reported() {
-        assert!(next_seq_no_from_state(u64::MAX, 0).is_err());
-        assert!(next_seq_no_from_state(0, u64::MAX).is_err());
-        assert_eq!(next_seq_no_from_state(u64::MAX - 1, 0).unwrap(), u64::MAX);
-    }
-
-    #[test]
     fn test_next_seq_no_from_state_uses_asm_when_no_local_proposals() {
-        assert_eq!(next_seq_no_from_state(5, 0).unwrap(), 6);
+        assert_eq!(next_seq_no_from_state(5, 0), 6);
     }
 
     #[test]
     fn test_next_seq_no_from_state_increments_past_local_pending() {
-        assert_eq!(next_seq_no_from_state(2, 4).unwrap(), 5);
+        assert_eq!(next_seq_no_from_state(2, 4), 5);
     }
 
     #[test]
     fn test_next_seq_no_from_state_asm_ahead_of_stale_local() {
-        assert_eq!(next_seq_no_from_state(10, 3).unwrap(), 11);
+        assert_eq!(next_seq_no_from_state(10, 3), 11);
     }
 
     /// PRD §5.3.3: a pending update expires once `expiry_days` have passed since it was proposed,

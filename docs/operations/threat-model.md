@@ -77,7 +77,7 @@ trusting the orchestrator. The Orchestrator URL can be set in every node mode. T
 
 - **A queued update without an orchestrator record is invisible online.** An update created, signed and sent entirely on the manual screen takes effect at its activation height. Nobody can see or cancel it online. This breaks PRD 01 item 12. Covering it requires listing the ASM queue in In progress and accepting cancels for targets without a record.
 - An offline cancel leaves the target marked Superseded online. A zero-depth update sent manually also ends as Superseded online even though it took effect.
-- A cancel created online but sent on the manual screen ends as Expired online, and its target as Superseded, although the cancel worked.
+- A cancel created online but sent on the manual screen ends as Expired online, and its target as Superseded, although the cancel worked. This predates the ASM check.
 - Cancel sign and send screens omit the deadline. A cancel must be mined before the activation height.
 - Equal updates cannot be distinguished in the queue. A lagging ASM can show Open after the role used the number.
 - Send progress can be ahead of the chain after a reorganization. Reorganizations deeper than six blocks are not handled.

@@ -158,9 +158,7 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 		messageHash: deviceMessageHash,
 	})
 
-	const [signerBlockedReason, setSignerBlockedReason] = useState<string | null>(null)
-	const signBlockedReason =
-		signerBlockedReason ?? manualSignBlockedReason(currentReview !== null, adapter.vendor, deviceDisplay.kind)
+	const signBlockedReason = manualSignBlockedReason(currentReview !== null, adapter.vendor, deviceDisplay.kind)
 
 	// When importData is set (step advances to sign-collect), fetch decoded data and config.
 	useEffect(() => {
@@ -339,11 +337,10 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 				return
 			}
 
-			setSignerBlockedReason(
-				configRes.ok && (await walletIsNotSigner(wallet?.publicKeyHex, configRes.data.signers))
-					? `Your key is not a signer for ${bundle.authority}`
-					: null,
-			)
+			if (configRes.ok && (await walletIsNotSigner(wallet?.publicKeyHex, configRes.data.signers))) {
+				setImportErrors({ authority: `Your key is not a signer for ${bundle.authority}` })
+				return
+			}
 
 			const bundleSigs = bundle.signatures
 				.filter(
