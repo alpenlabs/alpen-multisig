@@ -1,0 +1,128 @@
+name: Orchestrator image
+
+# Builds the orchestrator backend container image and pushes it to the
+# deployment registry, tagged sha-<8-char commit>.
+#
+# - On a v* tag push: builds that tag.
+# - Manually: builds any ref (tag, branch or commit) given as `ref`.
+#
+# The Dockerfile always comes from this workflow's own commit, so a release tag
+# whose Dockerfile predates a build fix can still be built unchanged.
+#
+# Tags are write-once: if the tag already exists in the registry the run fails
+# rather than pushing a different image under the same name.
+#
+# Requires the `AWS` environment and these repository variables:
+#   ECR_PUSH_ROLE_ARN  role assumed through GitHub OIDC
+#   ECR_REPOSITORY     repository name inside the registry
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Tag, branch or commit to build
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orchestrator-image-${{ inputs.ref || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-push:
+    name: Build and push
+    runs-on: ubuntu-latest
+    environment: AWS
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: us-east-1
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+    steps:
+      - name: Check out the workflow commit (Dockerfile)
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: ci
+          persist-credentials: false
+
+      - name: Check out the source to build
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          path: src
+          persist-credentials: false
+
+      - name: Resolve the image tag
+        id: meta
+        working-directory: src
+        run: |
+          sha="$(git rev-parse HEAD)"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${sha:0:8}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.ECR_PUSH_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+        with:
+          mask-password: true
+
+      - name: Refuse to overwrite an existing tag
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if aws ecr describe-images \
+              --repository-name "$ECR_REPOSITORY" \
+              --image-ids imageTag="$TAG" >/dev/null 2>&1; then
+            echo "::error::$ECR_REPOSITORY:$TAG already exists; tags are write-once."
+            exit 1
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build and push
+        id: push
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ steps.meta.outputs.tag }}
+          SHA: ${{ steps.meta.outputs.sha }}
+        run: |
+          docker buildx build \
+            --platform linux/amd64 \
+            --file ci/orchestrator-be/Dockerfile \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${SHA}" \
+            --tag "$IMAGE" \
+            --metadata-file metadata.json \
+            --push \
+            src
+          digest="$(jq -r '."containerimage.digest"' metadata.json)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Summary
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          SHA: ${{ steps.meta.outputs.sha }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          {
+            echo "### Orchestrator image"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Commit | \`$SHA\` |"
+            echo "| Tag | \`$TAG\` |"
+            echo "| Digest | \`$DIGEST\` |"
+            echo "| Pin | \`$TAG@$DIGEST\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
