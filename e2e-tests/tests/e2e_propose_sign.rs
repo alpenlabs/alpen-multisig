@@ -5,6 +5,10 @@
 //!
 //! Happy path: create → get → approve → get → verify_threshold
 
+extern crate strata_asm_proto_admin as strata_asm_proto_administration;
+
+mod manual_send;
+
 use std::net::TcpListener;
 use std::num::NonZeroU8;
 use std::process::{Child, Command};
@@ -34,18 +38,23 @@ struct TestServer {
 impl TestServer {
     /// Start the orchestrator as a subprocess on a random available port.
     async fn start() -> Self {
-        let port = find_available_port();
-        let binary = orchestrator_binary();
+        let mut command = Command::new(orchestrator_binary());
+        command.env("STRATA_ADMIN_STATE_RPC_URL", "mock://asm-membership");
 
-        let child = Command::new(&binary)
+        Self::start_with(command).await
+    }
+
+    async fn start_with(mut command: Command) -> Self {
+        let port = find_available_port();
+
+        let child = command
             .env("SERVER_HOST", "127.0.0.1")
             .env("SERVER_PORT", port.to_string())
             .env("RUST_LOG", "warn")
-            .env("STRATA_ADMIN_STATE_RPC_URL", "mock://asm-membership")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .unwrap_or_else(|e| panic!("Failed to start orchestrator at {binary:?}: {e}"));
+            .expect("start orchestrator");
 
         let base_url = format!("http://127.0.0.1:{port}/api/v1");
 

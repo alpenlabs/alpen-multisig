@@ -101,6 +101,7 @@ name = "alpen-multisig-e2e-tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "bitcoin",
  "bitcoind-async-client",
@@ -113,6 +114,7 @@ dependencies = [
  "reqwest 0.12.28",
  "secp",
  "secp256k1",
+ "serde",
  "serde_json",
  "sqlx",
  "ssz",
@@ -141,6 +143,7 @@ dependencies = [
  "strata-tasks",
  "strata-test-utils-arb",
  "strata-test-utils-btcio",
+ "tauri",
  "tokio",
 ]
 

@@ -57,6 +57,9 @@ sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres"] }
 payout-admin-core = { workspace = true }
 
 [dev-dependencies]
+async-trait = "0.1"
+serde.workspace = true
+tauri = { version = "2", features = ["test"] }
 payout-admin-core = { workspace = true, features = ["test-support"] }
 
 # The regtest bridge needs the public test fixtures. Keep them behind a feature so a workspace
