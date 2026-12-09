@@ -1479,6 +1479,7 @@ async fn queued_at_activation(
     }
 
     let action = action_codec::decode_multisig_action_hex(&proposal.action_hex).ok()?;
+
     if admin.authority(action.required_role())?.last_seqno() < proposal.seq_no {
         return None;
     }
@@ -1486,6 +1487,7 @@ async fn queued_at_activation(
     let MultisigAction::Update(update) = action else {
         return None;
     };
+
     if admin.queued().iter().any(|entry| entry.action() == &update) {
         return None;
     }
@@ -1548,6 +1550,7 @@ fn observe_proposal(
             let reached_activation = proposal
                 .activation_height
                 .is_none_or(|activation| activation <= u64::from(*height));
+
             if confirmed
                 && queued.is_none()
                 && reached_activation
@@ -1631,6 +1634,7 @@ async fn reconcile_one(
     // A confirmed cancel can lose to activation in the same block. The ASM applies
     // due updates before reading that block's transactions.
     let mut cancel_blocks = None;
+
     if let (Some(target), Some(txid)) = (&proposal.target_action_id, &proposal.reveal_txid) {
         if proposal.broadcast_status == BroadcastStatus::RevealConfirmed {
             let target = repo.find_by_action_id(target).await?;

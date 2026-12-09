@@ -1,5 +1,8 @@
 use super::proposal_state::{CollectedSigners, Operation};
+use desktop_app::infrastructure::dev_secrets;
+use desktop_app::infrastructure::network_env;
 use desktop_app::infrastructure::node_config_store::NodeConfigState;
+use desktop_app::infrastructure::signing;
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,10 +43,6 @@ async fn check_signed_hash(
 
     Ok(())
 }
-
-use desktop_app::infrastructure::dev_secrets;
-use desktop_app::infrastructure::network_env;
-use desktop_app::infrastructure::signing;
 
 #[tauri::command]
 pub(crate) fn compute_sighash(

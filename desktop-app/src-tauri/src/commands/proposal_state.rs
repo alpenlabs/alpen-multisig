@@ -169,6 +169,7 @@ pub async fn require(
         collected
     };
     let observation = observe(rpc_url, action_hex, seq_no, collected).await?;
+
     // If the state is Too early, then only signing is allowed. If Open, then sending also needs quorum.
     // If a cancel target left the queue, then signing and sending the cancel are refused.
     if observation.missing_target {
