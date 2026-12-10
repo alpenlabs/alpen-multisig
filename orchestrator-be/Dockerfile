@@ -19,6 +19,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY orchestrator-be/Cargo.toml orchestrator-be/
 COPY desktop-app/src-tauri/Cargo.toml desktop-app/src-tauri/
 COPY e2e-tests/Cargo.toml e2e-tests/
+COPY regtest-dev-api/Cargo.toml regtest-dev-api/
 
 # Stub out workspace members so `cargo fetch` resolves without real source
 RUN mkdir -p orchestrator-be/src \
@@ -26,7 +27,12 @@ RUN mkdir -p orchestrator-be/src \
     && mkdir -p desktop-app/src-tauri/src \
     && echo 'fn main(){}' > desktop-app/src-tauri/src/main.rs \
     && mkdir -p e2e-tests/src \
-    && touch e2e-tests/src/lib.rs
+    && touch e2e-tests/src/lib.rs \
+    && mkdir -p regtest-dev-api/src \
+    && echo 'fn main(){}' > regtest-dev-api/src/main.rs
+
+# orchestrator-be depends on payout-admin-core, so it needs the real source
+COPY payout-admin-core payout-admin-core/
 
 RUN cargo fetch
 
