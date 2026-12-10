@@ -44,6 +44,7 @@ strata-asm-proto-administration = { workspace = true }
 strata-asm-admin-threshold-sig = { workspace = true }
 strata-asm-admin-types = { workspace = true }
 strata-asm-proto-bridge = { workspace = true }
+strata-asm-proto-bridge-state = { workspace = true }
 strata-asm-proto-checkpoint = { workspace = true }
 strata-asm-txs-admin = { workspace = true }
 strata-predicate = { workspace = true }
