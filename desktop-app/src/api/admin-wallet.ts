@@ -261,12 +261,15 @@ export async function walletSessionInit(input: WalletSessionInitInput): Promise<
 export type WalletSessionInitWatchOnlyInput = {
 	xpub: string
 	network?: string
-	masterFingerprint?: number
-	deviceType?: string
 }
 
 export function walletSessionInitWatchOnly(input: WalletSessionInitWatchOnlyInput): Promise<ApiResult<null>> {
 	return tauriCall<null>('wallet_session_init_watch_only', { input })
+}
+
+/** Initializes a hardware session from xpub and fingerprint read atomically by the native process. */
+export function walletSessionInitHardware(deviceType: HwDeviceType): Promise<ApiResult<null>> {
+	return tauriCall<null>('wallet_session_init_hardware', { deviceType })
 }
 
 export type SignerKind = 'hardware' | 'mnemonic' | 'none'
@@ -274,7 +277,7 @@ export type SignerKind = 'hardware' | 'mnemonic' | 'none'
 // Re-exported from the domain model so presentational components can type their
 // props without importing this API boundary (see admin-wallet architecture rule).
 export type { HwDeviceType, VerifyScriptType } from '@/domain/admin-wallet/model/hw-device'
-import type { HwDeviceType, VerifyScriptType } from '@/domain/admin-wallet/model/hw-device'
+import type { HwDeviceType } from '@/domain/admin-wallet/model/hw-device'
 
 export type AdminWalletCapability = {
 	canSign: boolean
@@ -286,8 +289,8 @@ export type AdminWalletCapability = {
 	network: string
 	/**
 	 * BIP-86 account derivation path used for this device/network (e.g. m/86'/0'/73' for Trezor,
-	 * m/86'/1'/73' for Ledger on test nets). The receive verify-on-device path is built from this
-	 * so it matches the device's coin type. Null for software / no signer.
+	 * m/86'/1'/73' for Ledger on test nets). Receive verification derives this natively from the
+	 * session; the field remains capability metadata. Null for software / no signer.
 	 */
 	adminWalletAccountPath: string | null
 }
@@ -300,7 +303,7 @@ export function getAdminWalletCanSign(): Promise<ApiResult<AdminWalletCapability
 export type VerifyAddressOnDeviceInput = {
 	derivationPath: string
 	deviceType: HwDeviceType
-	scriptType: VerifyScriptType
+	scriptType: 'p2wpkh'
 	network?: string
 }
 
@@ -316,6 +319,11 @@ export function verifyAddressOnDevice(input: VerifyAddressOnDeviceInput): Promis
 		scriptType: input.scriptType,
 		network: input.network,
 	})
+}
+
+/** Verifies a receive child against the device and wallet identity held by the native session. */
+export function verifyAdminWalletReceiveAddress(index: number): Promise<ApiResult<string>> {
+	return tauriCall<string>('admin_wallet_verify_receive_address', { index })
 }
 
 // G8 (PRD 06 §3.c.i): the Admin ID Verification Certificate.

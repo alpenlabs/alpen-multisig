@@ -346,6 +346,18 @@ if (sharedAdminId.includes('it is a public key, not a payment address.')) {
 if (!receiveRow.includes('QrCode')) {
 	rule9Violations.push('receive-address-row.tsx: must render a QrCode (§4.3.4.1)')
 }
+// Receive verification is not a generic renderer-selected device request. The child index is
+// resolved against the native wallet session, and the displayed device-HRP address is compared
+// again before the UI can enter its green state.
+if (!receiveRow.includes('receiveIndex={verify.index}')) {
+	rule9Violations.push('receive-address-row.tsx: must use session-bound receive verification')
+}
+if (!receiveRow.includes('expectedAddress={verify.verifyAddress ?? address}')) {
+	rule9Violations.push('receive-address-row.tsx: must compare the exact displayed receive address')
+}
+if (receiveRow.includes('derivationPath=') || receiveRow.includes('scriptType="p2tr"')) {
+	rule9Violations.push('receive-address-row.tsx: must not select receive verification identity in the renderer')
+}
 // Signer safety: the Admin ID is auth-only and must NOT present a scannable QR.
 if (adminIdRow.includes('QrCode')) {
 	rule9Violations.push('admin-id-row.tsx: must NOT render a QR for the Admin ID (auth-only, never fundable)')
