@@ -12,9 +12,10 @@ name: Orchestrator image
 # Tags are write-once: if the tag already exists in the registry the run fails
 # rather than pushing a different image under the same name.
 #
-# Requires the `AWS` environment and these repository variables:
-#   ECR_PUSH_ROLE_ARN  role assumed through GitHub OIDC
-#   ECR_REPOSITORY     repository name inside the registry
+# Requires the `AWS` environment with:
+#   secret   ECR_PUSH_ROLE_ARN  role assumed through GitHub OIDC (a secret so
+#                               it is masked in this public repo's logs)
+#   variable ECR_REPOSITORY     repository name inside the registry
 
 on:
   push:
@@ -69,7 +70,7 @@ jobs:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: ${{ vars.ECR_PUSH_ROLE_ARN }}
+          role-to-assume: ${{ secrets.ECR_PUSH_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Log in to ECR
