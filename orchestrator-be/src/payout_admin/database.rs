@@ -1,135 +1,289 @@
-//! Payout-only storage. Compare-and-swap prevents lost signatures across server instances.
+//! Payout-only storage of block payouts bundles and the Past list. Merging under one lock preserves
+//! signatures across server instances.
 use super::*;
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
+use bitcoin::Txid;
+use payout_admin_core::bundle::{Bundle, BundleStatus};
+use payout_admin_core::past::{self, ChainFacts, Ending, PastTransaction};
 
-/// One pending or past Admin Block Payouts transaction as stored by the coordinator.
-#[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Record {
-    /// ID of the unsigned block payouts transaction. It stays the same as signatures are collected.
-    pub(super) txid: String,
-    /// Base64-encoded PSBT for the block payouts transaction, including every signature merged so far.
-    pub(super) psbt: String,
-    #[serde(skip)]
-    pub(super) report: Option<String>,
-    /// Expiry time for the pending record, in seconds since the Unix epoch. The four-day
-    /// period starts at upload and restarts when the coordinator first sees an admin signature.
-    #[serde(with = "unix_seconds", rename = "expires_at_unix_seconds")]
-    pub(super) expires_at: SystemTime,
-    /// Time the coordinator first saw an admin signature, in seconds since the Unix epoch.
-    /// This is `None` until an admin signs a claim input.
-    #[serde(
-        default,
-        with = "unix_seconds::optional",
-        rename = "first_signature_at_unix_seconds"
-    )]
-    pub(super) first_signature_at: Option<SystemTime>,
-    /// Last error from a broadcast attempt or chain check, including an Electrum outage.
-    /// It is not cleared when a later check succeeds. The app displays it while the block payouts
-    /// transaction is pending.
-    pub(super) broadcast_error: Option<String>,
-    /// Final transaction, confirmation status, and block time if known. Set after a successful
-    /// broadcast or when seen on chain. This is `None` while pending.
-    pub(super) past: Option<PastBlockPayoutsView>,
-    /// Increases by one on every save. An update succeeds only if the stored version still
-    /// matches the version read, so concurrent saves cannot overwrite each other's signatures.
-    pub(super) version: i64,
-}
+/// The timestamp and status of each bundle classified by this cleanup pass.
+pub(super) type Classified = BTreeMap<BundleId, (SystemTime, BundleStatus)>;
 
 #[async_trait]
 pub(super) trait Database: Send + Sync {
-    /// Reads the stored payout records, including both pending and past transactions.
-    async fn list(&self) -> Result<Vec<Record>>;
+    /// Every stored bundle, ordered by bundle ID.
+    async fn list(&self) -> Result<Vec<BundleFile>>;
 
-    /// Writes only at the expected version, or inserts if absent when no version is supplied.
-    async fn save(&self, record: &Record, expected: Option<i64>) -> Result<bool>;
+    /// If two uploads of the same bundle arrive at the same time, then the stored bundle
+    /// holds the signatures of both. Read, merge and write under the same lock.
+    async fn save(
+        &self,
+        deployment: &Deployment,
+        upload: &Bundle,
+        now: SystemTime,
+    ) -> Result<BundleFile>;
 
-    /// Removes the payout only if its stored version still matches the supplied record.
-    async fn delete(&self, record: &Record) -> Result<()>;
+    /// The Past list, ascending by transaction ID. Entries stay here permanently.
+    async fn past(&self) -> Result<Vec<PastTransaction>>;
+
+    /// If the coordinator deletes a bundle, then its creation timestamp is the one the
+    /// cleanup pass classified. Signatures do not affect whether a bundle has ended, but a
+    /// later creation timestamp can make an expired bundle live again.
+    async fn end(
+        &self,
+        classified: &Classified,
+        facts: &BTreeMap<Txid, ChainFacts>,
+    ) -> Result<Ending>;
 }
 
-/// Process-local payout records keyed by transaction ID, used when no database pool is supplied.
+fn merge(
+    stored: Option<&BundleFile>,
+    deployment: &Deployment,
+    upload: &Bundle,
+    now: SystemTime,
+) -> Result<BundleFile> {
+    match stored {
+        Some(file) => Ok(StoredBundle::from_file(file)
+            .map_err(internal)?
+            .merge(deployment, upload, now)
+            .map_err(refused)?
+            .to_file()),
+        None => Ok(upload.to_file()),
+    }
+}
+
+/// Apply the cleanup pass to the bundles held under the write lock. A new or renewed
+/// bundle stays and keeps any shared transaction from moving to Past.
+fn ending<'a>(
+    files: impl Iterator<Item = &'a BundleFile>,
+    classified: &Classified,
+    facts: &BTreeMap<Txid, ChainFacts>,
+) -> Ending {
+    let mut held = BTreeMap::new();
+    let mut statuses = BTreeMap::new();
+
+    for file in files {
+        let txids = file.txids();
+        let id = BundleId::from_txids(txids.iter().copied());
+        held.insert(id, txids);
+
+        if let Some((timestamp, status)) = classified.get(&id) {
+            if *timestamp == file.created_at {
+                statuses.insert(id, status.clone());
+            }
+        }
+    }
+
+    past::end_bundles(&held, &statuses, facts, |_| true)
+}
+
 #[derive(Default)]
-pub struct InMemory(tokio::sync::Mutex<HashMap<String, Record>>);
+struct Store {
+    bundles: BTreeMap<BundleId, BundleFile>,
+    past: BTreeMap<Txid, Option<SystemTime>>,
+}
+
+/// Process-local bundles keyed by bundle ID and the Past list, used when no database pool is
+/// supplied.
+#[derive(Default)]
+pub struct InMemory(tokio::sync::Mutex<Store>);
 
 #[async_trait]
 impl Database for InMemory {
-    async fn list(&self) -> Result<Vec<Record>> {
-        Ok(self.0.lock().await.values().cloned().collect())
+    async fn list(&self) -> Result<Vec<BundleFile>> {
+        Ok(self.0.lock().await.bundles.values().cloned().collect())
     }
 
-    async fn save(&self, record: &Record, expected: Option<i64>) -> Result<bool> {
-        let mut rows = self.0.lock().await;
+    async fn save(
+        &self,
+        deployment: &Deployment,
+        upload: &Bundle,
+        now: SystemTime,
+    ) -> Result<BundleFile> {
+        let mut store = self.0.lock().await;
+        let stored = store.bundles.get(&upload.id());
+        let file = merge(stored, deployment, upload, now)?;
 
-        if rows.get(&record.txid).map(|record| record.version) != expected {
-            return Ok(false);
+        if stored != Some(&file) {
+            store.bundles.insert(upload.id(), file.clone());
         }
 
-        rows.insert(record.txid.clone(), record.clone());
-
-        Ok(true)
+        Ok(file)
     }
 
-    async fn delete(&self, record: &Record) -> Result<()> {
-        let mut rows = self.0.lock().await;
+    async fn past(&self) -> Result<Vec<PastTransaction>> {
+        Ok(self
+            .0
+            .lock()
+            .await
+            .past
+            .iter()
+            .map(|(txid, block_time)| PastTransaction {
+                txid: *txid,
+                block_time: *block_time,
+            })
+            .collect())
+    }
 
-        if rows
-            .get(&record.txid)
-            .is_some_and(|stored_record| stored_record.version == record.version)
-        {
-            rows.remove(&record.txid);
+    async fn end(
+        &self,
+        classified: &Classified,
+        facts: &BTreeMap<Txid, ChainFacts>,
+    ) -> Result<Ending> {
+        let mut store = self.0.lock().await;
+        let ending = ending(store.bundles.values(), classified, facts);
+        store.bundles.retain(|id, _| !ending.deleted.contains(id));
+        for entry in &ending.past {
+            store.past.entry(entry.txid).or_insert(entry.block_time);
         }
 
-        Ok(())
+        Ok(ending)
     }
 }
 
-/// Stores versioned payout records in PostgreSQL so concurrent updates can detect a stale version.
+/// Stores bundles in PostgreSQL table `payout_admin_bundles` and the Past list in
+/// `payout_admin_past`.
 pub struct Postgres(pub sqlx::PgPool);
+
+/// Serializes uploads and cleanup across coordinator instances. Relies on READ COMMITTED, the
+/// Postgres default: a statement after the lock sees every write committed before the lock was
+/// granted.
+const BUNDLE_LOCK: i64 = 0x7061_796f_7574;
+
+async fn lock(transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(BUNDLE_LOCK)
+        .execute(&mut **transaction)
+        .await
+        .map_err(internal)?;
+
+    Ok(())
+}
+
+/// A row of `payout_admin_past`.
+fn past_entry((txid, block_time): (String, Option<i64>)) -> Result<PastTransaction> {
+    Ok(PastTransaction {
+        txid: txid.parse().map_err(internal)?,
+        block_time: block_time
+            .map(|seconds| {
+                let seconds = u64::try_from(seconds).map_err(internal)?;
+
+                unix_seconds::moment(seconds).map_err(bad)
+            })
+            .transpose()?,
+    })
+}
+
+fn block_time_seconds(block_time: Option<SystemTime>) -> Result<Option<i64>> {
+    block_time
+        .map(|time| {
+            let seconds = unix_seconds::seconds(time).map_err(internal)?;
+
+            i64::try_from(seconds).map_err(internal)
+        })
+        .transpose()
+}
 
 #[async_trait]
 impl Database for Postgres {
-    async fn list(&self) -> Result<Vec<Record>> {
-        let rows: Vec<(String, Option<Vec<u8>>)> =
-            sqlx::query_as("SELECT body, report FROM payout_admin_records")
+    async fn list(&self) -> Result<Vec<BundleFile>> {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, body FROM payout_admin_bundles ORDER BY id")
                 .fetch_all(&self.0)
                 .await
                 .map_err(internal)?;
+        let mut stored = Vec::with_capacity(rows.len());
+        for (id, body) in rows {
+            match BundleFile::from_json(&body) {
+                Ok(file) => stored.push(file),
+                Err(error) => tracing::warn!(%id, %error, "skipping unreadable stored bundle"),
+            }
+        }
 
-        rows.into_iter()
-            .map(|(body, report)| {
-                let mut record: Record = serde_json::from_str(&body).map_err(internal)?;
-                record.report = report
-                    .map(String::from_utf8)
-                    .transpose()
-                    .map_err(internal)?;
-
-                Ok(record)
-            })
-            .collect()
+        Ok(stored)
     }
 
-    async fn save(&self, record: &Record, expected: Option<i64>) -> Result<bool> {
-        let body = serde_json::to_string(record).map_err(internal)?;
-        let report = record.report.as_deref().map(str::as_bytes);
-        let result = match expected {
-            None => sqlx::query("INSERT INTO payout_admin_records (txid, version, body, report) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING")
-                .bind(&record.txid).bind(record.version).bind(body).bind(report).execute(&self.0).await,
-            Some(version) => sqlx::query("UPDATE payout_admin_records SET version=$2, body=$3, report=$5 WHERE txid=$1 AND version=$4")
-                .bind(&record.txid).bind(record.version).bind(body).bind(version).bind(report).execute(&self.0).await,
-        }.map_err(internal)?;
+    async fn save(
+        &self,
+        deployment: &Deployment,
+        upload: &Bundle,
+        now: SystemTime,
+    ) -> Result<BundleFile> {
+        let mut transaction = self.0.begin().await.map_err(internal)?;
+        lock(&mut transaction).await?;
+        let body: Option<String> =
+            sqlx::query_scalar("SELECT body FROM payout_admin_bundles WHERE id=$1")
+                .bind(upload.id().to_string())
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(internal)?;
+        let stored = body
+            .as_deref()
+            .map(BundleFile::from_json)
+            .transpose()
+            .map_err(internal)?;
+        let file = merge(stored.as_ref(), deployment, upload, now)?;
 
-        Ok(result.rows_affected() == 1)
+        if stored.as_ref() == Some(&file) {
+            return Ok(file);
+        }
+
+        sqlx::query("INSERT INTO payout_admin_bundles (id, body) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET body=EXCLUDED.body")
+            .bind(upload.id().to_string())
+            .bind(serde_json::to_string(&file).map_err(internal)?)
+            .execute(&mut *transaction).await.map_err(internal)?;
+        transaction.commit().await.map_err(internal)?;
+
+        Ok(file)
     }
 
-    async fn delete(&self, record: &Record) -> Result<()> {
-        sqlx::query("DELETE FROM payout_admin_records WHERE txid=$1 AND version=$2")
-            .bind(&record.txid)
-            .bind(record.version)
-            .execute(&self.0)
+    async fn past(&self) -> Result<Vec<PastTransaction>> {
+        let rows: Vec<(String, Option<i64>)> =
+            sqlx::query_as("SELECT txid, block_time FROM payout_admin_past")
+                .fetch_all(&self.0)
+                .await
+                .map_err(internal)?;
+        let mut entries = rows
+            .into_iter()
+            .map(past_entry)
+            .collect::<Result<Vec<_>>>()?;
+        entries.sort_by_key(|entry| entry.txid);
+
+        Ok(entries)
+    }
+
+    async fn end(
+        &self,
+        classified: &Classified,
+        facts: &BTreeMap<Txid, ChainFacts>,
+    ) -> Result<Ending> {
+        let mut transaction = self.0.begin().await.map_err(internal)?;
+        lock(&mut transaction).await?;
+        let bodies: Vec<String> = sqlx::query_scalar("SELECT body FROM payout_admin_bundles")
+            .fetch_all(&mut *transaction)
             .await
             .map_err(internal)?;
+        let files = bodies
+            .iter()
+            .map(|body| BundleFile::from_json(body).map_err(internal))
+            .collect::<Result<Vec<_>>>()?;
+        let ending = ending(files.iter(), classified, facts);
+        let deleted: Vec<String> = ending.deleted.iter().map(ToString::to_string).collect();
+        sqlx::query("DELETE FROM payout_admin_bundles WHERE id = ANY($1)")
+            .bind(&deleted)
+            .execute(&mut *transaction)
+            .await
+            .map_err(internal)?;
+        for entry in &ending.past {
+            sqlx::query("INSERT INTO payout_admin_past (txid, block_time) VALUES ($1, $2) ON CONFLICT DO NOTHING")
+                .bind(entry.txid.to_string())
+                .bind(block_time_seconds(entry.block_time)?)
+                .execute(&mut *transaction)
+                .await
+                .map_err(internal)?;
+        }
+        transaction.commit().await.map_err(internal)?;
 
-        Ok(())
+        Ok(ending)
     }
 }

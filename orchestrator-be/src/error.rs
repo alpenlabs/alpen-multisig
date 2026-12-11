@@ -31,6 +31,10 @@ impl AppError {
                 status: StatusCode::CONFLICT,
                 error_code: "conflict",
             },
+            AppError::Unavailable(_) => ErrorMeta {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                error_code: "unavailable",
+            },
             AppError::Internal(_) => ErrorMeta {
                 status: StatusCode::INTERNAL_SERVER_ERROR,
                 error_code: "internal_error",
@@ -52,6 +56,10 @@ pub enum AppError {
 
     #[error("conflict: {0}")]
     Conflict(String),
+
+    /// A service that the request depends on cannot answer now; the same request may succeed later.
+    #[error("unavailable: {0}")]
+    Unavailable(String),
 
     #[error("internal error")]
     Internal(#[from] anyhow::Error),

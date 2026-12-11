@@ -1,4 +1,13 @@
-//! Coordinator lifecycle; Bitcoin validity and signature rules belong to payout-admin-core.
+//! Coordinator for the payout admin screens: signs admins in, receives block payouts bundles,
+//! checks them with [`bundle::check_incoming`], persists them and hands them to the apps.
+//!
+//! Every 30 seconds it deletes the bundles that ended by its own clock and Electrum server
+//! ([`payout_admin_core::past::end_bundles`]) and moves their 6-deep transactions to its Past list,
+//! which it keeps forever. A deletion here never forces an app to delete its copy.
+//!
+//! The coordinator does not broadcast, does not refuse a fee coin that two PSBTs share, stores no
+//! false-claim report and does not show Pending or Past. The apps read those facts from Bitcoin
+//! themselves.
 mod auth;
 mod blockchain;
 mod database;
@@ -6,14 +15,20 @@ mod handlers;
 #[cfg(test)]
 mod tests;
 use crate::error::{AppError, Result};
-use bitcoin::{psbt::Psbt, OutPoint};
-use database::{Database, Record};
-use payout_admin_core::{block_payouts_tx, wire::*, Deployment};
-use std::{collections::HashMap, sync::Arc};
+use bitcoin::{OutPoint, TxOut};
+use database::Database;
+use payout_admin_core::{
+    bundle::{self, BundleError, BundleId, PsbtFacts, StoredBundle},
+    past,
+    wire::*,
+    Deployment,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
+};
 
 use std::time::{Duration, SystemTime};
-
-const EXPIRY: Duration = Duration::from_secs(4 * 24 * 60 * 60);
 
 fn deadline(time: SystemTime, length: Duration) -> Result<SystemTime> {
     let end = time
@@ -31,26 +46,25 @@ fn internal(error: impl Into<anyhow::Error>) -> AppError {
     AppError::Internal(error.into())
 }
 
-fn check_report_size(report: &str) -> Result<()> {
-    if MAX_REPORT_BYTES < report.len() {
-        return Err(bad("False-claim report exceeds 32 KiB"));
+/// Maps a refused upload to its HTTP answer. If the inputs could not be checked against Bitcoin,
+/// then the answer is retryable (503); otherwise the upload itself is invalid.
+fn refused(error: BundleError) -> AppError {
+    match error {
+        BundleError::ChainUnavailable(_) | BundleError::UnknownInput { .. } => {
+            AppError::Unavailable(error.to_string())
+        }
+        BundleError::TransactionChanged(_) => AppError::Conflict(error.to_string()),
+        other => bad(other),
     }
-
-    Ok(())
 }
 
-fn decode(text: &str) -> Result<Psbt> {
-    text.parse().map_err(bad)
-}
-
-/// Signs admins in and, for one deployment, stores pending Admin Block Payouts transactions, collects
-/// their signatures, broadcasts them at quorum and marks them expired or past.
+/// Signs admins in and, for one deployment, keeps every block payouts bundle that an app uploaded,
+/// merged with all signatures that any upload carried.
 ///
-/// It is the payout admin state shared by the coordinator routes and the background job that runs
-/// every 30 seconds. Holds the verified ASM history, signer roster, storage and sign-in sessions.
+/// Shared by the coordinator routes and the background job that reloads the ASM history every
+/// 30 seconds. Holds the verified ASM history, signer roster, storage and sign-in sessions.
 pub struct Service {
     public_origin: String,
-    submissions: tokio::sync::Mutex<()>,
     deployment: tokio::sync::watch::Sender<Arc<Deployment>>,
     database: Arc<dyn Database>,
     blockchain: Arc<dyn blockchain::Blockchain>,
@@ -64,268 +78,97 @@ impl Service {
         self.deployment.borrow().clone()
     }
 
-    fn view(&self, record: &Record) -> Result<(PendingBlockPayoutsView, Vec<OutPoint>)> {
-        let analysis =
-            block_payouts_tx::analyze(&self.deployment(), &decode(&record.psbt)?).map_err(bad)?;
-        let outpoints = decode(&record.psbt)?
-            .unsigned_tx
-            .input
-            .iter()
-            .map(|input| input.previous_output)
-            .collect();
-
-        Ok((
-            PendingBlockPayoutsView {
-                txid: analysis.block_payouts_txid(),
-                psbt: record.psbt.clone(),
-                report: record.report.clone(),
-                expires_at: record.expires_at,
-                claim_input_count: analysis.connector_inputs().len(),
-                admins_signed: analysis.admins_signed(),
-                added: 0,
-                signatures_needed: analysis.signatures_needed(),
-                signed_by: analysis
-                    .signers()
-                    .iter()
-                    .map(|i| self.deployment().admin_keys()[*i])
-                    .collect(),
-                duplicate_outpoints: vec![],
-                broadcast_error: record.broadcast_error.clone(),
-            },
-            outpoints,
-        ))
+    /// Every bundle the coordinator holds, expired ones included.
+    async fn list(&self) -> Result<Vec<BundleFile>> {
+        self.database.list().await
     }
 
-    async fn list_pending(&self) -> Result<Vec<PendingBlockPayoutsView>> {
-        let mut views = Vec::new();
-        for record in self.database.list().await? {
-            if record.past.is_none() && SystemTime::now() < record.expires_at {
-                match self.view(&record) {
-                    Ok(view) => views.push(view),
-                    Err(error) => {
-                        tracing::warn!(txid = %record.txid, %error, "skipping incompatible pending transaction")
-                    }
-                }
-            }
-        }
-        let mut count: HashMap<OutPoint, usize> = HashMap::new();
-        for (_, outpoints) in &views {
-            for outpoint in outpoints {
-                *count.entry(*outpoint).or_default() += 1;
-            }
-        }
-        let mut pending_views: Vec<PendingBlockPayoutsView> = views
-            .into_iter()
-            .map(|(mut view, outpoints)| {
-                view.duplicate_outpoints = outpoints
-                    .iter()
-                    .filter(|outpoint| 1 < count[outpoint])
-                    .copied()
-                    .collect();
-
-                view
-            })
-            .collect();
-        pending_views.sort_by(|left, right| {
-            left.expires_at
-                .cmp(&right.expires_at)
-                .then_with(|| left.txid.to_string().cmp(&right.txid.to_string()))
-        });
-
-        Ok(pending_views)
+    /// The Past list, kept forever.
+    async fn past(&self) -> Result<Vec<PastTransaction>> {
+        self.database.past().await
     }
 
-    async fn get(&self, id: &str) -> Result<Record> {
-        self.database
-            .list()
+    /// Takes an uploaded bundle in through [`bundle::check_incoming`], merges it into the stored
+    /// copy, persists the result and returns it.
+    ///
+    /// Invariants checked here: if a bundle is stored, then it passed `check_incoming` against
+    /// this coordinator's Electrum server; if a stored PSBT is replaced, then only signatures were
+    /// added and the creation timestamp did not move back. A valid upload is never refused: the
+    /// only refusals are invalid input and a retryable 503 while Bitcoin cannot be asked.
+    async fn receive(&self, file: BundleFile, now: SystemTime) -> Result<BundleFile> {
+        let deployment = self.deployment();
+        let mut outputs = self.blockchain.outputs(file.input_outpoints()).await?;
+        let upload = bundle::check_incoming(&deployment, file, now, &mut outputs, |_| None)
+            .map_err(refused)?
+            .bundle;
+
+        self.database.save(&deployment, &upload, now).await
+    }
+
+    /// Applies the deletion rule to every stored bundle at `now`: deletes the bundles that ended
+    /// and moves their 6-deep transactions to Past ([`past::end_bundles`]). Asks Electrum only
+    /// about transactions outside its Past list, once per transaction, and uses the same facts
+    /// for the move. A bundle whose creation timestamp changed stays until the next pass.
+    async fn delete_ended(&self, now: SystemTime) -> Result<()> {
+        let mut bundles = Vec::new();
+        for file in self.database.list().await? {
+            match StoredBundle::from_file(&file) {
+                Ok(bundle) => bundles.push((file.created_at, bundle)),
+                Err(error) => tracing::warn!(%error, "cannot parse stored bundle; kept"),
+            }
+        }
+
+        if bundles.is_empty() {
+            return Ok(());
+        }
+
+        let past: BTreeMap<_, _> = self
+            .past()
             .await?
             .into_iter()
-            .find(|record| record.txid == id)
-            .ok_or(AppError::NotFound)
-    }
+            .map(|entry| (entry.txid, entry.final_facts()))
+            .collect();
 
-    fn signed(&self, record: &mut Record, time: SystemTime) -> Result<()> {
-        let analysis =
-            block_payouts_tx::analyze(&self.deployment(), &decode(&record.psbt)?).map_err(bad)?;
+        let checks = past::confirmation_checks(
+            bundles.iter().flat_map(|(_, bundle)| bundle.chain_checks()),
+            |txid| past.contains_key(txid),
+        );
+        let mut facts = past;
 
-        if record.first_signature_at.is_none()
-            && analysis
-                .connector_inputs()
-                .iter()
-                .any(|connector_input| !connector_input.signed_by().is_empty())
-        {
-            record.first_signature_at = Some(deadline(time, Duration::ZERO)?);
-            record.expires_at = deadline(time, EXPIRY)?;
+        if !checks.is_empty() {
+            facts.extend(self.blockchain.facts(checks).await?);
+        }
+
+        let classified: database::Classified = bundles
+            .iter()
+            .map(|(timestamp, bundle)| {
+                let status = bundle.classify(now, |txid| {
+                    let chain = facts.get(txid).copied().unwrap_or_default();
+
+                    PsbtFacts {
+                        confirmations: chain.confirmations,
+                        conflict_confirmations: chain.conflict_confirmations,
+                        fully_signed: false,
+                    }
+                });
+
+                (bundle.id(), (*timestamp, status))
+            })
+            .collect();
+
+        if classified.values().any(|(_, status)| status.ended) {
+            let ending = self.database.end(&classified, &facts).await?;
+
+            if !ending.deleted.is_empty() {
+                tracing::info!(
+                    deleted = ending.deleted.len(),
+                    final_past_transactions = ending.past.len(),
+                    "deleted ended block payouts bundles"
+                );
+            }
         }
 
         Ok(())
-    }
-
-    /// Stores the report as opaque text if the transaction has none; never replaces or
-    /// verifies it. Signers check reports themselves.
-    async fn attach_report(&self, id: &str, report: String, time: SystemTime) -> Result<()> {
-        check_report_size(&report)?;
-        for _ in 0..8 {
-            let mut record = self.get(id).await?;
-
-            if record.past.is_some() || record.expires_at <= time {
-                return Err(AppError::NotFound);
-            }
-
-            if record.report.is_some() {
-                return Err(AppError::Conflict(
-                    "False-claim report already attached".into(),
-                ));
-            }
-
-            let version = record.version;
-            record.report = Some(report.clone());
-            record.version += 1;
-
-            if self.database.save(&record, Some(version)).await? {
-                return Ok(());
-            }
-        }
-
-        Err(AppError::Internal(anyhow::anyhow!(
-            "Could not attach report after concurrent updates"
-        )))
-    }
-
-    async fn submit(
-        &self,
-        text: &str,
-        report: Option<String>,
-        time: SystemTime,
-    ) -> Result<PendingBlockPayoutsView> {
-        if let Some(text) = &report {
-            check_report_size(text)?;
-        }
-
-        let incoming = block_payouts_tx::import_psbt(&self.deployment(), text).map_err(bad)?;
-        let id = incoming.unsigned_tx.compute_txid().to_string();
-        let submission = self.submissions.lock().await;
-        for _ in 0..8 {
-            let records = self.database.list().await?;
-            let existing = records.iter().find(|record| record.txid == id).cloned();
-            if existing.is_none() {
-                let analysis =
-                    block_payouts_tx::analyze(&self.deployment(), &incoming).map_err(bad)?;
-                let fees: std::collections::HashSet<_> = analysis
-                    .fee_inputs()
-                    .iter()
-                    .map(|input| input.outpoint())
-                    .collect();
-
-                for record in records {
-                    let active = match record.past {
-                        Some(past) => past.status == PastStatus::Unconfirmed,
-                        None => time < record.expires_at,
-                    };
-
-                    if active
-                        && decode(&record.psbt)?
-                            .unsigned_tx
-                            .input
-                            .iter()
-                            .any(|input| fees.contains(&input.previous_output))
-                    {
-                        return Err(AppError::Conflict(
-                            "A fee coin is already used by another block payouts transaction"
-                                .into(),
-                        ));
-                    }
-                }
-            }
-
-            let expected = existing.as_ref().map(|record| record.version);
-            let mut record = existing.unwrap_or(Record {
-                txid: id.clone(),
-                psbt: incoming.to_string(),
-                report: None,
-                expires_at: deadline(time, EXPIRY)?,
-                first_signature_at: None,
-                broadcast_error: None,
-                past: None,
-                version: 0,
-            });
-
-            if record.past.is_some() || record.expires_at <= time {
-                return Err(AppError::Conflict("payout is past or expired".into()));
-            }
-
-            let mut psbt = decode(&record.psbt)?;
-
-            if expected.is_none() {
-                for input in &mut psbt.inputs {
-                    input.tap_script_sigs.clear();
-                    input.tap_key_sig = None;
-                }
-            }
-
-            if record.report.is_none() {
-                record.report.clone_from(&report);
-            }
-
-            let added =
-                block_payouts_tx::merge(&self.deployment(), &mut psbt, &incoming).map_err(bad)?;
-            record.psbt = psbt.to_string();
-            record.version += 1;
-            self.signed(&mut record, time)?;
-
-            if self.database.save(&record, expected).await? {
-                drop(submission);
-                // The binding POST contract returns the accepted pending snapshot even if it immediately broadcasts.
-                let mut view = self
-                    .list_pending()
-                    .await?
-                    .into_iter()
-                    .find(|view| view.txid.to_string() == record.txid)
-                    .unwrap_or(self.view(&record)?.0);
-                self.refresh(record, time).await?;
-
-                view.added = added;
-
-                return Ok(view);
-            }
-        }
-
-        Err(AppError::Conflict("payout changed; retry".into()))
-    }
-
-    async fn paste(&self, id: &str, text: &str, time: SystemTime) -> Result<PasteSignaturesView> {
-        for _ in 0..8 {
-            let mut record = self.get(id).await?;
-
-            if record.past.is_some() || record.expires_at <= time {
-                return Err(AppError::NotFound);
-            }
-
-            let mut psbt = decode(&record.psbt)?;
-            let outcome = block_payouts_tx::paste_signatures(&self.deployment(), &mut psbt, text);
-            record.psbt = psbt.to_string();
-            let version = record.version;
-            record.version += 1;
-            self.signed(&mut record, time)?;
-
-            if self.database.save(&record, Some(version)).await? {
-                self.refresh(record, time).await?;
-                let pending = self
-                    .list_pending()
-                    .await?
-                    .into_iter()
-                    .find(|record| record.txid.to_string() == id);
-
-                return Ok(PasteSignaturesView {
-                    pending,
-                    added: outcome.added().len(),
-                    already_present: outcome.already_present(),
-                    invalid: outcome.into_invalid(),
-                });
-            }
-        }
-
-        Err(AppError::Conflict("payout changed; retry".into()))
     }
 
     /// Reloads the N/N history from ASM. A failed reload keeps the previous configuration.
@@ -338,141 +181,6 @@ impl Service {
                 tracing::warn!(%error, "ASM refresh failed; keeping previous payout configuration")
             }
         }
-    }
-
-    async fn refresh(&self, record: Record, time: SystemTime) -> Result<()> {
-        self.refresh_cached(record, time, &mut HashMap::new()).await
-    }
-
-    async fn refresh_cached(
-        &self,
-        record: Record,
-        time: SystemTime,
-        histories: &mut HashMap<bitcoin::ScriptBuf, blockchain::History>,
-    ) -> Result<()> {
-        if let Err(error) = self.refresh_inner(record.clone(), time, histories).await {
-            tracing::warn!(txid = %record.txid, %error, "payout refresh failed");
-
-            if record.past.is_none() && record.expires_at <= time {
-                return self.database.delete(&record).await;
-            }
-        }
-
-        Ok(())
-    }
-
-    async fn refresh_inner(
-        &self,
-        mut record: Record,
-        time: SystemTime,
-        histories: &mut HashMap<bitcoin::ScriptBuf, blockchain::History>,
-    ) -> Result<()> {
-        let psbt = decode(&record.psbt)?;
-        let version = record.version;
-        let mut known = None;
-        let mut spent = false;
-        // Script history gives positive evidence of a confirmed conflicting spend. An absent
-        // listunspent entry alone is insufficient: a mempool conflict must never expire a payout.
-        let id = psbt.unsigned_tx.compute_txid();
-        record.broadcast_error = None;
-        for (input, input_metadata) in psbt.unsigned_tx.input.iter().zip(&psbt.inputs) {
-            let script = input_metadata
-                .witness_utxo
-                .as_ref()
-                .ok_or_else(|| bad("missing prevout"))?
-                .script_pubkey
-                .clone();
-
-            if !histories.contains_key(&script) {
-                histories.insert(
-                    script.clone(),
-                    self.blockchain.history(script.clone()).await?,
-                );
-            }
-
-            for (transaction, height) in &histories[&script] {
-                if transaction.compute_txid() == id {
-                    let block_time = match height {
-                        Some(height) => Some(self.blockchain.block_time(*height).await?),
-                        None => None,
-                    };
-                    known = Some(PastBlockPayoutsView {
-                        txid: transaction.compute_txid(),
-                        raw_tx: bitcoin::consensus::encode::serialize_hex(&transaction),
-                        status: if block_time.is_some() {
-                            PastStatus::Confirmed
-                        } else {
-                            PastStatus::Unconfirmed
-                        },
-                        block_time,
-                    });
-                } else if height.is_some()
-                    && transaction
-                        .input
-                        .iter()
-                        .any(|other_input| other_input.previous_output == input.previous_output)
-                {
-                    spent = true;
-                }
-            }
-        }
-
-        if spent {
-            return self.database.delete(&record).await;
-        }
-
-        if let Some(past) = known {
-            record.past = Some(past);
-        } else if let Some(past) = &mut record.past {
-            past.status = PastStatus::Unconfirmed;
-            past.block_time = None;
-        } else if record.expires_at <= time {
-            return self.database.delete(&record).await;
-        } else if block_payouts_tx::analyze(&self.deployment(), &psbt)
-            .map_err(bad)?
-            .has_quorum()
-        {
-            let result = match block_payouts_tx::finalize(&self.deployment(), &psbt).map_err(bad) {
-                Ok(transaction) => self
-                    .blockchain
-                    .broadcast(transaction.clone())
-                    .await
-                    .map(|()| transaction),
-                Err(error) => Err(error),
-            };
-            match result {
-                Ok(transaction) => {
-                    record.past = Some(PastBlockPayoutsView {
-                        txid: transaction.compute_txid(),
-                        raw_tx: bitcoin::consensus::encode::serialize_hex(&transaction),
-                        status: PastStatus::Unconfirmed,
-                        block_time: None,
-                    })
-                }
-                Err(error) => {
-                    record.broadcast_error = Some(match error {
-                        AppError::Internal(error) => error.to_string(),
-                        other => other.to_string(),
-                    })
-                }
-            }
-        }
-
-        record.version += 1;
-        self.database.save(&record, Some(version)).await?;
-
-        Ok(())
-    }
-
-    async fn tick(&self, time: SystemTime) -> Result<()> {
-        let mut histories = HashMap::new();
-        for record in self.database.list().await? {
-            if let Err(error) = self.refresh_cached(record, time, &mut histories).await {
-                tracing::warn!(error = %error, "payout refresh failed");
-            }
-        }
-
-        Ok(())
     }
 }
 
@@ -493,7 +201,7 @@ async fn fetch_deployment(
     Ok(Deployment::load(roster, bridge.operators())?)
 }
 
-/// Starts the payout routes and refresh worker when bridge parameters are configured.
+/// Starts the payout routes and the ASM refresh worker when signers.toml is configured.
 pub async fn router(
     config: &crate::config::Config,
     pool: Option<sqlx::PgPool>,
@@ -534,7 +242,6 @@ pub async fn router(
     );
     let service = Arc::new(Service {
         public_origin: public_url.origin().ascii_serialization(),
-        submissions: Default::default(),
         deployment: tokio::sync::watch::channel(Arc::new(deployment)).0,
         database,
         blockchain: Arc::new(blockchain::Electrum::new(&config.payout_electrum_url)),
@@ -550,8 +257,8 @@ pub async fn router(
 
             worker.refresh_deployment(&url, &roster).await;
 
-            if let Err(error) = worker.tick(SystemTime::now()).await {
-                tracing::warn!(error = %error, "payout worker failed");
+            if let Err(error) = worker.delete_ended(SystemTime::now()).await {
+                tracing::warn!(%error, "cannot delete ended bundles now; trying again later");
             }
         }
     });

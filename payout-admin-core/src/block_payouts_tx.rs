@@ -19,7 +19,7 @@ use std::str::FromStr;
 
 use bitcoin::{
     absolute,
-    bip32::{DerivationPath, Fingerprint},
+    bip32::{ChildNumber, DerivationPath, Fingerprint},
     hashes::Hash,
     key::{Secp256k1, TapTweak},
     psbt::Psbt,
@@ -196,6 +196,64 @@ impl ChangeOutput {
             (vec![], (self.fingerprint, self.path.clone())),
         );
     }
+}
+
+/// Checks that the change output pays an Admin Wallet change address of a signer in
+/// signers.toml: its key origin names the signer's fingerprint and change path
+/// (`account/1/index`), the key derives from the signer's account xpub along that path, and the
+/// output script pays that key. Shared by bundle admission on the app and the coordinator and by
+/// the app's review before the Ledger prompt.
+pub fn check_change_output(
+    deployment: &Deployment,
+    psbt: &Psbt,
+) -> Result<(), BlockPayoutsTxError> {
+    let not_admin_wallet =
+        || shape_error("the change output is not a verified Admin Wallet change address");
+    let (Some(output), Some(transaction_output)) =
+        (psbt.outputs.first(), psbt.unsigned_tx.output.first())
+    else {
+        return Err(not_admin_wallet());
+    };
+    let secp = Secp256k1::verification_only();
+    for (key, (leaves, (fingerprint, path))) in &output.tap_key_origins {
+        if !leaves.is_empty() {
+            continue;
+        }
+
+        let parts = path.as_ref();
+
+        if parts.len() != 5 || parts[3] != (ChildNumber::Normal { index: 1 }) {
+            continue;
+        }
+
+        let ChildNumber::Normal { index } = parts[4] else {
+            continue;
+        };
+        let suffix = [
+            ChildNumber::Normal { index: 1 },
+            ChildNumber::Normal { index },
+        ];
+        let expected_path = crate::deployment::account_path(deployment.network()).extend(suffix);
+        for signer in deployment
+            .signers()
+            .iter()
+            .filter(|signer| signer.fingerprint() == *fingerprint)
+        {
+            let Ok(derived) = signer.account_xpub().derive_pub(&secp, &suffix) else {
+                continue;
+            };
+            let expected = derived.public_key.x_only_public_key().0;
+
+            if *key == expected
+                && *path == expected_path
+                && transaction_output.script_pubkey == ScriptBuf::new_p2tr(&secp, expected, None)
+            {
+                return Ok(());
+            }
+        }
+    }
+
+    Err(not_admin_wallet())
 }
 
 /// Identifies the admin payout output to spend by its parent claim's txid.
