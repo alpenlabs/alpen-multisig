@@ -5,13 +5,11 @@ import { PAST_COLUMNS, PastTransactionRow } from './past-transaction-row'
 
 type Props = {
 	txs: PastBlockPayoutsTx[]
-	onRebroadcast: (txId: string) => void
-	onCopyRawTx: (txId: string) => void
 }
 
 const PAGE_SIZE = 10
 
-export function PastTransactionsList({ txs, onRebroadcast, onCopyRawTx }: Props) {
+export function PastTransactionsList({ txs }: Props) {
 	const [page, setPage] = useState(1)
 	const totalPages = Math.ceil(txs.length / PAGE_SIZE)
 	const paged = txs.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
@@ -26,7 +24,7 @@ export function PastTransactionsList({ txs, onRebroadcast, onCopyRawTx }: Props)
 					</svg>
 				</div>
 				<p className="m-0 font-display text-heading text-[#0a0a0a]">No past transactions</p>
-				<p className="m-0 mt-1.5 text-body-sm text-[#6b7280]">Sent transactions will appear here.</p>
+				<p className="m-0 mt-1.5 text-body-sm text-[#6b7280]">Confirmed transactions will appear here.</p>
 			</div>
 		)
 	}
@@ -40,15 +38,9 @@ export function PastTransactionsList({ txs, onRebroadcast, onCopyRawTx }: Props)
 					<span>Transaction ID</span>
 					<span>Status</span>
 					<span>Timestamp</span>
-					<span />
 				</div>
 				{paged.map((tx) => (
-					<PastTransactionRow
-						key={tx.id}
-						tx={tx}
-						onRebroadcast={() => onRebroadcast(tx.id)}
-						onCopyRawTx={() => onCopyRawTx(tx.id)}
-					/>
+					<PastTransactionRow key={tx.id} tx={tx} />
 				))}
 			</div>
 			<Paginator page={page} totalPages={totalPages} onPageChange={setPage} />

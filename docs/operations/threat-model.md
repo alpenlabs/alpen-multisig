@@ -24,17 +24,25 @@ than PRD 06’s size-only rule. The operating assumption is that one operator tu
 
 ### Block payouts invariants
 
-- **Signing:** the app asks the Ledger to sign a block payouts transaction only if, in the same signing call, its
-  report covers the transaction’s claim inputs exactly and every claim passes the check against the signer’s own
-  Electrum server. The inputs are checked against the chain at the same time. This holds for the signer’s own
-  transactions and for pending ones.
-- **Verified:** a pending transaction shown as verified has a report that covers its claim inputs exactly (checked
-  on every list load), and every claim passed the Electrum check once this session. It does not promise that the
-  transaction can still confirm; the coordinator removes pending transactions whose inputs are spent in a
-  confirmed transaction.
-- **Stored reports:** the app attaches only reports cut down to exactly the transaction’s claims. The coordinator
-  stores at most one report per transaction, never replaces it, and never verifies it.
-- **Coordinator:** a stored report is only a candidate. No signer treats it as verified before checking it.
+The full list is in [Payout admin local database](../specs/payout-admin-local-database.md#invariants).
+
+- **Signing:** if the app asks the Ledger to sign a block payouts transaction, then the PSBT is verified, and right
+  before the prompt every claim passes the check against the signer’s own Electrum server again.
+- **Verified:** if a PSBT is shown as verified, then this app has checked, since it started, false-claim reports that
+  cover every claim input of the PSBT against its own Electrum server (`VerifiedClaims` in `payout-admin-core`).
+  It does not promise that the transaction can still confirm; a PSBT whose input is spent in another confirmed
+  transaction is removed from the screens.
+- **No stored false-claim reports:** if a false-claim report reaches a co-signer, then it came outside the app.
+  Bundle files and the coordinator carry no false-claim report and no "verified" mark, so “verified” is always set
+  by the app that shows it.
+- **Inputs:** if a PSBT is accepted into a local database or by the coordinator, then the amount and script of every
+  input equal the spent output that the receiver’s Electrum server reports. The coordinator checks each upload
+  and trusts the immutable spent outputs in its stored copy.
+- **Unsigned transaction:** if a PSBT exists, then its unsigned transaction never changes; merges add signatures only.
+- **Coordinator:** if the coordinator is dishonest, then it can withhold or delay bundles, but it cannot change what
+  a signer signs or mark anything verified. Each app checks incoming data before merging it into its own bundles
+  or Past list. An exact match with a local bundle can be skipped.
+  The coordinator does not broadcast; every app broadcasts a fully signed PSBT through its own Electrum server.
 
 ```mermaid
 flowchart LR

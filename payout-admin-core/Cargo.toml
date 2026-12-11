@@ -6,6 +6,7 @@ license = "MIT OR Apache-2.0"
 description = "Payout Administrator logic: bridge params, false claim reports, Admin Block Payouts transactions"
 
 [dependencies]
+bdk_electrum = { workspace = true, optional = true }
 strata-asm-proto-bridge-state.workspace = true
 strata-crypto.workspace = true
 strata-bridge-connectors = { workspace = true }
@@ -21,6 +22,7 @@ toml = "0.8"
 musig2 = { git = "https://github.com/alpenlabs/musig2", branch = "fix/deserialization-mismatch" }
 
 [features]
+electrum = ["dep:bdk_electrum"]
 test-support = []
 
 [dev-dependencies]

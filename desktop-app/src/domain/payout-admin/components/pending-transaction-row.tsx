@@ -4,61 +4,44 @@ import { Button } from '@/components/button'
 import { CopyButton } from '@/components/copy-button'
 import type { PendingBlockPayoutsTx } from '../model/payout-admin.types'
 import { Alert, KeyValue } from './payout-ui'
+import { canSign as signable, truncate } from '../model/payout-mapping'
 
 type Props = {
 	tx: PendingBlockPayoutsTx
+	bundleId: string
 	open: boolean
 	onToggle: () => void
 	signingProps: TransactionSigningProps
 	onPasteSignatures: () => void
-	onExport: () => void
 	onCopySignatures: () => void
-	onVerify: () => void
-	onRetry: () => void
+	onExportTransaction: () => void
+	onRebroadcast: () => void
 }
 
-/** Column widths shared by the header and every row of the pending list. */
-export const PENDING_COLUMNS = 'grid grid-cols-[5rem_minmax(0,1fr)_4.5rem_5.5rem_9.5rem] items-center gap-x-4'
-
-function formatTimeRemaining(expiresAt: Date): { label: string; urgent: boolean } {
-	const ms = expiresAt.getTime() - Date.now()
-	if (ms <= 0) return { label: 'Expired', urgent: true }
-	const totalMinutes = Math.floor(ms / 60000)
-	const hours = Math.floor(totalMinutes / 60)
-	const minutes = totalMinutes % 60
-	const urgent = hours < 24
-	if (hours >= 24) {
-		const days = Math.floor(hours / 24)
-		const remHours = hours % 24
-		return { label: `${days}d ${remHours}h`, urgent: false }
-	}
-	return { label: `${hours}h ${minutes}m`, urgent }
-}
-
-function truncate(str: string, head = 10, tail = 8): string {
-	if (str.length <= head + tail + 3) return str
-	return `${str.slice(0, head)}…${str.slice(-tail)}`
-}
+/** Column widths shared by the header and every row of a bundle in the pending list. */
+export const PENDING_COLUMNS = 'grid grid-cols-[6rem_minmax(0,1fr)_4.5rem_5.5rem_9.5rem] items-center gap-x-4'
 
 export function PendingTransactionRow({
 	tx,
+	bundleId,
 	open,
 	onToggle,
 	signingProps,
 	onPasteSignatures,
-	onExport,
 	onCopySignatures,
-	onVerify,
-	onRetry,
+	onExportTransaction,
+	onRebroadcast,
 }: Props) {
-	const { label: timeLabel, urgent } = formatTimeRemaining(tx.expiresAt)
-	const shared = tx.inputs.some((input) => input.isConflicting)
+	const broadcast = tx.broadcast !== null
+	// A broadcast transaction offers "Rebroadcast" in place of "Sign"; a fully signed one waits for its broadcast.
+	const canSign = signable(tx)
+	const sharesFeeCoin = tx.sharesInput && !tx.inputs.some((input) => input.isConflicting)
 
 	return (
 		<div className={`border-t border-[#f3f4f6] first:border-t-0 ${tx.verified ? '' : 'bg-danger-surface'}`}>
 			<div className={`${PENDING_COLUMNS} px-5 py-2.5 text-body-sm text-[#0a0a0a]`}>
-				<span className={urgent ? 'font-semibold text-emphasis' : ''} title={tx.expiresAt.toLocaleString()}>
-					{timeLabel}
+				<span className={tx.verified ? 'font-medium text-[#059669]' : 'font-medium text-danger-deep'}>
+					{tx.verified ? 'Verified' : 'Not verified'}
 				</span>
 				<span className="flex min-w-0 items-center gap-1">
 					<span title={tx.id} className="truncate font-mono font-medium">
@@ -66,17 +49,29 @@ export function PendingTransactionRow({
 					</span>
 					<CopyButton text={tx.id} variant="icon" />
 				</span>
-				<span title={shared ? 'A claim input is also in another pending transaction.' : undefined}>
+				<span title={tx.sharesInput ? 'An input is also in another pending transaction.' : undefined}>
 					{tx.claimInputCount}
-					{shared && ' ⚠'}
+					{tx.sharesInput && ' ⚠'}
 				</span>
 				<span className={tx.signaturesRequired <= tx.adminsSigned ? 'font-medium text-[#059669]' : ''}>
 					{tx.adminsSigned} / {tx.signaturesRequired}
 				</span>
 				<span className="flex items-center justify-end gap-2">
-					{tx.signedByCurrentUser && <span className="whitespace-nowrap font-medium text-[#059669]">Signed ✓</span>}
-					{tx.verified && !tx.signedByCurrentUser && !open && (
-						<Button size="sm" onClick={onToggle}>
+					{broadcast && (
+						<Button size="sm" variant="secondary" onClick={onRebroadcast}>
+							Rebroadcast
+						</Button>
+					)}
+					{!broadcast && tx.signedByCurrentUser && !canSign && (
+						<span className="whitespace-nowrap font-medium text-[#059669]">Signed ✓</span>
+					)}
+					{canSign && !open && (
+						<Button
+							size="sm"
+							disabled={!tx.verified}
+							title={tx.verified ? undefined : 'Verify the false-claim reports of this transaction first.'}
+							onClick={onToggle}
+						>
 							Sign
 						</Button>
 					)}
@@ -86,23 +81,15 @@ export function PendingTransactionRow({
 				</span>
 			</div>
 
-			{!tx.verified && (
-				<div className="flex items-center justify-between gap-3 px-5 pb-2 text-danger-deep">
-					<span>{tx.reason}</span>
-					<Button size="sm" onClick={onVerify}>
-						Verify report
-					</Button>
-				</div>
+			{!tx.verified && canSign && (
+				<p className="m-0 px-5 pb-2 text-danger-deep">
+					Sign stays grayed out until "Verify false-claim reports" checks reports for every claim of this transaction.
+				</p>
 			)}
 
-			{tx.broadcastError && (
+			{tx.broadcast?.error && (
 				<div className="px-5 pb-2">
-					<Alert kind="error">
-						<p className="m-0">Not broadcast: {tx.broadcastError}</p>
-						<Button size="sm" variant="secondary" className="mt-2" onClick={onRetry}>
-							Retry broadcast
-						</Button>
-					</Alert>
+					<Alert kind="error">Not broadcast: {tx.broadcast.error}</Alert>
 				</div>
 			)}
 
@@ -111,7 +98,6 @@ export function PendingTransactionRow({
 					<KeyValue label="Transaction ID" mono>
 						{tx.id}
 					</KeyValue>
-					<KeyValue label="Expires">{tx.expiresAt.toLocaleString()}</KeyValue>
 					<p className="m-0 mb-1 mt-3 text-body-sm font-semibold text-[#0a0a0a]">Claim inputs</p>
 					<ol className="m-0 list-decimal pl-6 font-mono text-label leading-5 text-[#374151]">
 						{tx.inputs.map((input) => (
@@ -123,6 +109,9 @@ export function PendingTransactionRow({
 							</li>
 						))}
 					</ol>
+					{sharesFeeCoin && (
+						<p className="m-0 mt-2 text-body-sm text-emphasis">⚠ A fee coin is also in another pending transaction.</p>
+					)}
 					<div className="mt-3 flex flex-wrap gap-2">
 						<Button size="sm" variant="secondary" onClick={onCopySignatures}>
 							Copy signatures
@@ -130,11 +119,15 @@ export function PendingTransactionRow({
 						<Button size="sm" variant="secondary" onClick={onPasteSignatures}>
 							Paste signatures
 						</Button>
-						<Button size="sm" variant="secondary" onClick={onExport}>
-							Copy PSBT (base64)
-						</Button>
+						{tx.fullySigned && (
+							<Button size="sm" variant="secondary" onClick={onExportTransaction}>
+								Export transaction
+							</Button>
+						)}
 					</div>
-					{tx.verified && !tx.signedByCurrentUser && <SignBlockPayouts transactionId={tx.id} {...signingProps} />}
+					{tx.verified && canSign && (
+						<SignBlockPayouts transactionId={tx.id} pendingBundleId={bundleId} {...signingProps} />
+					)}
 				</div>
 			)}
 		</div>

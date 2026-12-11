@@ -155,20 +155,26 @@ export function PayoutSignInPanel({
 					title="Sign in on Ledger"
 					disabled={!deployment}
 					actions={
-						<Button
-							size="sm"
-							variant={next === 3 ? 'primary' : 'secondary'}
-							disabled={!deployment}
-							onClick={() => void hook.signIn(getOrchestratorBaseUrl())}
-						>
-							Sign in on Ledger
-						</Button>
+						<>
+							<Button size="sm" variant="secondary" disabled={!deployment} onClick={() => void hook.goOffline()}>
+								Work offline
+							</Button>
+							<Button
+								size="sm"
+								variant={next === 3 ? 'primary' : 'secondary'}
+								disabled={!deployment}
+								onClick={() => void hook.signIn(getOrchestratorBaseUrl())}
+							>
+								Sign in on Ledger
+							</Button>
+						</>
 					}
 				>
 					{deployment ? (
 						<p className="m-0">
 							Your Ledger shows a message with the coordinator address and a nonce. This screen shows the same text to
-							compare.{!identity && ' The app reads the Ledger identity first.'}
+							compare.{!identity && ' The app reads the Ledger identity first.'} "Work offline" skips the coordinator:
+							nothing is synchronized until you sign in.
 						</p>
 					) : (
 						<p className="m-0">Finish step 2 first.</p>

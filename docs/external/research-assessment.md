@@ -45,6 +45,8 @@ Whether an update is queued or applies at once comes from its confirmation depth
 
 ### 1.3 Outside the governance update flow
 
+> Outdated: since the payout admin local database, the coordinator only signs payout admins in, stores block payouts bundles and the Past list; the desktop app broadcasts at quorum. See [the payout admin local database spec](../specs/payout-admin-local-database.md).
+
 **Withdrawn:**
 - Soft bridge update and hard bridge update — no longer relevant concepts; they have no counterpart upstream at any revision.
 

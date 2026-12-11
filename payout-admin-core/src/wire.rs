@@ -2,7 +2,7 @@
 //! Except challenge and verify, routes require `Authorization: Bearer <sessionToken>`.
 //! Route placeholders use Axum 0.7 syntax. Transaction IDs are hex, PSBTs base64,
 //! raw transactions hex, and signature text is `txid:input:xonly:sig64` per line.
-use bitcoin::{OutPoint, Txid, XOnlyPublicKey};
+use bitcoin::XOnlyPublicKey;
 use serde::{Deserialize, Serialize};
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -81,28 +81,25 @@ mod token_hex {
 pub const CHALLENGE: &str = "/api/v1/payout-admin/challenge";
 /// POST VerifyRequest -> VerifyResponse. Recover the admin key via BIP-137.
 pub const VERIFY: &str = "/api/v1/payout-admin/verify";
-/// GET -> Vec<PendingBlockPayoutsView>; POST PsbtRequest -> PendingBlockPayoutsView.
-pub const PENDING: &str = "/api/v1/payout-admin/pending";
-/// POST SignaturesRequest -> PasteSignaturesView.
-pub const SIGNATURES: &str = "/api/v1/payout-admin/pending/:txid/signatures";
-/// POST ReportRequest -> (). Stores the report only if the transaction has none; 409 otherwise.
-pub const REPORT: &str = "/api/v1/payout-admin/pending/:txid/report";
-/// Largest report text the coordinator stores for one transaction, in bytes.
-pub const MAX_REPORT_BYTES: usize = 32768;
+/// GET -> Vec<BundleFile>: every bundle the coordinator holds, for the app's 15-second poll.
+/// The coordinator deletes a bundle once it ended ([`crate::bundle::bundle_ended`]) and moves its
+/// final transactions to [`PAST`]. An upload leaves existing Past entries in place.
+/// POST BundleFile -> BundleFile: the coordinator takes the upload in with
+/// [`crate::bundle::check_incoming`], persists the result and returns its merged copy.
+/// The app checks every bundle it gets back with the same function before it takes it in.
+/// An upload that the coordinator cannot check because its Electrum server is unreachable or does
+/// not know an input yet ([`crate::bundle::BundleError::ChainUnavailable`],
+/// [`crate::bundle::BundleError::UnknownInput`]) is retried by the app on its next poll.
+pub const BUNDLES: &str = "/api/v1/payout-admin/bundles";
 
-/// A false claim report to attach to a pending transaction, as opaque text.
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReportRequest {
-    pub report: String,
-}
-
-/// GET -> Vec<PastBlockPayoutsView>.
+/// GET -> Vec<PastTransaction>: the coordinator's Past list, kept forever: every block payouts
+/// transaction with [`crate::bundle::FINAL_CONFIRMATIONS`] whose bundle the coordinator deleted.
+/// The app takes an entry only if it holds no bundle with that transaction and does not have it
+/// in Past yet, and only after its own Electrum server found it confirmed.
 pub const PAST: &str = "/api/v1/payout-admin/past";
-/// GET -> TransactionCopy. Pending returns PSBT; past returns signed raw tx.
-pub const TRANSACTIONS: &str = "/api/v1/payout-admin/transactions/:txid";
-/// POST, no body -> BroadcastResponse. Retry pending or rebroadcast past.
-pub const BROADCAST: &str = "/api/v1/payout-admin/broadcast/:txid";
+
+pub use crate::bundle::BundleFile;
+pub use crate::past::PastTransaction;
 
 /// The coordinator's single-use sign-in challenge and its deadline.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -138,105 +135,6 @@ pub struct VerifyResponse {
     pub admin_key: XOnlyPublicKey,
 }
 
-/// Submits an unfinalized block payouts PSBT for collection or merging of signatures.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PsbtRequest {
-    /// Base64 encoding of the PSBT.
-    pub psbt: String,
-    pub report: Option<String>,
-}
-
-/// Submits pasted admin signatures for the transaction identified by the route.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SignaturesRequest {
-    /// One line per signature: `txid:input:xonly:sig64`.
-    pub signatures: String,
-}
-
-/// A pending PSBT with its signing progress, expiry, and conflicts with other pending spends.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingBlockPayoutsView {
-    /// Signatures newly accepted by this submission (zero for a list response).
-    #[serde(default)]
-    pub added: usize,
-    pub txid: Txid,
-    /// Base64 PSBT including the signatures collected so far.
-    pub psbt: String,
-    pub report: Option<String>,
-    /// Pending transaction deadline in epoch seconds.
-    #[serde(with = "unix_seconds", rename = "expiresAtUnixSeconds")]
-    pub expires_at: SystemTime,
-    /// Number of admin payout connectors spent by the PSBT.
-    pub claim_input_count: usize,
-    /// Admins who signed every claim input, not total input signatures.
-    pub admins_signed: usize,
-    /// Total signature threshold per connector input.
-    pub signatures_needed: usize,
-    /// X-only keys of those admins, for the current admin's Signed marker.
-    pub signed_by: Vec<XOnlyPublicKey>,
-    /// Claim or fee outpoints also used by another pending transaction.
-    pub duplicate_outpoints: Vec<OutPoint>,
-    pub broadcast_error: Option<String>,
-}
-
-/// Confirmation state of a previously broadcast block payouts.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum PastStatus {
-    Unconfirmed,
-    Confirmed,
-}
-
-/// A broadcast transaction and the coordinator's record of its confirmation state.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PastBlockPayoutsView {
-    pub txid: Txid,
-    /// Hex serialization of the signed transaction, including witnesses.
-    pub raw_tx: String,
-    pub status: PastStatus,
-    /// Timestamp of the containing block in epoch seconds, absent while unconfirmed.
-    #[serde(
-        default,
-        with = "unix_seconds::optional",
-        rename = "blockTimeUnixSeconds"
-    )]
-    pub block_time: Option<SystemTime>,
-}
-
-/// Clipboard representation of a pending PSBT or a previously broadcast transaction.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(tag = "format", content = "data", rename_all = "camelCase")]
-pub enum TransactionCopy {
-    Psbt(String),
-    RawTx(String),
-}
-
-/// The coordinator's per-paste counts, rejected items, and remaining pending state.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PasteSignaturesView {
-    /// None if the added signatures triggered a successful broadcast.
-    pub pending: Option<PendingBlockPayoutsView>,
-    /// Number of signatures newly added to the PSBT.
-    pub added: usize,
-    /// Number of submitted signatures counted as duplicates.
-    pub already_present: usize,
-    pub invalid: Vec<crate::block_payouts_tx::InvalidSignature>,
-}
-
-/// Result of a coordinator broadcast request for the identified block payouts.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BroadcastResponse {
-    pub txid: Txid,
-    /// Broadcast error stored on the pending record, if any.
-    pub broadcast_error: Option<String>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,18 +156,7 @@ mod tests {
     }
 
     #[test]
-    fn json_contract_uses_camel_case_and_null_unconfirmed_time() {
-        let past = PastBlockPayoutsView {
-            txid: "ab".repeat(32).parse().unwrap(),
-            raw_tx: "raw".into(),
-            status: PastStatus::Unconfirmed,
-            block_time: None,
-        };
-        let value = serde_json::to_value(past).unwrap();
-        assert_eq!(
-            value,
-            serde_json::json!({"txid":"ab".repeat(32), "rawTx":"raw", "status":"unconfirmed", "blockTimeUnixSeconds":null})
-        );
+    fn json_contract_uses_camel_case() {
         let key = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
         let auth = serde_json::to_value(VerifyResponse {
             session_token: [7; 32],

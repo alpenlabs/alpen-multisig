@@ -408,6 +408,8 @@ The target must be `approved`, its reveal must be confirmed (`reveal_confirmed`)
 
 ## Admin Block Payout
 
+> Outdated: since the payout admin local database, the payout admin routes are `challenge`, `verify`, `GET`/`POST /payout-admin/bundles` and `GET /payout-admin/past`. The per-transaction routes below are gone, and the coordinator no longer broadcasts or stores false-claim reports. See [the payout admin local database spec](../specs/payout-admin-local-database.md).
+
 The optional `/payout-admin` routes use a deployment roster (`signers.toml`) and separate bearer sessions. `POST /payout-admin/challenge` and `POST /payout-admin/verify` sign an admin in. `GET` and `POST /payout-admin/pending` list and submit block payouts transactions as PSBTs. A signer can attach a false-claim report or submit signatures with `POST /payout-admin/pending/:txid/report` or `POST /payout-admin/pending/:txid/signatures`. The desktop verifies the report before Ledger signing. The coordinator combines signatures and broadcasts the completed transaction via Electrum. The API also exposes past transactions, transaction export and rebroadcast. See the [Admin Block Payout guide](../payout-admin/guide.md).
 
 ## Data Types

@@ -177,6 +177,18 @@ impl Drop for Coordinator {
 }
 
 pub async fn api(path: &str, token: &str, body: Option<Value>) -> Value {
+    let (status, text) = api_status(path, token, body).await;
+    assert!(status.is_success(), "{path}: {status}: {text}");
+
+    serde_json::from_str(&text).unwrap()
+}
+
+/// Sends a coordinator request and returns its status and body without judging them.
+pub async fn api_status(
+    path: &str,
+    token: &str,
+    body: Option<Value>,
+) -> (reqwest::StatusCode, String) {
     let client = reqwest::Client::new();
     let url = format!(
         "{}{path}",
@@ -189,10 +201,8 @@ pub async fn api(path: &str, token: &str, body: Option<Value>) -> Value {
     };
     let response = request.bearer_auth(token).send().await.unwrap();
     let status = response.status();
-    let text = response.text().await.unwrap();
-    assert!(status.is_success(), "{path}: {status}: {text}");
 
-    serde_json::from_str(&text).unwrap()
+    (status, response.text().await.unwrap())
 }
 
 /// Core is used only to seed/mine the test chain, never by payout verification or coordination.

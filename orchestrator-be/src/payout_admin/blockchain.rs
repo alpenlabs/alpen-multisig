@@ -1,28 +1,29 @@
 use super::*;
 use async_trait::async_trait;
-use bdk_electrum::electrum_client::{Client, ConfigBuilder, ElectrumApi, Error};
-use bitcoin::{ScriptBuf, Transaction, Txid};
-
-pub(super) type History = Vec<(Transaction, Option<usize>)>;
+use bdk_electrum::electrum_client::{Client, ConfigBuilder};
+use bitcoin::Txid;
+use payout_admin_core::electrum::{chain_facts, spent_outputs, HistoryScan, ParentRequest};
+use payout_admin_core::past::{ChainCheck, ChainFacts};
 
 #[async_trait]
 pub trait Blockchain: Send + Sync {
-    async fn history(&self, script: ScriptBuf) -> Result<History>;
+    /// The outputs that `outpoints` name, from confirmed or unconfirmed transactions. An outpoint
+    /// that the server does not know is missing from the map. Fails with
+    /// [`AppError::Unavailable`] when the server cannot be asked.
+    async fn outputs(&self, outpoints: BTreeSet<OutPoint>) -> Result<HashMap<OutPoint, TxOut>>;
 
-    async fn block_time(&self, height: usize) -> Result<SystemTime>;
-
-    async fn broadcast(&self, transaction: Transaction) -> Result<()>;
+    /// What the server says about each transaction of `checks`: its confirmations and block
+    /// time, and, while the server does not know it, the confirmations of a conflicting spend.
+    async fn facts(&self, checks: Vec<ChainCheck>) -> Result<BTreeMap<Txid, ChainFacts>>;
 }
 
-#[derive(Default)]
-struct Connection {
-    client: Option<Client>,
-    transactions: HashMap<Txid, Transaction>,
+fn unavailable(error: impl std::fmt::Display) -> AppError {
+    AppError::Unavailable(format!("Electrum: {error}"))
 }
 
 pub struct Electrum {
     url: String,
-    connection: Arc<std::sync::Mutex<Connection>>,
+    connection: Arc<std::sync::Mutex<Option<Client>>>,
 }
 
 impl Electrum {
@@ -32,23 +33,22 @@ impl Electrum {
             connection: Default::default(),
         }
     }
+}
 
-    async fn request<T: Send + 'static>(
+impl Electrum {
+    /// Runs `operation` on the connection, connecting first if needed. A failed operation drops
+    /// the connection, so the next call connects again.
+    async fn with_client<T: Send + 'static>(
         &self,
-        operation: impl FnOnce(&Client, &mut HashMap<Txid, Transaction>) -> Result<T> + Send + 'static,
+        operation: impl FnOnce(&Client) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let url = self.url.clone();
         let connection = self.connection.clone();
 
         tokio::task::spawn_blocking(move || {
-            let mut connection = connection
+            let mut client = connection
                 .lock()
                 .map_err(|_| internal(anyhow::anyhow!("Electrum connection lock poisoned")))?;
-            let Connection {
-                client,
-                transactions,
-            } = &mut *connection;
-
             if client.is_none() {
                 *client = Some(
                     Client::from_config(
@@ -57,11 +57,11 @@ impl Electrum {
                             .timeout(Some(Duration::from_secs(10)))
                             .build(),
                     )
-                    .map_err(internal)?,
+                    .map_err(unavailable)?,
                 );
             }
 
-            let result = operation(client.as_ref().expect("connected above"), transactions);
+            let result = operation(client.as_ref().expect("connected above"));
 
             if result.is_err() {
                 *client = None;
@@ -76,75 +76,16 @@ impl Electrum {
 
 #[async_trait]
 impl Blockchain for Electrum {
-    async fn history(&self, script: ScriptBuf) -> Result<History> {
-        self.request(move |client, transactions| {
-            client
-                .script_get_history(&script)
-                .map_err(internal)?
-                .into_iter()
-                .map(|entry| {
-                    let transaction = match transactions.entry(entry.tx_hash) {
-                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                        std::collections::hash_map::Entry::Vacant(slot) => {
-                            let transaction =
-                                client.transaction_get(&entry.tx_hash).map_err(internal)?;
-
-                            if transaction.compute_txid() != entry.tx_hash {
-                                return Err(bad("Electrum transaction mismatch"));
-                            }
-
-                            slot.insert(transaction)
-                        }
-                    };
-
-                    Ok((
-                        transaction.clone(),
-                        (0 < entry.height).then_some(entry.height as usize),
-                    ))
-                })
-                .collect()
+    async fn outputs(&self, outpoints: BTreeSet<OutPoint>) -> Result<HashMap<OutPoint, TxOut>> {
+        self.with_client(move |client| {
+            spent_outputs(client, &outpoints, ParentRequest::Raw).map_err(unavailable)
         })
         .await
     }
 
-    async fn block_time(&self, height: usize) -> Result<SystemTime> {
-        self.request(move |client, _| {
-            unix_seconds::moment(u64::from(
-                client.block_header(height).map_err(internal)?.time,
-            ))
-            .map_err(bad)
-        })
-        .await
-    }
-
-    async fn broadcast(&self, transaction: Transaction) -> Result<()> {
-        self.request(move |client, _| {
-            let expected = transaction.compute_txid();
-            match client.transaction_broadcast(&transaction) {
-                Ok(id) if id == expected => Ok(()),
-                Ok(_) => Err(bad("Electrum broadcast txid mismatch")),
-                Err(Error::Protocol(response)) => {
-                    if client
-                        .transaction_get(&expected)
-                        .is_ok_and(|known| known.compute_txid() == expected)
-                    {
-                        return Ok(());
-                    }
-
-                    let reason = response["message"]
-                        .as_str()
-                        .or(response.as_str())
-                        .unwrap_or("transaction rejected");
-                    let reason: String = reason
-                        .chars()
-                        .filter(|character| !character.is_control())
-                        .take(200)
-                        .collect();
-
-                    Err(bad(reason))
-                }
-                Err(error) => Err(internal(error)),
-            }
+    async fn facts(&self, checks: Vec<ChainCheck>) -> Result<BTreeMap<Txid, ChainFacts>> {
+        self.with_client(move |client| {
+            chain_facts(client, &checks, HistoryScan::FirstConflict).map_err(unavailable)
         })
         .await
     }

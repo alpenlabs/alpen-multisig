@@ -1,9 +1,18 @@
-import { mapPending } from '../model/payout-mapping'
+import { canSign, mapBundles } from '../model/payout-mapping'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import * as api from '@/api/payout-admin'
-import { writeClipboard } from '@/api/tauri-bridge'
+import { saveJsonFile, writeClipboard } from '@/api/tauri-bridge'
 import type { ApiResult } from '@/types'
 import type { PastBlockPayoutsTx, ActiveModal } from '../model/payout-admin.types'
+
+const EMPTY_OVERVIEW: api.PayoutOverview = {
+	hidden: 0,
+	bundles: [],
+	past: [],
+	sharedInputs: [],
+	syncError: null,
+	refused: [],
+}
 
 export const SIGNING_TRANSACTION = 'Signing the block payouts transaction…'
 
@@ -15,7 +24,7 @@ export type PayoutAdminHook = ReturnType<typeof usePayoutAdmin>
 
 export function usePayoutAdmin() {
 	const [activeTab, setActiveTab] = useState<Tab>('pending')
-	const [overview, setOverview] = useState<api.PayoutOverview>({ pending: [], past: [], hidden: 0 })
+	const [overview, setOverview] = useState<api.PayoutOverview>(EMPTY_OVERVIEW)
 	const [stale, setStale] = useState(false)
 	const [session, setSession] = useState<api.PayoutSession | null>(null)
 	const [identity, setIdentity] = useState<api.PayoutIdentity | null>(null)
@@ -35,7 +44,7 @@ export function usePayoutAdmin() {
 		setSession(null)
 		setReview(null)
 		setActiveModal(null)
-		setOverview({ pending: [], past: [], hidden: 0 })
+		setOverview(EMPTY_OVERVIEW)
 		setStale(false)
 	}, [])
 
@@ -137,24 +146,22 @@ export function usePayoutAdmin() {
 			? { ok: false, invalidSignatures: value.invalid.map((invalid) => `${invalid.raw}: ${invalid.reason}`) }
 			: { ok: true }
 
-	const pendingTxs = overview.pending.map((tx) => mapPending(tx, session?.adminKey ?? ''))
+	const pendingBundles = mapBundles(overview, session?.adminKey ?? '')
+	const pendingTxs = pendingBundles.flatMap((bundle) => bundle.txs)
 
 	const pastTxs: PastBlockPayoutsTx[] = overview.past.map((tx) => ({
 		id: tx.txid,
-		status: tx.status,
-		blockTimestamp:
-			tx.status === 'confirmed' && tx.blockTimeUnixSeconds !== null
-				? new Date(tx.blockTimeUnixSeconds * 1000)
-				: undefined,
-		rawTx: tx.rawTx,
+		blockTimestamp: tx.blockTimeUnixSeconds === null ? undefined : new Date(tx.blockTimeUnixSeconds * 1000),
 	}))
 
 	return {
 		stale,
 		hidden: overview.hidden,
+		syncError: overview.syncError,
+		refused: overview.refused,
 		activeTab,
 		setActiveTab,
-		pendingTxs,
+		pendingBundles,
 		pastTxs,
 		session,
 		identity,
@@ -169,9 +176,9 @@ export function usePayoutAdmin() {
 		toast,
 		error,
 		dismissError: () => setError(null),
-		toSign: pendingTxs.filter((tx) => tx.verified && !tx.signedByCurrentUser).length,
+		toSign: pendingTxs.filter((tx) => tx.verified && canSign(tx)).length,
 		activeModal,
-		hasConflicts: pendingTxs.some((tx) => tx.inputs.some((input) => input.isConflicting)),
+		hasConflicts: pendingTxs.some((tx) => tx.sharesInput),
 		closeModal,
 		// Signs out and forgets the loaded payout admin files. The Ledger identity stays: no setting changes it.
 		reset: () => {
@@ -216,6 +223,15 @@ export function usePayoutAdmin() {
 				}
 			}, 'Waiting for your Ledger…'),
 
+		// Offline: the same screens without the coordinator. Nothing is synchronized until a later sign-in.
+		goOffline: () =>
+			run(async () => {
+				await unwrap(api.payoutSignOut())
+				const current = identity ?? (await unwrap(api.payoutIdentity()))
+				setIdentity(current)
+				setSession({ adminKey: current.adminKey, expiresAtUnixSeconds: Number.POSITIVE_INFINITY })
+			}, 'Reading the Ledger identity…'),
+
 		signPending: async (reviewId: string) => {
 			const result = showPaste(await unwrap(api.payoutSignPending(reviewId)))
 			await refresh()
@@ -225,30 +241,34 @@ export function usePayoutAdmin() {
 			setToast('Signature added.')
 		},
 
-		openVerifyModal: (txId: string) => {
+		openVerifyModal: () => {
 			setError(null)
-			setActiveModal({ kind: 'verify', txId })
+			setActiveModal({ kind: 'verify' })
 		},
 
-		handleVerify: async (txId: string, text: string): Promise<boolean> => {
-			let verified = false
+		// Claims of the pasted reports that no pending bundle holds open the Block payouts page with them.
+		handleVerifyReports: async (text: string): Promise<api.PayoutPendingReports | null> => {
+			let result: api.PayoutPendingReports | null = null
 			await run(
 				async () => {
-					await unwrap(api.payoutVerifyPendingWithReport(txId, text))
-					verified = true
+					const verified = await unwrap(api.payoutVerifyPendingReports(text))
+					result = verified
+
+					if (0 < verified.leftovers.length) setActiveModal({ kind: 'create', initial: { text, reports: verified } })
+
 					await refresh()
 				},
-				'Verifying the false-claim report…',
+				'Verifying the false-claim reports…',
 				// PRD 6.b.5.b. A failed refresh after a passed check keeps its own message.
-				(message) => setError(verified ? message : `Failed verification\n${message}`),
+				(message) => setError(result ? message : `Failed verification\n${message}`),
 			)
 
-			return verified
+			return result
 		},
 
-		openPasteModal: (txId: string) => {
+		openPasteModal: (bundleId: string, txId: string) => {
 			setError(null)
-			setActiveModal({ kind: 'paste', txId })
+			setActiveModal({ kind: 'paste', bundleId, txId })
 		},
 
 		openCreateModal: () => {
@@ -256,81 +276,73 @@ export function usePayoutAdmin() {
 			setActiveModal({ kind: 'create' })
 		},
 
-		openImportModal: () => {
-			setError(null)
-			setActiveModal({ kind: 'import' })
-		},
+		// Closes the Block payouts page. Its bundle exists since the first confirmation on the Ledger.
+		finishCreate: () =>
+			run(async () => {
+				const created = await unwrap(api.payoutFinishBlockPayouts())
+				setActiveModal(null)
+				setActiveTab('pending')
 
-		finishCreate: (created: number) => {
-			setActiveModal(null)
-			// A transaction that already has enough signatures is broadcast at once and is listed under Past.
-			setActiveTab(overview.pending.length === 0 ? 'past' : 'pending')
-			setToast(
-				created === 1
-					? 'The block payouts transaction was created with your signature.'
-					: `${created} block payouts transactions were created with your signature.`,
-			)
-		},
+				if (0 < created.transactions)
+					setToast(
+						created.transactions === 1
+							? 'A bundle with 1 block payouts transaction was created.'
+							: `A bundle with ${created.transactions} block payouts transactions was created.`,
+					)
 
-		handlePasteSignatures: async (txid: string, text: string): Promise<PasteResult> => {
+				await refresh()
+			}, 'Closing the page…'),
+
+		handlePasteSignatures: async (bundleId: string, txid: string, text: string): Promise<PasteResult> => {
 			let result: PasteResult = { ok: false, invalidSignatures: ['Import failed; see error message.'] }
 			await run(async () => {
-				result = showPaste(await unwrap(api.payoutPasteSignatures(txid, text)))
+				result = showPaste(await unwrap(api.payoutPasteSignatures(bundleId, txid, text)))
 				await refresh()
 			})
 
 			return result
 		},
 
-		handleImport: async (text: string): Promise<boolean> => {
-			let imported = false
-			await run(async () => {
-				await unwrap(api.payoutImportPsbt(text))
-				imported = true
-				setToast('PSBT imported.')
-				await refresh()
-			}, 'Importing the PSBT…')
-
-			return imported
-		},
-
-		handleExport: (id: string) =>
+		importBundle: (file: File) =>
 			run(async () => {
-				await writeClipboard(await unwrap(api.payoutExportPsbt(id)))
-				setToast('Base64 PSBT with signatures copied.')
+				const result = await unwrap(api.payoutImportBundle(await file.text()))
+				setActiveTab('pending')
+				setToast(
+					result.wasKnown
+						? `Bundle merged: ${result.addedSignatures} ${result.addedSignatures === 1 ? 'signature' : 'signatures'} added.`
+						: 'Bundle imported.',
+				)
+				await refresh()
+			}, 'Importing the bundle…'),
+
+		exportBundle: (bundleId: string) =>
+			run(async () => {
+				await saveJsonFile(
+					await unwrap(api.payoutExportBundle(bundleId)),
+					`block-payouts-bundle-${bundleId.slice(0, 12)}.json`,
+				)
 			}),
 
-		handleCopySignatures: (id: string) =>
+		exportTransaction: (bundleId: string, id: string) =>
 			run(async () => {
-				await writeClipboard(await unwrap(api.payoutCopySignatures(id)))
+				await writeClipboard(await unwrap(api.payoutExportTransaction(bundleId, id)))
+				setToast('Raw transaction copied.')
+			}),
+
+		handleCopySignatures: (bundleId: string, id: string) =>
+			run(async () => {
+				await writeClipboard(await unwrap(api.payoutCopySignatures(bundleId, id)))
 				setToast('Signatures copied.')
 			}),
 
-		handleRebroadcast: (id: string) =>
+		handleRebroadcast: (bundleId: string, id: string) =>
 			run(async () => {
-				const result = await unwrap(api.payoutRebroadcast(id))
-
-				if (result.broadcastError) throw new Error(result.broadcastError)
-
-				await refresh()
-			}),
-
-		handleRetry: (id: string) =>
-			run(async () => {
-				const result = await unwrap(api.payoutRetryBroadcast(id))
+				const result = await unwrap(api.payoutRebroadcast(bundleId, id))
 				await refresh()
 
 				if (result.broadcastError) throw new Error(result.broadcastError)
-			}),
 
-		handleCopyRawTx: (id: string) =>
-			run(async () => {
-				const tx = pastTxs.find((tx) => tx.id === id)
-
-				if (tx) {
-					await writeClipboard(tx.rawTx)
-					setToast('Transaction with signatures copied.')
-				}
+				setToast('Transaction broadcast.')
 			}),
 
 		confirmTransaction: async (reviewId: string, onConfirmed: () => void) => {

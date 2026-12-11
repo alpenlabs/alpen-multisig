@@ -17,7 +17,7 @@ dev-mocks = []
 
 [dependencies]
 bdk_electrum = { workspace = true }
-payout-admin-core = { workspace = true }
+payout-admin-core = { workspace = true, features = ["electrum"] }
 axum = { version = "0.7", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
 serde = { workspace = true }

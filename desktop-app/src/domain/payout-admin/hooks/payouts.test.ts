@@ -1,30 +1,62 @@
 import assert from 'node:assert/strict'
-import { mapPending, feeRateTenths } from '../model/payout-mapping'
+import { canSign, mapBundles, feeRateTenths } from '../model/payout-mapping'
 
 const pending = {
 	txid: 'tx',
-	verified: false,
-	reason: null,
-	psbt: '',
-	claimInputCount: 2,
 	claimInputs: ['claim:1', 'second:1'],
-	duplicateOutpoints: ['claim:1'],
-	signedBy: ['admin'],
+	claimInputCount: 2,
 	adminsSigned: 1,
 	signaturesNeeded: 2,
-	expiresAtUnixSeconds: 90,
-	broadcastError: 'offline',
+	signedBy: ['admin'],
+	verified: false,
+	fullySigned: false,
+	unsignedOwnFeeInputs: false,
+	broadcast: { error: 'offline' },
 }
-const mapped = mapPending(pending, 'admin')
+const sample = {
+	hidden: 0,
+	bundles: [
+		{
+			bundleId: 'bundle',
+			createdAtUnixSeconds: 0,
+			expiresAtUnixSeconds: 90,
+			pending: [pending, { ...pending, txid: 'other', claimInputs: ['third:1'], broadcast: null }],
+		},
+	],
+	past: [],
+	sharedInputs: [
+		{ outpoint: 'claim:1', kind: 'claim' as const, txids: ['tx', 'elsewhere'] },
+		{ outpoint: 'coin:0', kind: 'feeCoin' as const, txids: ['other', 'elsewhere'] },
+	],
+	syncError: null,
+	refused: [],
+}
+const [bundle] = mapBundles(sample, 'admin')
+const [mapped, other] = bundle.txs
+assert.equal(bundle.id, 'bundle')
+assert.equal(bundle.expiresAt?.getTime(), 90000)
 assert.equal(mapped.verified, false)
-assert.equal(mapped.reason, null)
 assert.equal(mapped.claimInputCount, 2)
 assert.equal(mapped.adminsSigned, 1)
 assert.equal(mapped.signaturesRequired, 2)
 assert.equal(mapped.signedByCurrentUser, true)
-assert.equal(mapped.broadcastError, 'offline')
-assert.equal(mapped.expiresAt.getTime(), 90000)
-assert.equal(mapPending(pending, 'other').signedByCurrentUser, false)
+assert.deepEqual(mapped.broadcast, { error: 'offline' })
+assert.equal(mapped.sharesInput, true)
+assert.equal(mapBundles(sample, 'other')[0].txs[0].signedByCurrentUser, false)
+// Pasted claim signatures of the fee owner leave Sign while the fee owner's fee input is unsigned.
+const waiting = { ...mapped, broadcast: null }
+assert.equal(canSign(waiting), false)
+assert.equal(canSign({ ...waiting, needsFeeSignature: true }), true)
+assert.equal(canSign({ ...waiting, signedByCurrentUser: false }), true)
+assert.equal(canSign({ ...waiting, needsFeeSignature: true, fullySigned: true }), false)
+assert.equal(canSign({ ...mapped, needsFeeSignature: true }), false)
+assert.equal(
+	mapBundles(
+		{ ...sample, bundles: [{ ...sample.bundles[0], pending: [{ ...pending, unsignedOwnFeeInputs: true }] }] },
+		'admin',
+	)[0].txs[0].needsFeeSignature,
+	true,
+)
 assert.deepEqual(
 	mapped.inputs.map((input) => [input.outpoint, input.isConflicting]),
 	[
@@ -32,9 +64,16 @@ assert.deepEqual(
 		['second:1', false],
 	],
 )
+// A shared fee coin marks the transaction, not a claim input.
+assert.equal(other.sharesInput, true)
 assert.equal(
-	mapPending({ ...pending, duplicateOutpoints: [] }, '').inputs.some((input) => input.isConflicting),
+	other.inputs.some((input) => input.isConflicting),
 	false,
+)
+assert.equal(mapBundles({ ...sample, sharedInputs: [] }, '')[0].txs[0].sharesInput, false)
+assert.equal(
+	mapBundles({ ...sample, bundles: [{ ...sample.bundles[0], expiresAtUnixSeconds: null }] }, '')[0].expiresAt,
+	null,
 )
 for (const [raw, expected] of [
 	['0.1', 1],
@@ -63,11 +102,10 @@ assert.match(
 	/<KeyValue label="Expected address" mono>\s*\{identity.expectedAddress\}/,
 )
 
+assert.match(read('../components/payout-sign-in-panel.tsx'), /Work offline/)
+assert.doesNotMatch(read('../components/payout-admin-dashboard.tsx'), /Import PSBT/)
+
 const app = read('../../../../src-tauri/src/application/payout_admin.rs')
-const importing = app.slice(app.indexOf('pub async fn import_psbt('), app.indexOf('pub async fn paste_signatures('))
-assert.ok(
-	importing.indexOf('check_change_output(deployment, &psbt)?') < importing.indexOf('state.signed_in_coordinator()?'),
-)
 const bundling = app.slice(
 	app.indexOf('pub async fn bundle_claims('),
 	app.indexOf('pub async fn review_block_payouts_tx'),
@@ -78,10 +116,7 @@ assert.ok(
 		bundling.indexOf('let reserved = wallet_service.reserved_outpoints()'),
 )
 assert.doesNotMatch(bundling, /pending_payout\.expires_at/)
-const overview = app.slice(
-	app.indexOf('pub async fn pending_and_past('),
-	app.indexOf('pub async fn copy_transaction_text('),
-)
+const overview = app.slice(app.indexOf('pub async fn pending_and_past('), app.indexOf('pub async fn import_bundle('))
 assert.match(overview, /release_stale_reservations\(/)
 const wallet = read('../../../../src-tauri/src/commands/admin_wallet.rs')
 const bump = wallet.slice(

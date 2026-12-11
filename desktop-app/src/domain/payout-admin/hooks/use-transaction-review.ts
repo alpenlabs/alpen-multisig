@@ -8,13 +8,17 @@ export type TransactionSigningProps = Pick<PayoutAdminHook, 'handleError' | 'run
 
 export type TransactionReviewProps = TransactionSigningProps & {
 	transactionId: string
+	// The Block payouts page: its bundle of transactions before signing.
 	bundleId?: string
+	// A pending transaction: the held bundle that holds it.
+	pendingBundleId?: string
 	revision?: number
 }
 
 export function useTransactionReview({
 	transactionId,
 	bundleId,
+	pendingBundleId,
 	revision,
 	handleError,
 	run,
@@ -29,7 +33,9 @@ export function useTransactionReview({
 		let current = true
 		setReview(null)
 		const request =
-			bundleId === undefined ? payoutReviewPending(transactionId) : payoutReviewTransaction(bundleId, transactionId)
+			bundleId === undefined
+				? payoutReviewPending(pendingBundleId ?? '', transactionId)
+				: payoutReviewTransaction(bundleId, transactionId)
 		void request.then((result) => {
 			if (!current) return
 
@@ -40,7 +46,7 @@ export function useTransactionReview({
 		return () => {
 			current = false
 		}
-	}, [transactionId, bundleId, revision, attempt, handleError])
+	}, [transactionId, bundleId, pendingBundleId, revision, attempt, handleError])
 
 	function sign() {
 		if (!review) return

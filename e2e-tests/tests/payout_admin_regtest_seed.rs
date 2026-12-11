@@ -12,21 +12,22 @@ use bitcoin::{
     hashes::Hash,
     secp256k1::{Message, Secp256k1},
     sign_message::{signed_msg_hash, MessageSignature},
-    OutPoint,
+    OutPoint, Psbt,
 };
 use payout_admin_common::*;
 use payout_admin_tools::*;
 
 use payout_admin_core::{
     block_payouts_tx::{self, ConnectorRef},
+    bundle::{BundleFile, BUNDLE_TYPE, BUNDLE_VERSION},
     report::{self, MinedBlock, MinedTx, Report, ReportVerdict},
-    test_support::{change, fee_coin, sign_as, sign_fee, Fixture},
-    wire,
+    test_support::{change, fee_coin, fee_coin_at, sign_as, sign_fee, Fixture},
+    wire, Deployment,
 };
 use serde_json::json;
 use std::{
     collections::HashMap,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 async fn indexed(report: &Report, confirmations: u64) -> HashMap<bitcoin::Txid, MinedTx> {
@@ -71,6 +72,18 @@ async fn indexed(report: &Report, confirmations: u64) -> HashMap<bitcoin::Txid, 
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     panic!("Electrum did not index report with {confirmations} ACK confirmations");
+}
+
+/// The coordinator's copy of the PSBT with this transaction ID, from its list of bundles.
+async fn held_psbt(deployment: &Deployment, token: &str, txid: bitcoin::Txid) -> Option<Psbt> {
+    let files: Vec<BundleFile> =
+        serde_json::from_value(api(wire::BUNDLES, token, None).await).unwrap();
+
+    files
+        .iter()
+        .flat_map(|file| &file.psbts)
+        .map(|text| block_payouts_tx::import_psbt(deployment, text).unwrap())
+        .find(|psbt| psbt.unsigned_tx.compute_txid() == txid)
 }
 
 #[tokio::test]
@@ -145,9 +158,7 @@ async fn payout_admin_regtest_seed() {
                 .position(|output| *output == coin.txout())
                 .unwrap();
             let outpoint = OutPoint::new(transaction.compute_txid(), vout as u32);
-            coins.push(payout_admin_core::test_support::fee_coin_at(
-                &fixture, 0, index, 100_000, outpoint,
-            ));
+            coins.push(fee_coin_at(&fixture, 0, index, 100_000, outpoint));
         }
         let coin = &coins[0];
         let (_, ack) = acked_game(&node, &fixture, &deployment, &n_of_n).await;
@@ -213,162 +224,199 @@ async fn payout_admin_regtest_seed() {
             assert_eq!(response["adminKey"], fixture.admin_xonly(admin).to_string());
             tokens.push(response["sessionToken"].as_str().unwrap().to_owned());
         }
-        let mut psbt = block_payouts_tx::build_psbt(
+        let claim = [ConnectorRef::new(
+            verified.new_claim_admin_payout_outpoint().unwrap().txid,
+        )];
+        let unsigned = block_payouts_tx::build_psbt(
             &deployment,
-            &[ConnectorRef::new(
-                verified.new_claim_admin_payout_outpoint().unwrap().txid,
-            )],
+            &claim,
             std::slice::from_ref(coin),
             &change(&fixture, 98_000),
         )
         .unwrap();
-        // Only the claim input overlaps: expiry cannot pass just because a fee input was spent.
+        // Another admin's bundle for the same claim: only the claim input overlaps.
         let competing = block_payouts_tx::build_psbt(
             &deployment,
-            &[ConnectorRef::new(
-                verified.new_claim_admin_payout_outpoint().unwrap().txid,
-            )],
+            &claim,
             &coins[1..],
             &change(&fixture, 97_000),
         )
         .unwrap();
         assert_ne!(
             competing.unsigned_tx.input[1].previous_output,
-            psbt.unsigned_tx.input[1].previous_output
+            unsigned.unsigned_tx.input[1].previous_output
         );
-        let competing_id = competing.unsigned_tx.compute_txid().to_string();
-        api(
-            wire::PENDING,
-            &tokens[2],
-            Some(json!({"psbt":competing.to_string()})),
-        )
-        .await;
-        sign_fee(&fixture, &mut psbt, coin, 0);
-        sign_as(&fixture, &deployment, &mut psbt, 0);
-        let id = psbt.unsigned_tx.compute_txid().to_string();
-        let first = api(
-            wire::PENDING,
-            &tokens[0],
-            Some(
-                json!({"psbt":psbt.to_string(), "report":serde_json::to_string(&report).unwrap()}),
-            ),
-        )
-        .await;
-        assert_eq!(first["adminsSigned"], 1);
-        assert_eq!(first["signaturesNeeded"], 2);
-        sign_as(&fixture, &deployment, &mut psbt, 1);
-        api(
-            wire::PENDING,
-            &tokens[1],
-            Some(json!({"psbt":psbt.to_string()})),
-        )
-        .await;
-        let past = api(wire::PAST, &tokens[2], None).await;
-        let entry = past
-            .as_array()
+        let bundle_file = |psbt: &Psbt| {
+            serde_json::to_value(BundleFile {
+                bundle_type: BUNDLE_TYPE.into(),
+                version: BUNDLE_VERSION,
+                network: deployment.network(),
+                created_at: SystemTime::now(),
+                psbts: vec![psbt.to_string()],
+            })
             .unwrap()
-            .iter()
-            .find(|payout| payout["txid"] == id)
-            .expect("quorum broadcast");
-        assert_eq!(entry["status"], "unconfirmed");
-        assert!(entry["blockTimeUnixSeconds"].is_null());
-        assert_eq!(
-            entry["rawTx"],
-            serialize_hex(&block_payouts_tx::finalize(&deployment, &psbt).unwrap())
+        };
+        let returned_psbt = |response: serde_json::Value| {
+            let file: BundleFile = serde_json::from_value(response).unwrap();
+            assert_eq!(file.psbts.len(), 1);
+
+            block_payouts_tx::import_psbt(&deployment, &file.psbts[0]).unwrap()
+        };
+        let txid = unsigned.unsigned_tx.compute_txid();
+        let competing_txid = competing.unsigned_tx.compute_txid();
+        api(wire::BUNDLES, &tokens[2], Some(bundle_file(&competing))).await;
+
+        let mut first = unsigned.clone();
+        sign_fee(&fixture, &mut first, coin, 0);
+        sign_as(&fixture, &deployment, &mut first, 0);
+        let after_first =
+            returned_psbt(api(wire::BUNDLES, &tokens[0], Some(bundle_file(&first))).await);
+        let analysis = block_payouts_tx::analyze(&deployment, &after_first).unwrap();
+        assert_eq!(analysis.admins_signed(), 1);
+        assert_eq!(analysis.signatures_needed(), 2);
+        assert!(!analysis.is_complete());
+
+        // The second admin uploads a copy with only their own signature; the coordinator returns
+        // the union with the first upload.
+        let mut second = unsigned.clone();
+        sign_as(&fixture, &deployment, &mut second, 1);
+        let merged =
+            returned_psbt(api(wire::BUNDLES, &tokens[1], Some(bundle_file(&second))).await);
+        let analysis = block_payouts_tx::analyze(&deployment, &merged).unwrap();
+        assert!(analysis.signed_by(0) && analysis.signed_by(1));
+        assert_eq!(analysis.admins_signed(), 2);
+        assert!(
+            analysis.is_complete(),
+            "the fee signature of the first upload is kept"
         );
+        assert_eq!(
+            held_psbt(&deployment, &tokens[2], txid).await,
+            Some(merged.clone())
+        );
+        assert_eq!(
+            held_psbt(&deployment, &tokens[2], competing_txid).await,
+            Some(competing.clone())
+        );
+
+        // The fee coin claims 1,000 sat less than Bitcoin holds for it.
+        let wrong_amount = fee_coin_at(&fixture, 0, 1, 99_000, coins[1].outpoint());
+        let mismatched = block_payouts_tx::build_psbt(
+            &deployment,
+            &claim,
+            &[wrong_amount],
+            &change(&fixture, 96_000),
+        )
+        .unwrap();
+        let (status, text) =
+            api_status(wire::BUNDLES, &tokens[2], Some(bundle_file(&mismatched))).await;
+        assert_eq!(status, reqwest::StatusCode::BAD_REQUEST, "{text}");
+        assert!(text.contains("differs from Bitcoin"), "{text}");
+        assert_eq!(
+            held_psbt(
+                &deployment,
+                &tokens[2],
+                mismatched.unsigned_tx.compute_txid()
+            )
+            .await,
+            None
+        );
+
+        // The coordinator no longer broadcasts; an app does.
+        let transaction = block_payouts_tx::finalize(&deployment, &merged).unwrap();
+        call(
+            &node,
+            "sendrawtransaction",
+            json!([serialize_hex(&transaction)]),
+        )
+        .await;
         assert!(call(&node, "getrawmempool", json!([]))
             .await
             .as_array()
             .unwrap()
-            .contains(&json!(id)));
-        // Ensure Electrum exposes the conflict before giving the worker a full polling interval.
-        let mut script_hash = bitcoin::hashes::sha256::Hash::hash(
-            deployment.covenant().connector_script().as_bytes(),
-        )
-        .to_byte_array();
-        script_hash.reverse();
-        let mut seen = false;
-        for _ in 0..60 {
-            let history = electrum(
-                "blockchain.scripthash.get_history",
-                json!([hex::encode(script_hash)]),
-            )
-            .unwrap();
-
-            if history
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|history_entry| history_entry["tx_hash"] == id && history_entry["height"] == 0)
-            {
-                seen = true;
-                break;
-            }
-
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        assert!(seen, "Electrum must expose mempool conflict");
-        // Let the background worker observe the mempool conflict; it must retain the competitor.
-        tokio::time::sleep(Duration::from_secs(35)).await;
-        assert!(api(wire::PENDING, &tokens[2], None)
-            .await
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|payout| payout["txid"] == competing_id));
+            .contains(&json!(txid.to_string())));
         let block = call(
             &node,
             "generatetoaddress",
             json!([1, new_addr(&node).await]),
         )
         .await;
-        let header = call(&node, "getblockheader", json!([block[0]])).await;
-        let expected_time = header["time"].as_i64().unwrap();
-        let mut confirmed = false;
-        for _ in 0..90 {
-            let past = api(wire::PAST, &tokens[2], None).await;
-            let pending = api(wire::PENDING, &tokens[2], None).await;
+        let mined = call(
+            &node,
+            "getrawtransaction",
+            json!([txid.to_string(), true, block[0]]),
+        )
+        .await;
+        assert_eq!(mined["confirmations"], 1);
 
-            if past.as_array().unwrap().iter().any(|payout| {
-                payout["txid"] == id
-                    && payout["status"] == "confirmed"
-                    && payout["blockTimeUnixSeconds"] == expected_time
-            }) && !pending
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|payout| payout["txid"] == competing_id)
-            {
-                confirmed = true;
+        // Both bundles stay while the transaction has fewer than 6 confirmations, and a valid
+        // upload is still accepted.
+        assert_eq!(
+            held_psbt(&deployment, &tokens[2], txid).await,
+            Some(merged.clone())
+        );
+        assert_eq!(
+            held_psbt(&deployment, &tokens[2], competing_txid).await,
+            Some(competing.clone())
+        );
+        assert_eq!(
+            returned_psbt(api(wire::BUNDLES, &tokens[0], Some(bundle_file(&second))).await),
+            merged
+        );
+        let listed = api(wire::BUNDLES, &tokens[2], None).await;
+        assert_eq!(listed.as_array().unwrap().len(), 2);
+        assert_eq!(api(wire::PAST, &tokens[2], None).await, json!([]));
+
+        // At 6 confirmations both bundles ended: the confirmed transaction moves to Past, the
+        // competing one (its claim input spent 6 deep) is dropped. The coordinator's worker
+        // runs every 30 seconds.
+        mine(&node, 5).await;
+        let mut past = json!([]);
+        for _ in 0..90 {
+            past = api(wire::PAST, &tokens[1], None).await;
+
+            if past.as_array().is_some_and(|entries| !entries.is_empty()) {
                 break;
             }
 
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        assert!(
-            confirmed,
-            "worker must confirm payout and expire mined conflict"
+        let past: Vec<wire::PastTransaction> = serde_json::from_value(past).unwrap();
+        assert_eq!(past.len(), 1, "{past:?}");
+        assert_eq!(past[0].txid, txid);
+        assert!(past[0].block_time.is_some());
+        assert_eq!(api(wire::BUNDLES, &tokens[2], None).await, json!([]));
+
+        // Reuploading a deleted bundle preserves its Past entry.
+        assert_eq!(
+            returned_psbt(api(wire::BUNDLES, &tokens[0], Some(bundle_file(&second))).await),
+            second
         );
+        let after: Vec<wire::PastTransaction> =
+            serde_json::from_value(api(wire::PAST, &tokens[2], None).await).unwrap();
+        assert_eq!(after, past);
 
         if postgres {
             let pool =
                 sqlx::PgPool::connect("postgres://postgres:payout-test@127.0.0.1:18402/postgres")
                     .await
                     .unwrap();
-            let rows: Vec<String> = sqlx::query_scalar("SELECT txid FROM payout_admin_records")
+            let past_rows: Vec<String> = sqlx::query_scalar("SELECT txid FROM payout_admin_past")
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-            assert!(rows.contains(&id));
-            assert!(
-                !rows.contains(&competing_id),
-                "expired record must be deleted from Postgres"
-            );
+            assert_eq!(past_rows, vec![txid.to_string()]);
+            // The old per-transaction table is gone after the migrations.
+            let old_table: Option<String> =
+                sqlx::query_scalar("SELECT to_regclass('payout_admin_records')::text")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(old_table, None);
             pool.close().await;
         }
 
         eprintln!(
-            "{} lifecycle passed",
+            "{} bundle sync passed",
             if postgres { "Postgres" } else { "memory" }
         );
     }

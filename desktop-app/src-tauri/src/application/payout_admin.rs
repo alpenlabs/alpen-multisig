@@ -1,4 +1,8 @@
 //! Payout workflows. Reviews are single-use snapshots held in Rust; device calls are blocking.
+//! Block payouts bundles live in the in-memory [`local_database`]; the coordinator only signs the
+//! admin in and synchronizes bundles between apps.
+mod local_database;
+
 use super::wallet_session::WalletSession;
 use crate::infrastructure::{
     hw_wallet::ledger::payout_admin as device,
@@ -10,19 +14,23 @@ use bitcoin::secp256k1::XOnlyPublicKey;
 use bitcoin::{
     bip32::{ChildNumber, DerivationPath, Fingerprint},
     psbt::Psbt,
-    Network, OutPoint, Transaction, Txid,
+    Network, OutPoint, Transaction, TxOut, Txid,
 };
+use local_database::{ChainCheck, ChainFacts, LocalDatabase, Source};
 use payout_admin_core::{
-    block_payouts_tx::{self, ChangeOutput, FeeInput},
+    block_payouts_tx::{self, ChangeOutput, FeeInput, InvalidSignature},
+    bundle::{self, Bundle, BundleError, BundleFile},
     bundler::{self, AvailableCoin, BundledClaim},
-    deployment, policy,
+    deployment,
+    electrum::{self, chain_facts, HistoryScan, SpendCheck},
+    policy,
     report::{self, ConnectorState, MinedBlock, MinedTx},
     wire, AdminSigner, Deployment,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::{
-    collections::{hash_map::Entry, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     str::FromStr,
     sync::{Arc, RwLock},
     time::{Duration, Instant, SystemTime},
@@ -95,13 +103,85 @@ impl Coordinator {
         response.json().await.map_err(|error| error.to_string())
     }
 
-    async fn pending(&self, txid: Txid) -> Result<wire::PendingBlockPayoutsView, String> {
-        let records: Vec<wire::PendingBlockPayoutsView> = self.request(wire::PENDING, None).await?;
+    /// GET or POST on a sync route (bundles or Past), sorted by what the app does with a failure.
+    async fn sync_call(
+        &self,
+        route: &str,
+        upload: Option<&BundleFile>,
+    ) -> Result<reqwest::Response, SyncFailure> {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.expires <= SystemTime::now())
+        {
+            return Err(SyncFailure::Session(
+                "Sign in again: session expired".into(),
+            ));
+        }
 
-        records
+        let body = upload
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|error| SyncFailure::Unavailable(error.to_string()))?;
+        let response = self
+            .send(route, body)
+            .await
+            .map_err(SyncFailure::Unavailable)?;
+        let status = response.status();
+
+        if status.is_success() {
+            return Ok(response);
+        }
+
+        let message = format!(
+            "Coordinator {status}: {}",
+            response.text().await.unwrap_or_default()
+        );
+
+        // "Coordinator 401" lets the screens end an expired session.
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(SyncFailure::Session(message));
+        }
+
+        if is_refusal(status) {
+            return Err(SyncFailure::Refused(message));
+        }
+
+        Err(SyncFailure::Unavailable(message))
+    }
+
+    /// Uploads one bundle and returns the coordinator's merged copy.
+    async fn upload(&self, file: &BundleFile) -> Result<BundleFile, SyncFailure> {
+        self.sync_call(wire::BUNDLES, Some(file))
+            .await?
+            .json()
+            .await
+            .map_err(|error| SyncFailure::Unavailable(error.to_string()))
+    }
+
+    /// Every bundle the coordinator holds. An entry that is not a bundle file is returned as its
+    /// parse error, so one bad entry does not stop the others.
+    async fn bundles(&self) -> Result<Vec<Result<BundleFile, String>>, SyncFailure> {
+        let entries: Vec<Value> = self
+            .sync_call(wire::BUNDLES, None)
+            .await?
+            .json()
+            .await
+            .map_err(|error| SyncFailure::Unavailable(error.to_string()))?;
+
+        Ok(entries
             .into_iter()
-            .find(|record| record.txid == txid)
-            .ok_or_else(|| "Transaction is no longer pending".into())
+            .map(|entry| serde_json::from_value(entry).map_err(|error| error.to_string()))
+            .collect())
+    }
+
+    /// The coordinator's Past list.
+    async fn past(&self) -> Result<Vec<wire::PastTransaction>, SyncFailure> {
+        self.sync_call(wire::PAST, None)
+            .await?
+            .json()
+            .await
+            .map_err(|error| SyncFailure::Unavailable(error.to_string()))
     }
 
     async fn send(&self, route: &str, body: Option<Value>) -> Result<reqwest::Response, String> {
@@ -139,6 +219,49 @@ impl Coordinator {
     }
 }
 
+/// Whether the coordinator refused a sync call for good: it found the bundle invalid (400, 409,
+/// 422) or the request unusable (413, 415). Every other failure, 408 and 429 included, is retried
+/// on the next poll, so a bundle never leaves the upload queue without an acknowledgment or such a
+/// refusal.
+fn is_refusal(status: reqwest::StatusCode) -> bool {
+    use reqwest::StatusCode;
+
+    matches!(
+        status,
+        StatusCode::BAD_REQUEST
+            | StatusCode::CONFLICT
+            | StatusCode::PAYLOAD_TOO_LARGE
+            | StatusCode::UNSUPPORTED_MEDIA_TYPE
+            | StatusCode::UNPROCESSABLE_ENTITY
+    )
+}
+
+/// Why a bundle sync call failed.
+enum SyncFailure {
+    /// The coordinator session ended; the screens sign the admin out.
+    Session(String),
+    /// The coordinator refused the upload for good (an invalid bundle).
+    Refused(String),
+    /// The coordinator or its Electrum server cannot answer now; the next poll tries again.
+    Unavailable(String),
+}
+
+/// What the last sync with the coordinator reported, for the Pending tab.
+#[derive(Default)]
+struct Synchronization {
+    error: Option<String>,
+    refused: Vec<String>,
+}
+
+/// What a signature paste or a Ledger signature added to a pending PSBT.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignaturesResult {
+    added: usize,
+    already_present: usize,
+    invalid: Vec<InvalidSignature>,
+}
+
 #[derive(Clone)]
 struct Identity {
     signer: AdminSigner,
@@ -149,7 +272,17 @@ struct Identity {
 #[derive(Clone)]
 enum Payload {
     SignIn(Coordinator, wire::ChallengeResponse),
-    Transaction(Psbt, Box<report::Report>, bool),
+    /// The reviewed PSBT and where it comes from.
+    Transaction(Psbt, Signing),
+}
+
+/// Where a reviewed PSBT comes from.
+#[derive(Clone)]
+enum Signing {
+    /// A PSBT of the open "Block payouts" dialog, with the false-claim report it was built from.
+    Dialog(Box<report::Report>),
+    /// A pending PSBT of this held bundle; the verified claims of the local database cover it.
+    Pending(bundle::BundleId),
 }
 
 enum Deadline {
@@ -183,26 +316,24 @@ struct SessionState {
     ready_for_bundling: Option<(VerificationId, Vec<(BundledClaim, report::Report)>)>,
     /// Last bundle and its PSBTs by transaction ID, cleared on identity read or deployment load.
     last_bundle: Option<(BundleId, BundledTransactions)>,
+    /// The bundle of the open "Block payouts" dialog in the local database. Its first
+    /// confirmation on the Ledger creates it with every PSBT of `last_bundle`; from then on the
+    /// claims and the fee rate of the dialog are fixed. Cleared when the dialog closes, on
+    /// sign-out, identity read or deployment load; the bundle stays in the local database.
+    dialog_bundle: Option<bundle::BundleId>,
     /// IDs of this admin's own pending block payouts transactions. `WalletService` holds
     /// their fee coin reservations. This list identifies which reservations to release.
-    /// A transaction this admin created is added just before the Ledger signs it, so it
-    /// can be listed before the coordinator accepts it. Failed or rejected signing removes
-    /// the ID and releases its coins. Refreshing Pending or bundling does the same for IDs
-    /// the coordinator no longer lists as pending. Before each Admin Wallet Send, Estimate,
-    /// or Fee bump, all entries and reservations are cleared and rebuilt from pending
-    /// transactions that spend this wallet's coins. Closing the app drops them all.
+    /// A transaction this admin created is added just before the Ledger signs it.
+    /// Failed or rejected signing removes the ID and releases its coins. Refreshing Pending
+    /// or bundling does the same for IDs that are not in a bundle of the local database that
+    /// has not expired. Before each Admin Wallet Send,
+    /// Estimate, or Fee bump, all entries and reservations are cleared and rebuilt from those
+    /// PSBTs in which this admin signed a fee input that spends this wallet's coins. Closing the
+    /// app drops them all.
     own_pending_txids: Vec<Txid>,
-    checked_reports: HashMap<(Txid, String), CheckedReport>,
-    manual_reports: HashMap<Txid, CoveredReport>,
-}
-
-/// How long a failed Electrum check of a stored report is kept before the overview checks it again.
-const REPORT_RECHECK_DELAY: Duration = Duration::from_secs(60);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CoveredReport {
-    report: report::Report,
-    inputs: Vec<OutPoint>,
+    /// Pending bundles, Past transactions and verified claims. Sign-out, identity reads and
+    /// deployment loads keep it; closing the app deletes it.
+    database: LocalDatabase,
 }
 
 #[derive(Debug, Clone)]
@@ -232,20 +363,6 @@ impl ReportFailure {
 
         Self::Other(reason)
     }
-
-    fn pending_reason(self) -> String {
-        match self {
-            Self::Wrong(_) => {
-                "The stored false-claim report is wrong. Verify with your own false-claim report."
-                    .into()
-            }
-            Self::Waiting(reason) => format!(
-                "Your Electrum server may be behind. Checking again in {} seconds. {reason}",
-                REPORT_RECHECK_DELAY.as_secs()
-            ),
-            Self::Other(reason) => reason,
-        }
-    }
 }
 
 impl From<ReportFailure> for String {
@@ -255,23 +372,6 @@ impl From<ReportFailure> for String {
             | ReportFailure::Waiting(reason)
             | ReportFailure::Other(reason) => reason,
         }
-    }
-}
-
-/// The cached result of checking a coordinator-stored report for one pending transaction.
-#[derive(Debug, Clone)]
-struct CheckedReport {
-    result: Result<CoveredReport, ReportFailure>,
-    /// Set when the failure can go away (Electrum unreachable, too few confirmations, claim
-    /// inputs that no longer match): the report is checked again from this time on. `None`
-    /// keeps the result for the session.
-    retry_after: Option<Instant>,
-}
-
-impl CheckedReport {
-    /// Whether the overview should check the stored report (again) at `now`.
-    fn is_due(checked: Option<&CheckedReport>, now: Instant) -> bool {
-        checked.is_none_or(|checked| checked.retry_after.is_some_and(|time| time <= now))
     }
 }
 
@@ -361,10 +461,9 @@ impl PayoutAdminState {
         }
 
         state.open_reviews.clear();
-        state.checked_reports.clear();
-        state.manual_reports.clear();
         state.coordinator = None;
         state.last_bundle = None;
+        state.dialog_bundle = None;
         state.ready_for_bundling = None;
         let result = json!({"adminKey":signer.xonly().to_string(), "expectedAddress":bitcoin::Address::p2tr(&bitcoin::secp256k1::Secp256k1::new(), signer.xonly(), None, device_network(network)).to_string(),"accountXpub":xpub,"fingerprint":signer.fingerprint().to_string()});
         state.identity = Some(Identity {
@@ -431,11 +530,10 @@ impl PayoutAdminState {
         let mut state = self.inner.lock().await;
         state.roster = Some(roster);
         state.deployment = Some(deployment);
-        state.checked_reports.clear();
-        state.manual_reports.clear();
         state.coordinator = None;
         state.open_reviews.clear();
         state.last_bundle = None;
+        state.dialog_bundle = None;
         state.ready_for_bundling = None;
 
         Ok(result)
@@ -475,8 +573,6 @@ impl PayoutAdminState {
         else {
             return Err("Not a sign-in review".into());
         };
-        state.checked_reports.clear();
-        state.manual_reports.clear();
         state.coordinator = None;
         let (deployment, identity) = state.checked_deployment_and_identity()?;
         let signer = identity.signer.clone();
@@ -533,15 +629,21 @@ impl PayoutAdminState {
             token: session.session_token,
             expires: session.expires_at,
         });
+        let deployment = deployment.clone();
         state.coordinator = Some(coordinator_client);
+        // A later sign-in merges the local database with the coordinator: the next poll uploads
+        // every held bundle of the loaded payout configuration, then takes in the coordinator's
+        // list. Bundles of another network or signers.toml never go to this coordinator.
+        state.database.mark_all_unsynced(&deployment);
 
         Ok(
             json!({"adminKey":session.admin_key,"expiresAtUnixSeconds":wire::unix_seconds::seconds(session.expires_at).map_err(|error| error.to_string())?}),
         )
     }
 
-    /// Forgets the coordinator session token, open reviews, verified claims, and the last bundle.
-    /// The coordinator has no logout route, so its token stays valid there until it expires.
+    /// Forgets the coordinator session token, open reviews, and the last bundle. The local database
+    /// (bundles, Past transactions, verified claims) stays. The coordinator has no logout route,
+    /// so its token stays valid there until it expires.
     pub async fn sign_out(&self) -> Result<(), String> {
         self.inner.lock().await.sign_out();
 
@@ -551,12 +653,49 @@ impl PayoutAdminState {
 
 impl SessionState {
     fn sign_out(&mut self) {
-        self.checked_reports.clear();
-        self.manual_reports.clear();
         self.coordinator = None;
         self.open_reviews.clear();
         self.ready_for_bundling = None;
         self.last_bundle = None;
+        self.dialog_bundle = None;
+    }
+
+    /// The PSBTs whose inputs are spoken for: every PSBT of a held bundle that has not expired,
+    /// the bundle of the open "Block payouts" dialog included.
+    fn live_psbts(&self, now: SystemTime) -> impl Iterator<Item = &Psbt> {
+        self.database.live_psbts(now)
+    }
+
+    /// Adds a Ledger signature from the open "Block payouts" dialog to the local database. The
+    /// first one adds the dialog's bundle, `created` (every PSBT the dialog built), so the
+    /// unsigned PSBTs stay next to the signed one. Every signature goes into the bundle at once,
+    /// so a PSBT that reaches quorum is broadcast on the next refresh. Returns how many
+    /// signatures were added.
+    fn add_dialog_signature(
+        &mut self,
+        deployment: &Deployment,
+        created: Option<Bundle>,
+        signed: &Psbt,
+        now: SystemTime,
+    ) -> Result<usize, String> {
+        let bundle_id = match (created, self.dialog_bundle) {
+            (Some(bundle), _) => {
+                let bundle_id = self
+                    .database
+                    .add_created(deployment, bundle, now)
+                    .map_err(|error| error.to_string())?;
+                self.dialog_bundle = Some(bundle_id);
+
+                bundle_id
+            }
+            (None, Some(bundle_id)) => bundle_id,
+            (None, None) => return Err("Bundle is stale; bundle again".into()),
+        };
+
+        // Invariant: a signature of the dialog goes only into the dialog's own bundle.
+        self.database
+            .merge_signed(deployment, &bundle_id, signed)
+            .map_err(|error| error.to_string())
     }
 
     fn checked_deployment_and_identity(&self) -> Result<(&Deployment, Identity), String> {
@@ -596,10 +735,6 @@ impl SessionState {
 
         Ok(review.payload)
     }
-
-    fn signed_in_coordinator(&self) -> Result<Coordinator, String> {
-        self.coordinator.clone().ok_or("Sign in first".into())
-    }
 }
 
 impl device::LedgerApp {
@@ -618,47 +753,19 @@ impl device::LedgerApp {
     }
 }
 
-use bdk_electrum::electrum_client::{ElectrumApi, Param};
+use bdk_electrum::electrum_client::ElectrumApi;
 
 fn fetch_transaction_with_block(
     electrum: &bdk_electrum::electrum_client::Client,
     txid: Txid,
 ) -> Result<Option<MinedTx>, String> {
-    let value = match electrum.raw_call(
-        "blockchain.transaction.get",
-        [Param::String(txid.to_string()), Param::Bool(true)],
-    ) {
-        Ok(value) => value,
-        Err(bdk_electrum::electrum_client::Error::Protocol(response))
-            if response["code"] == -5
-                || response["message"]
-                    .as_str()
-                    .or(response.as_str())
-                    .is_some_and(|message| {
-                        let message = message.to_ascii_lowercase();
-                        message.contains("no such mempool or blockchain transaction")
-                            || message.contains("transaction not found")
-                            || message.contains("missing transaction")
-                    }) =>
-        {
-            return Ok(None)
-        }
-        Err(error) => return Err(error.to_string()),
+    let Some(value) =
+        electrum::report_transaction(electrum, txid).map_err(|error| error.to_string())?
+    else {
+        return Ok(None);
     };
-    let transaction: Transaction = bitcoin::consensus::deserialize(
-        &hex::decode(
-            value["hex"]
-                .as_str()
-                .ok_or("Electrum verbose transaction has no hex")?,
-        )
-        .map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-
-    if transaction.compute_txid() != txid {
-        return Err("Electrum returned a different transaction".into());
-    }
-
+    let transaction =
+        electrum::decode_transaction(&value, txid).map_err(|error| error.to_string())?;
     let confirmations = value["confirmations"].as_u64().unwrap_or(0);
     let block = if 0 < confirmations {
         Some(MinedBlock::new(
@@ -678,68 +785,28 @@ fn fetch_transaction_with_block(
     Ok(Some(MinedTx::new(transaction, block)))
 }
 
-#[derive(Default)]
-struct SpendCheck {
-    unspent: HashMap<bitcoin::ScriptBuf, HashSet<OutPoint>>,
-    mined_spends: HashMap<bitcoin::ScriptBuf, HashSet<OutPoint>>,
+fn fetch_outputs(
+    client: &bdk_electrum::electrum_client::Client,
+    outpoints: &BTreeSet<OutPoint>,
+) -> Result<HashMap<OutPoint, TxOut>, String> {
+    electrum::spent_outputs(client, outpoints, electrum::ParentRequest::Verbose)
+        .map_err(|error| error.to_string())
 }
 
-impl SpendCheck {
-    fn is_spent_in_block(
-        &mut self,
-        electrum: &bdk_electrum::electrum_client::Client,
-        outpoint: OutPoint,
-        script: &bitcoin::Script,
-    ) -> Result<bool, String> {
-        let unspent = match self.unspent.entry(script.to_owned()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(
-                electrum
-                    .script_list_unspent(script)
-                    .map_err(|error| error.to_string())?
-                    .into_iter()
-                    .filter_map(|coin| {
-                        Some(OutPoint::new(
-                            coin.tx_hash,
-                            u32::try_from(coin.tx_pos).ok()?,
-                        ))
-                    })
-                    .collect(),
-            ),
-        };
+/// Broadcasts a finalized block payouts transaction through Electrum.
+fn broadcast(
+    electrum: &bdk_electrum::electrum_client::Client,
+    transaction: &Transaction,
+) -> Result<(), String> {
+    let txid = electrum
+        .transaction_broadcast(transaction)
+        .map_err(|error| error.to_string())?;
 
-        if unspent.contains(&outpoint) {
-            return Ok(false);
-        }
-
-        // Absence from listunspent can be a mempool spend. Only a mined spender expires it.
-        let spent = match self.mined_spends.entry(script.to_owned()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let mut spends = HashSet::new();
-                for record in electrum
-                    .script_get_history(script)
-                    .map_err(|error| error.to_string())?
-                    .into_iter()
-                    .filter(|record| 0 < record.height)
-                {
-                    let transaction = electrum
-                        .transaction_get(&record.tx_hash)
-                        .map_err(|error| error.to_string())?;
-                    spends.extend(
-                        transaction
-                            .input
-                            .into_iter()
-                            .map(|input| input.previous_output),
-                    );
-                }
-
-                entry.insert(spends)
-            }
-        };
-
-        Ok(spent.contains(&outpoint))
+    if txid != transaction.compute_txid() {
+        return Err("Electrum answered with another transaction ID".into());
     }
+
+    Ok(())
 }
 
 fn check_inputs_on_chain(
@@ -767,7 +834,7 @@ fn check_inputs_on_chain(
 
         if spends
             .is_spent_in_block(electrum, input.previous_output, &prevout.script_pubkey)
-            .map_err(ReportFailure::Waiting)?
+            .map_err(|error| ReportFailure::Waiting(error.to_string()))?
         {
             return Err(ReportFailure::Other(format!(
                 "Input {} already spent in a block",
@@ -817,7 +884,10 @@ fn verify_claims_on_chain(
                 .filter(|output| scripts.contains(&output.script_pubkey));
 
             if let Some(output) = output {
-                if spends.is_spent_in_block(electrum, outpoint, &output.script_pubkey)? {
+                if spends
+                    .is_spent_in_block(electrum, outpoint, &output.script_pubkey)
+                    .map_err(|error| error.to_string())?
+                {
                     connectors.insert(outpoint, ConnectorState::SpentConfirmed);
                 }
             }
@@ -832,50 +902,61 @@ fn verify_claims_on_chain(
     ))
 }
 
-fn parse_report(text: &str, network: Network) -> Result<report::Report, String> {
-    if report::MAX_PASTE_BYTES < text.len() {
-        return Err("The pasted false-claim report is too large".into());
-    }
-
-    report::Report::from_value(
-        serde_json::from_str(text).map_err(|error| error.to_string())?,
-        network,
-    )
+/// What the claims of a PSBT are checked against right before the Ledger prompt.
+enum Evidence<'a> {
+    /// A PSBT of the "Block payouts" dialog: the false-claim report it was built from.
+    Dialog(&'a report::Report),
+    /// A pending PSBT: the false-claim reports that verified its claims, kept in memory only
+    /// ([`payout_admin_core::verification::VerifiedClaims::reports_for`]).
+    Pending(&'a [report::Report]),
 }
 
-impl SessionState {
-    fn verified_report(
-        &self,
-        txid: Txid,
-        stored: Option<&String>,
-    ) -> Result<CoveredReport, ReportFailure> {
-        if let Some(report) = self.manual_reports.get(&txid) {
-            return Ok(report.clone());
+/// Checks the verdicts of the false-claim reports that verified a pending PSBT, checked against
+/// Electrum again: every one is still valid, and together they cover every claim input.
+fn check_pending_verdicts(
+    verified: &[report::VerifiedReport],
+    inputs: &[OutPoint],
+) -> Result<(), ReportFailure> {
+    for claim in verified {
+        if let report::ReportVerdict::Invalid(reason) | report::ReportVerdict::Spent(reason) =
+            claim.verdict()
+        {
+            let contest = claim
+                .report()
+                .contest_txids()
+                .first()
+                .map_or_else(String::new, ToString::to_string);
+
+            return Err(ReportFailure::from_chain(format!(
+                "Contest {contest}: {reason}"
+            )));
         }
-
-        let text = stored.ok_or_else(|| ReportFailure::Other("No false-claim report".into()))?;
-
-        self.checked_reports
-            .get(&(txid, text.clone()))
-            .map(|checked| checked.result.clone())
-            .ok_or_else(|| {
-                ReportFailure::Other("False-claim report has not been verified".into())
-            })?
     }
+
+    let covered: BTreeSet<OutPoint> = verified
+        .iter()
+        .filter_map(report::VerifiedReport::new_claim_admin_payout_outpoint)
+        .collect();
+
+    if inputs.is_empty() || !inputs.iter().all(|input| covered.contains(input)) {
+        return Err(ReportFailure::Wrong(report::INPUT_MISMATCH.into()));
+    }
+
+    Ok(())
 }
 
 impl PayoutAdminState {
     /// Checks the report against this signer's Electrum server: it must cover the transaction's
-    /// claim inputs (exactly, unless `allow_superset`), every claim must pass, and the inputs
-    /// must match the chain. Signing calls this right before the Ledger prompt (signing invariant).
+    /// claim inputs exactly, every claim must pass, and the inputs must match the chain. Signing a
+    /// PSBT of the "Block payouts" dialog calls this right before the Ledger prompt (signing
+    /// invariant).
     async fn verify_transaction_report(
         &self,
         deployment: &Deployment,
         report: &report::Report,
         analysis: &block_payouts_tx::Analysis,
         psbt: &Psbt,
-        allow_superset: bool,
-    ) -> Result<CoveredReport, ReportFailure> {
+    ) -> Result<(), ReportFailure> {
         let inputs: Vec<_> = analysis
             .connector_inputs()
             .iter()
@@ -888,7 +969,7 @@ impl PayoutAdminState {
             let transactions = fetch_report_transactions(electrum, std::slice::from_ref(&report))
                 .map_err(ReportFailure::Waiting)?;
             let selected = report
-                .for_inputs(&inputs, allow_superset, |contest| {
+                .for_inputs(&inputs, false, |contest| {
                     report::claim_outpoint(&transactions, contest)
                 })
                 .map_err(ReportFailure::from_chain)?;
@@ -913,87 +994,93 @@ impl PayoutAdminState {
             }
 
             // Input classification uses PSBT metadata. Check its prevouts against Electrum.
-            check_inputs_on_chain(electrum, &psbt)?;
-
-            Ok(CoveredReport {
-                report: selected,
-                inputs,
-            })
+            check_inputs_on_chain(electrum, &psbt)
         })
         .await
     }
 
-    pub async fn verify_pending_with_report(
+    /// Checks the claims of a PSBT against Electrum again, at review and right before the Ledger
+    /// prompt. A PSBT of the "Block payouts" dialog: its false-claim report, as above. A pending
+    /// PSBT: the false-claim reports that verified its claims ([`LocalDatabase::signable`]) must
+    /// still be valid on chain (mined contests, ACK depth, unspent claims) and cover every claim
+    /// input; every input must match Electrum and be unspent.
+    async fn recheck_claims(
         &self,
-        txid: String,
-        text: String,
+        deployment: &Deployment,
+        evidence: Evidence<'_>,
+        analysis: &block_payouts_tx::Analysis,
+        psbt: &Psbt,
     ) -> Result<(), String> {
-        let txid = parse_txid(&txid)?;
-        let mut state = self.inner.lock().await;
-        self.refresh_deployment(&mut state).await?;
-        let deployment = state.deployment.as_ref().ok_or("Load deployment first")?;
-        let coordinator = state.signed_in_coordinator()?;
-        let pending = coordinator.pending(txid).await?;
-        let psbt = block_payouts_tx::import_psbt(deployment, &pending.psbt)
-            .map_err(|error| error.to_string())?;
-        let analysis =
-            block_payouts_tx::analyze(deployment, &psbt).map_err(|error| error.to_string())?;
+        match evidence {
+            Evidence::Dialog(report) => self
+                .verify_transaction_report(deployment, report, analysis, psbt)
+                .await
+                .map_err(String::from),
+            Evidence::Pending(reports) => {
+                let psbt = psbt.clone();
+                let deployment = deployment.clone();
+                let reports = reports.to_vec();
+                let inputs: Vec<_> = analysis
+                    .connector_inputs()
+                    .iter()
+                    .map(|input| input.admin_payout_outpoint())
+                    .collect();
 
-        if txid != analysis.block_payouts_txid() {
-            return Err("Coordinator returned a different transaction".into());
-        }
+                self.with_electrum(move |electrum| {
+                    let transactions = fetch_report_transactions(electrum, &reports)
+                        .map_err(ReportFailure::Waiting)?;
+                    let verified =
+                        verify_claims_on_chain(electrum, &deployment, &reports, &transactions)
+                            .map_err(ReportFailure::Waiting)?;
+                    check_pending_verdicts(&verified, &inputs)?;
 
-        let report = parse_report(&text, deployment.network())?;
-        let report = self
-            .verify_transaction_report(deployment, &report, &analysis, &psbt, true)
-            .await?;
-        let text = serde_json::to_string(&report.report).map_err(|error| error.to_string())?;
-
-        // Upload first, so a failed upload leaves the transaction unverified instead of showing
-        // an error while it still counts as verified. 409: another report is stored; keep it.
-        if pending.report.is_none() {
-            let response = coordinator
-                .send(
-                    &wire::REPORT.replace(":txid", &txid.to_string()),
-                    Some(json!({"report":text})),
-                )
-                .await?;
-
-            let status = response.status();
-
-            // Redirects are not followed, so only a success or 409 means a report is stored.
-            if !status.is_success() && status != reqwest::StatusCode::CONFLICT {
-                // "Coordinator 401" lets the screens end an expired session.
-                return Err(format!(
-                    "Coordinator {status}: the false-claim report was not stored"
-                ));
+                    check_inputs_on_chain(electrum, &psbt)
+                })
+                .await
+                .map_err(String::from)
             }
         }
-
-        state.manual_reports.insert(txid, report);
-
-        Ok(())
     }
 }
 
 impl PayoutAdminState {
-    /// Checks pasted reports against Electrum and saves the valid claims under a verification ID for bundling.
+    /// The "Block payouts" dialog's report check: checks pasted reports against Electrum, records
+    /// the valid claims as verified, and saves them under a verification ID for bundling.
     pub async fn check_reports(&self, text: String) -> Result<Value, String> {
+        self.verify_reports(text, false).await
+    }
+
+    /// The Pending tab's "Verify false-claim reports": like [`Self::check_reports`], but only the
+    /// leftover claims (in no held bundle) are saved for bundling, so the "Block payouts" dialog
+    /// opens with them.
+    pub async fn verify_pending_reports(&self, text: String) -> Result<Value, String> {
+        self.verify_reports(text, true).await
+    }
+
+    async fn verify_reports(&self, text: String, leftovers_only: bool) -> Result<Value, String> {
         let mut state = self.inner.lock().await;
         self.refresh_deployment(&mut state).await?;
         let deployment = state.deployment.clone().ok_or("Load deployment first")?;
         let (parsed_reports, malformed) = report::parse_paste(&text, deployment.network())
             .map_err(|error| error.to_string())?
             .into_parts();
+        let checked_deployment = deployment.clone();
         let reports = self
             .with_electrum(move |electrum| {
                 let transactions = fetch_report_transactions(electrum, &parsed_reports)?;
 
-                verify_claims_on_chain(electrum, &deployment, &parsed_reports, &transactions)
+                verify_claims_on_chain(
+                    electrum,
+                    &checked_deployment,
+                    &parsed_reports,
+                    &transactions,
+                )
             })
             .await?;
+        // Reports pasted here and in the "Block payouts" dialog count as seen.
+        let newly_verified = state.database.record_reports(&reports);
         let mut seen = HashSet::new();
-        let claims = reports
+        let claims: Vec<_> = reports
             .iter()
             .filter(|report| matches!(report.verdict(), report::ReportVerdict::Valid))
             .filter(|report| seen.insert(report.new_claim_admin_payout_outpoint()))
@@ -1007,266 +1094,502 @@ impl PayoutAdminState {
                 ))
             })
             .collect();
+        let leftovers = state.database.leftover_claims(
+            &deployment,
+            SystemTime::now(),
+            claims.iter().map(|(claim, _)| claim.outpoint()),
+        );
+        let claims = if leftovers_only {
+            claims
+                .into_iter()
+                .filter(|(claim, _)| leftovers.contains(&claim.outpoint()))
+                .collect()
+        } else {
+            claims
+        };
         let key = VerificationId::new();
         state.ready_for_bundling = Some((key, claims));
 
-        Ok(json!({"verificationId":key,"reports":reports,"malformed":malformed}))
+        Ok(
+            json!({"verificationId":key,"reports":reports,"malformed":malformed,"newlyVerified":newly_verified.len(),"leftovers":leftovers}),
+        )
     }
 
-    /// Lists pending and past transactions, recomputing pending signing progress from the PSBTs.
-    pub async fn pending_and_past(&self) -> Result<Value, String> {
-        let mut state = self.inner.lock().await;
-        let coordinator_client = state.signed_in_coordinator()?;
-        let mut pending: Vec<wire::PendingBlockPayoutsView> =
-            coordinator_client.request(wire::PENDING, None).await?;
-
-        if let Some(wallet) = self.wallet.current() {
-            release_stale_reservations(&mut state, &wallet, &pending);
+    /// Uploads the bundles that changed here, then takes in every bundle the coordinator holds and
+    /// the entries of its Past list that this app does not know. A session failure ends the
+    /// refresh. Other failures are reported per bundle and retried on the next poll; they do not
+    /// stop the other uploads, the download or the refresh.
+    async fn synchronize(
+        &self,
+        state: &mut SessionState,
+        deployment: &Deployment,
+        coordinator: &Coordinator,
+        now: SystemTime,
+    ) -> Result<Synchronization, String> {
+        let mut sync = Synchronization::default();
+        let mut replies = Vec::new();
+        for sent in state.database.unsynced(deployment) {
+            match coordinator.upload(&sent.to_file()).await {
+                Ok(reply) => replies.push((sent, reply)),
+                Err(SyncFailure::Refused(reason)) => {
+                    state.database.refused_upload(&sent.id());
+                    sync.refused.push(format!(
+                        "The coordinator refused bundle {}: {reason}",
+                        sent.id()
+                    ));
+                }
+                Err(SyncFailure::Session(reason)) => return Err(reason),
+                // The bundle stays queued; the other uploads and the download go on.
+                Err(SyncFailure::Unavailable(reason)) => sync.error = Some(reason),
+            }
         }
 
-        let past: Vec<wire::PastBlockPayoutsView> =
-            coordinator_client.request(wire::PAST, None).await?;
+        let mut files = Vec::new();
+        match coordinator.bundles().await {
+            Ok(entries) => {
+                for entry in entries {
+                    match entry {
+                        Ok(file) => files.push(file),
+                        Err(error) => sync.refused.push(format!(
+                            "The coordinator sent a bundle that is not valid: {error}"
+                        )),
+                    }
+                }
+            }
+            Err(SyncFailure::Session(reason)) => return Err(reason),
+            Err(SyncFailure::Refused(reason) | SyncFailure::Unavailable(reason)) => {
+                sync.error = Some(reason);
+            }
+        }
 
-        if !pending.is_empty() {
+        match coordinator.past().await {
+            Ok(entries) => self.take_past(state, &entries).await,
+            Err(SyncFailure::Session(reason)) => return Err(reason),
+            Err(SyncFailure::Refused(reason) | SyncFailure::Unavailable(reason)) => {
+                sync.error = Some(reason);
+            }
+        }
+
+        // A listed file identical to the app's checked copy needs no Electrum lookup.
+        files.retain(|file| !state.database.holds_file(file));
+
+        if replies.is_empty() && files.is_empty() {
+            return Ok(sync);
+        }
+
+        // One lookup per bundle, so a failed lookup holds back only that bundle.
+        let lookups: Vec<BTreeSet<OutPoint>> = replies
+            .iter()
+            .map(|(_, reply)| reply.input_outpoints())
+            .chain(files.iter().map(BundleFile::input_outpoints))
+            .collect();
+        let outputs = self
+            .with_electrum(move |electrum| {
+                Ok::<_, String>(
+                    lookups
+                        .iter()
+                        .map(|outpoints| fetch_outputs(electrum, outpoints))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .await;
+        let mut outputs = match outputs {
+            Ok(outputs) => outputs.into_iter(),
+            Err(error) => {
+                sync.error = Some(error);
+
+                return Ok(sync);
+            }
+        };
+        for ((sent, reply), fetched) in replies.into_iter().zip(&mut outputs) {
+            let bundle_id = sent.id();
+            let received = fetched
+                .map_err(BundleError::ChainUnavailable)
+                .and_then(|mut chain| {
+                    state
+                        .database
+                        .receive_reply(deployment, &sent, reply, now, &mut chain)
+                });
+
+            // Invariant: an upload leaves the queue only when the coordinator's answer passed
+            // the checks and holds every signature that was sent.
+            match received {
+                Ok(true) => {}
+                Ok(false) => sync.refused.push(format!(
+                    "The coordinator's answer for bundle {bundle_id} lacks signatures that were sent; sending it again"
+                )),
+                Err(error) if local_database::is_retryable(&error) => {
+                    sync.error = Some(format!("Bundle {bundle_id} waits: {error}"));
+                }
+                Err(error) => sync.refused.push(format!(
+                    "The coordinator answered bundle {bundle_id} with a bundle that is not valid: {error}"
+                )),
+            }
+        }
+        for (file, fetched) in files.into_iter().zip(outputs) {
+            let received = fetched
+                .map_err(BundleError::ChainUnavailable)
+                .and_then(|mut chain| {
+                    state
+                        .database
+                        .receive(deployment, file, now, &mut chain, Source::Coordinator)
+                });
+
+            if let Err(error) = received {
+                if local_database::is_retryable(&error) {
+                    sync.error = Some(format!("A bundle from the coordinator waits: {error}"));
+                } else {
+                    sync.refused.push(error.to_string());
+                }
+            }
+        }
+
+        Ok(sync)
+    }
+
+    /// Check each unknown coordinator Past entry with this app's Electrum server. Only a
+    /// confirmed result is kept, so an unconfirmed entry or failed lookup is retried next sync.
+    async fn take_past(&self, state: &mut SessionState, entries: &[wire::PastTransaction]) {
+        let checks: Vec<ChainCheck> = state
+            .database
+            .past_to_check(entries)
+            .into_iter()
+            .map(|txid| ChainCheck {
+                txid,
+                inputs: Vec::new(),
+            })
+            .collect();
+
+        if checks.is_empty() {
+            return;
+        }
+
+        let looked_up = self
+            .with_electrum(move |electrum| {
+                Ok::<_, String>(
+                    checks
+                        .iter()
+                        .filter_map(|check| {
+                            chain_facts(electrum, std::slice::from_ref(check), HistoryScan::Full)
+                                .ok()?
+                                .remove(&check.txid)
+                                .map(|chain| (check.txid, chain))
+                        })
+                        .collect::<BTreeMap<Txid, ChainFacts>>(),
+                )
+            })
+            .await;
+
+        if let Ok(checked) = looked_up {
+            state.database.take_past(&checked);
+        }
+    }
+
+    /// Refreshes the local database: syncs with the coordinator when signed in, sorts every PSBT
+    /// into Pending, Past or neither from Electrum, and broadcasts every fully signed pending PSBT
+    /// that this app has not broadcast yet.
+    pub async fn pending_and_past(&self) -> Result<Value, String> {
+        let mut state = self.inner.lock().await;
+
+        if state.database.holds_bundles() {
             // A failed refresh keeps the last key set. Review, signing and report checks refresh
             // again and report the error there.
             let _ = self.refresh_deployment(&mut state).await;
         }
 
         let deployment = state.deployment.clone().ok_or("Load deployment first")?;
-        let mut views = Vec::new();
-        for pending_payout in &mut pending {
-            let Ok(psbt) = block_payouts_tx::import_psbt(&deployment, &pending_payout.psbt) else {
-                continue;
-            };
-            let Ok(analysis) = block_payouts_tx::analyze(&deployment, &psbt) else {
-                continue;
-            };
-
-            if analysis.block_payouts_txid() != pending_payout.txid {
-                continue;
+        let now = SystemTime::now();
+        let sync = match state.coordinator.clone() {
+            Some(coordinator) => {
+                self.synchronize(&mut state, &deployment, &coordinator, now)
+                    .await?
             }
+            None => Synchronization::default(),
+        };
+        let checks = state.database.chain_checks();
+        let facts = if checks.is_empty() {
+            BTreeMap::new()
+        } else {
+            self.with_electrum(move |electrum| {
+                chain_facts(electrum, &checks, HistoryScan::Full).map_err(|error| error.to_string())
+            })
+            .await?
+        };
+        let mut refresh = state.database.refresh(&deployment, now, &facts);
+        let due = state.database.broadcast_due(&refresh);
 
-            pending_payout.claim_input_count = analysis.connector_inputs().len();
-            pending_payout.admins_signed = analysis.admins_signed();
-            pending_payout.signatures_needed = analysis.signatures_needed();
-            pending_payout.signed_by = analysis
-                .signers()
-                .iter()
-                .map(|i| deployment.admin_keys()[*i])
+        if !due.is_empty() {
+            let transactions: Vec<_> = due
+                .into_iter()
+                .map(|(txid, psbt)| {
+                    (
+                        txid,
+                        block_payouts_tx::finalize(&deployment, &psbt)
+                            .map_err(|error| error.to_string()),
+                    )
+                })
                 .collect();
-            let mut view =
-                serde_json::to_value(&*pending_payout).map_err(|error| error.to_string())?;
-            let inputs: Vec<_> = analysis
-                .connector_inputs()
-                .iter()
-                .map(|input| input.admin_payout_outpoint())
-                .collect();
-            view["claimInputs"] = json!(inputs);
-
-            if let Some(text) = &pending_payout.report {
-                let key = (pending_payout.txid, text.clone());
-
-                if CheckedReport::is_due(state.checked_reports.get(&key), Instant::now()) {
-                    let checked = match parse_report(text, deployment.network()) {
-                        Err(error) => CheckedReport {
-                            result: Err(ReportFailure::Wrong(error)),
-                            retry_after: None,
-                        },
-                        Ok(report) => match self
-                            .verify_transaction_report(
-                                &deployment,
-                                &report,
-                                &analysis,
-                                &psbt,
-                                false,
-                            )
-                            .await
-                        {
-                            Ok(report) => CheckedReport {
-                                result: Ok(report),
-                                retry_after: None,
-                            },
-                            // Corrected PSBT metadata can restore coverage on the next refresh.
-                            // An unresolved contest returns its own error and waits the delay.
-                            Err(error @ ReportFailure::Wrong(_)) => CheckedReport {
-                                result: Err(error),
-                                retry_after: Some(Instant::now()),
-                            },
-                            Err(error) => CheckedReport {
-                                result: Err(error),
-                                retry_after: Some(
-                                    Instant::now()
-                                        .checked_add(REPORT_RECHECK_DELAY)
-                                        .unwrap_or_else(Instant::now),
-                                ),
-                            },
-                        },
-                    };
-                    state.checked_reports.insert(key, checked);
+            let txids: Vec<Txid> = transactions.iter().map(|(txid, _)| *txid).collect();
+            let results = self
+                .with_electrum(move |electrum| {
+                    Ok::<_, String>(
+                        transactions
+                            .into_iter()
+                            .map(|(txid, transaction)| {
+                                (
+                                    txid,
+                                    transaction
+                                        .and_then(|transaction| broadcast(electrum, &transaction)),
+                                )
+                            })
+                            .collect::<BTreeMap<_, _>>(),
+                    )
+                })
+                .await;
+            // Without a connection to Electrum, every due transaction shows the error and
+            // "Rebroadcast".
+            let results = results.unwrap_or_else(|error| {
+                txids
+                    .into_iter()
+                    .map(|txid| (txid, Err(error.clone())))
+                    .collect()
+            });
+            for psbt in refresh
+                .pending
+                .iter_mut()
+                .flat_map(|pending| pending.psbts.iter_mut())
+            {
+                if let Some(result) = results.get(&psbt.txid) {
+                    psbt.broadcast = Some(result.clone().err());
                 }
             }
-
-            // Verified: exact coverage now, claims checked once this session. See the block
-            // payouts invariants in docs/operations/threat-model.md.
-            let verified = state
-                .verified_report(pending_payout.txid, pending_payout.report.as_ref())
-                .and_then(|checked| {
-                    if checked.inputs != inputs {
-                        return Err(ReportFailure::Wrong(report::INPUT_MISMATCH.into()));
-                    }
-
-                    Ok(())
-                });
-            view["verified"] = json!(verified.is_ok());
-            view["reason"] = json!(pending_payout
-                .report
-                .as_ref()
-                .and(verified.err())
-                .map(ReportFailure::pending_reason));
-            views.push(view);
-        }
-
-        Ok(json!({"hidden":pending.len() - views.len(),"pending":views,"past":past}))
-    }
-
-    /// Copies the pending PSBT or its admin signatures, or the raw transaction for a past payout.
-    pub async fn copy_transaction_text(
-        &self,
-        txid: String,
-        signatures: bool,
-    ) -> Result<String, String> {
-        let state = self.inner.lock().await;
-        let coordinator_client = state.signed_in_coordinator()?;
-        let copy: wire::TransactionCopy = coordinator_client
-            .request(
-                &wire::TRANSACTIONS.replace(":txid", &parse_txid(&txid)?.to_string()),
-                None,
-            )
-            .await?;
-        match copy {
-            wire::TransactionCopy::RawTx(raw) => Ok(raw),
-            wire::TransactionCopy::Psbt(text) => {
-                if !signatures {
-                    return Ok(text);
-                }
-
-                let deployment = state.deployment.as_ref().ok_or("Load deployment first")?;
-                let psbt = block_payouts_tx::import_psbt(deployment, &text)
-                    .map_err(|error| error.to_string())?;
-
-                Ok(block_payouts_tx::signatures_text(
-                    &block_payouts_tx::export_signatures(deployment, &psbt)
-                        .map_err(|error| error.to_string())?,
-                ))
+            for (txid, result) in results {
+                state.database.record_broadcast(txid, result);
             }
         }
+
+        if let Some(wallet) = self.wallet.current() {
+            release_stale_reservations(&mut state, &wallet);
+        }
+
+        let admin_keys = deployment.admin_keys();
+        let me = state
+            .checked_deployment_and_identity()
+            .ok()
+            .map(|(_, identity)| identity.signer);
+        // Whether this admin still has to sign a fee input of their own, even if their claim
+        // signatures arrived by paste.
+        let unsigned_own_fee_inputs = |bundle_id, txid| {
+            me.as_ref()
+                .zip(state.database.psbt(bundle_id, txid))
+                .is_some_and(|(me, psbt)| {
+                    has_unsigned_own_fee_inputs(&deployment, me, psbt).unwrap_or(false)
+                })
+        };
+        let seconds = |time: SystemTime| wire::unix_seconds::seconds(time).ok();
+        let bundles: Vec<Value> = refresh
+            .pending
+            .iter()
+            .map(|pending| {
+                let psbts: Vec<Value> = pending
+                    .psbts
+                    .iter()
+                    .map(|psbt| {
+                        let claim_inputs: Vec<_> = psbt
+                            .analysis
+                            .connector_inputs()
+                            .iter()
+                            .map(|input| input.admin_payout_outpoint())
+                            .collect();
+                        let signed_by: Vec<_> = psbt
+                            .analysis
+                            .signers()
+                            .iter()
+                            .filter_map(|index| admin_keys.get(*index))
+                            .map(ToString::to_string)
+                            .collect();
+
+                        json!({"txid":psbt.txid,"claimInputs":claim_inputs,"claimInputCount":claim_inputs.len(),"adminsSigned":psbt.analysis.admins_signed(),"signaturesNeeded":psbt.analysis.signatures_needed(),"signedBy":signed_by,"verified":psbt.verified,"fullySigned":psbt.fully_signed,"unsignedOwnFeeInputs":unsigned_own_fee_inputs(&pending.id, &psbt.txid),"broadcast":psbt.broadcast.as_ref().map(|error| json!({"error":error}))})
+                    })
+                    .collect();
+
+                json!({"bundleId":pending.id.to_string(),"createdAtUnixSeconds":seconds(pending.created_at),"expiresAtUnixSeconds":pending.expires_at.and_then(seconds),"pending":psbts})
+            })
+            .collect();
+        let past: Vec<Value> = refresh
+            .past
+            .iter()
+            .map(|past| json!({"txid":past.txid,"blockTimeUnixSeconds":past.block_time.and_then(seconds)}))
+            .collect();
+
+        Ok(
+            json!({"hidden":refresh.hidden,"bundles":bundles,"past":past,"sharedInputs":refresh.shared_inputs,"syncError":sync.error,"refused":sync.refused}),
+        )
     }
 
-    /// Checks the PSBT, its change, and its inputs against local data before submitting it to the coordinator.
-    pub async fn import_psbt(&self, text: String) -> Result<wire::PendingBlockPayoutsView, String> {
+    /// Imports a bundle file: the same checks as every incoming bundle; a known bundle gains the
+    /// file's signatures. Needs Electrum to check the inputs.
+    pub async fn import_bundle(&self, text: String) -> Result<Value, String> {
         let mut state = self.inner.lock().await;
         self.refresh_deployment(&mut state).await?;
-        let deployment = state.deployment.as_ref().ok_or("Load deployment first")?;
-        let psbt =
-            block_payouts_tx::import_psbt(deployment, &text).map_err(|error| error.to_string())?;
-        check_change_output(deployment, &psbt)?;
-        let check = psbt.clone();
-        self.with_electrum(move |electrum| check_inputs_on_chain(electrum, &check))
+        let deployment = state.deployment.clone().ok_or("Load deployment first")?;
+        let file = BundleFile::from_json(&text).map_err(|error| error.to_string())?;
+        let outpoints = file.input_outpoints();
+        let mut chain = self
+            .with_electrum(move |electrum| fetch_outputs(electrum, &outpoints))
             .await?;
-
-        state.signed_in_coordinator()?
-            .request(
-                wire::PENDING,
-                Some(json!({"psbt":block_payouts_tx::export_psbt(deployment, &psbt).map_err(|error| error.to_string())?})),
+        let received = state
+            .database
+            .receive(
+                &deployment,
+                file,
+                SystemTime::now(),
+                &mut chain,
+                Source::File,
             )
-            .await
+            .map_err(|error| error.to_string())?
+            .ok_or("The bundle file was not taken in")?;
+
+        Ok(
+            json!({"bundleId":received.bundle_id.to_string(),"wasKnown":received.was_known,"addedSignatures":received.added_signatures}),
+        )
     }
 
-    /// Sends pasted signature lines to the coordinator for the specified pending transaction.
+    /// The bundle file of a held bundle, for a file save.
+    pub async fn export_bundle(&self, bundle_id: String) -> Result<String, String> {
+        let bundle_id = bundle_id
+            .parse()
+            .map_err(|_| "Invalid bundle ID".to_string())?;
+        let state = self.inner.lock().await;
+
+        Ok(state
+            .database
+            .bundle(&bundle_id)
+            .ok_or("The bundle is no longer held")?
+            .to_file()
+            .to_json())
+    }
+
+    /// The admin signatures of a pending PSBT as text, one per line.
+    pub async fn copy_signatures(&self, bundle_id: String, txid: String) -> Result<String, String> {
+        let bundle_id = parse_bundle_id(&bundle_id)?;
+        let txid = parse_txid(&txid)?;
+        let state = self.inner.lock().await;
+        let deployment = state.deployment.as_ref().ok_or("Load deployment first")?;
+        let psbt = state
+            .database
+            .psbt(&bundle_id, &txid)
+            .ok_or("The block payouts transaction is no longer pending")?;
+
+        Ok(block_payouts_tx::signatures_text(
+            &block_payouts_tx::export_signatures(deployment, psbt)
+                .map_err(|error| error.to_string())?,
+        ))
+    }
+
+    /// The raw transaction (hex) of a fully signed pending PSBT, for a third-party broadcast.
+    pub async fn export_transaction(
+        &self,
+        bundle_id: String,
+        txid: String,
+    ) -> Result<String, String> {
+        let bundle_id = parse_bundle_id(&bundle_id)?;
+        let txid = parse_txid(&txid)?;
+        let state = self.inner.lock().await;
+        let deployment = state.deployment.as_ref().ok_or("Load deployment first")?;
+        let psbt = state
+            .database
+            .psbt(&bundle_id, &txid)
+            .ok_or("The block payouts transaction is no longer pending")?;
+
+        if !block_payouts_tx::analyze(deployment, psbt)
+            .map_err(|error| error.to_string())?
+            .is_complete()
+        {
+            return Err("The block payouts transaction is not fully signed".into());
+        }
+
+        Ok(bitcoin::consensus::encode::serialize_hex(
+            &block_payouts_tx::finalize(deployment, psbt).map_err(|error| error.to_string())?,
+        ))
+    }
+
+    /// Adds pasted signature lines to a pending PSBT.
     pub async fn paste_signatures(
         &self,
+        bundle_id: String,
         txid: String,
         signatures: String,
-    ) -> Result<wire::PasteSignaturesView, String> {
-        let state = self.inner.lock().await;
+    ) -> Result<SignaturesResult, String> {
+        let bundle_id = parse_bundle_id(&bundle_id)?;
+        let txid = parse_txid(&txid)?;
+        let mut state = self.inner.lock().await;
+        let deployment = state.deployment.clone().ok_or("Load deployment first")?;
+        let outcome = state
+            .database
+            .paste_signatures(&deployment, &bundle_id, &txid, &signatures)
+            .map_err(|error| error.to_string())?;
 
-        state
-            .signed_in_coordinator()?
-            .request(
-                &wire::SIGNATURES.replace(":txid", &parse_txid(&txid)?.to_string()),
-                Some(
-                    serde_json::to_value(wire::SignaturesRequest { signatures })
-                        .map_err(|error| error.to_string())?,
-                ),
-            )
-            .await
+        Ok(SignaturesResult {
+            added: outcome.added().len(),
+            already_present: outcome.already_present(),
+            invalid: outcome.into_invalid(),
+        })
     }
 
-    /// Attempts local Electrum broadcast, then requests the coordinator's broadcast result for the same txid.
-    pub async fn broadcast_block_payouts_tx(
-        &self,
-        txid: String,
-    ) -> Result<wire::BroadcastResponse, String> {
-        let state = self.inner.lock().await;
-        let coordinator_client = state.signed_in_coordinator()?;
+    /// Broadcasts a fully signed pending PSBT again through Electrum.
+    pub async fn rebroadcast(&self, bundle_id: String, txid: String) -> Result<Value, String> {
+        let bundle_id = parse_bundle_id(&bundle_id)?;
         let txid = parse_txid(&txid)?;
-        let copy: wire::TransactionCopy = coordinator_client
-            .request(
-                &wire::TRANSACTIONS.replace(":txid", &txid.to_string()),
-                None,
-            )
+        let mut state = self.inner.lock().await;
+        let deployment = state.deployment.clone().ok_or("Load deployment first")?;
+        let psbt = state
+            .database
+            .psbt(&bundle_id, &txid)
+            .ok_or("The block payouts transaction is no longer pending")?;
+        let transaction =
+            block_payouts_tx::finalize(&deployment, psbt).map_err(|error| error.to_string())?;
+        let result = self
+            .with_electrum(move |electrum| Ok::<_, String>(broadcast(electrum, &transaction)))
             .await?;
-        let transaction = match copy {
-            wire::TransactionCopy::RawTx(raw) => bitcoin::consensus::deserialize::<Transaction>(
-                &hex::decode(raw).map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())?,
-            wire::TransactionCopy::Psbt(text) => {
-                let deployment = state.deployment.as_ref().ok_or("Load deployment first")?;
+        state.database.record_broadcast(txid, result.clone());
 
-                block_payouts_tx::finalize(
-                    deployment,
-                    &block_payouts_tx::import_psbt(deployment, &text)
-                        .map_err(|error| error.to_string())?,
-                )
-                .map_err(|error| error.to_string())?
-            }
-        };
+        Ok(json!({"txid":txid,"broadcastError":result.err()}))
+    }
 
-        if transaction.compute_txid() != txid {
-            return Err("Coordinator returned a different transaction".into());
-        }
+    /// Closes the "Block payouts" dialog. Its bundle, created at the dialog's first confirmation
+    /// on the Ledger, stays in the local database. Closing before that creates nothing.
+    pub async fn finish_block_payouts(&self) -> Result<Value, String> {
+        let mut state = self.inner.lock().await;
+        let created = state.dialog_bundle.take();
+        state.last_bundle = None;
+        let transactions = created
+            .and_then(|bundle_id| state.database.bundle(&bundle_id))
+            .map_or(0, |bundle| bundle.psbts().len());
 
-        let local_result = self
-            .with_electrum(move |client| {
-                client
-                    .transaction_broadcast(&transaction)
-                    .map_err(|error| error.to_string())
-            })
-            .await;
+        Ok(
+            json!({"bundleId":created.map(|bundle_id| bundle_id.to_string()),"transactions":transactions}),
+        )
+    }
 
-        let response: Result<wire::BroadcastResponse, String> = coordinator_client
-            .request(
-                &wire::BROADCAST.replace(":txid", &txid.to_string()),
-                Some(json!({})),
-            )
-            .await;
+    /// The bundle of the "Block payouts" dialog: every PSBT of `last_bundle`, checked like every
+    /// bundle ([`Bundle::create`]).
+    async fn create_dialog_bundle(
+        &self,
+        deployment: &Deployment,
+        psbts: Vec<Psbt>,
+    ) -> Result<Bundle, String> {
+        let outpoints: BTreeSet<OutPoint> = psbts
+            .iter()
+            .flat_map(|psbt| psbt.unsigned_tx.input.iter())
+            .map(|input| input.previous_output)
+            .collect();
+        let mut chain = self
+            .with_electrum(move |electrum| fetch_outputs(electrum, &outpoints))
+            .await?;
 
-        if local_result == Ok(txid) {
-            let error = match &response {
-                Ok(reply) => reply.broadcast_error.as_ref(),
-                Err(error) => Some(error),
-            };
-
-            if let Some(error) = error {
-                return Err(format!(
-                    "Local Electrum broadcast succeeded. Coordinator broadcast failed: {error}"
-                ));
-            }
-        }
-
-        response
+        Bundle::create(deployment, SystemTime::now(), psbts, &mut chain)
+            .map_err(|error: BundleError| error.to_string())
     }
 
     /// Groups selected verified claims and funds them at the requested rate in tenths of a sat/vB.
@@ -1277,6 +1600,14 @@ impl PayoutAdminState {
         removed: Vec<String>,
     ) -> Result<Value, String> {
         let mut state = self.inner.lock().await;
+
+        if state.dialog_bundle.is_some() {
+            return Err(
+                "The transactions are fixed since the first confirmation; close the page to start again"
+                    .into(),
+            );
+        }
+
         let (deployment, identity) = state.checked_deployment_and_identity()?;
         let deployment = deployment.clone();
         let removed = removed
@@ -1315,7 +1646,7 @@ impl PayoutAdminState {
                         match spends.is_spent_in_block(electrum, claim.outpoint(), script) {
                             Ok(false) => Some(Ok((claim, report))),
                             Ok(true) => None,
-                            Err(error) => Some(Err(error)),
+                            Err(error) => Some(Err(error.to_string())),
                         }
                     })
                     .collect::<Result<Vec<_>, _>>()
@@ -1331,13 +1662,9 @@ impl PayoutAdminState {
             .map_err(|error| error.to_string())?;
         let wallet = wallet_service.wallet.lock().await;
         check_admin_wallet_matches_signer(&wallet, &identity.signer, deployment.network())?;
-        let pending: Vec<wire::PendingBlockPayoutsView> = state
-            .signed_in_coordinator()?
-            .request(wire::PENDING, None)
-            .await?;
-        release_stale_reservations(&mut state, &wallet_service, &pending);
+        release_stale_reservations(&mut state, &wallet_service);
         let reserved = wallet_service.reserved_outpoints();
-        let blocked = inputs_of_pending_block_payouts_txs(&deployment, &pending)?;
+        let blocked = inputs_of_pending_block_payouts_txs(state.live_psbts(SystemTime::now()));
         let mut fees = HashMap::new();
         for coin in wallet.list_unspent().filter(|unspent| {
             unspent.chain_position.is_confirmed()
@@ -1437,52 +1764,62 @@ impl PayoutAdminState {
         )
     }
 
-    /// Checks a bundled or pending PSBT and saves it under a review ID for Ledger signing.
+    /// Checks a PSBT of the "Block payouts" dialog (`bundle`: dialog bundle and transaction) or a
+    /// pending PSBT (`pending`: held bundle ID and transaction ID) and saves it under a review ID
+    /// for Ledger signing.
     pub async fn review_block_payouts_tx(
         &self,
         bundle: Option<(String, String)>,
-        txid: Option<String>,
+        pending: Option<(String, String)>,
     ) -> Result<Value, String> {
         let mut state = self.inner.lock().await;
         self.refresh_deployment(&mut state).await?;
         let (deployment, identity) = state.checked_deployment_and_identity()?;
         let own = bundle.is_some();
-        let (mut psbt, report) = match bundle {
+        let mut pending_reports = Vec::new();
+        let (mut psbt, signing) = match bundle {
             Some((bundle, transaction)) => {
                 let bundle = bundle.parse()?;
                 let transaction: BundledTransactionId = transaction.parse()?;
 
-                state
+                let (psbt, report) = state
                     .last_bundle
                     .as_ref()
                     .filter(|(key, _)| *key == bundle)
                     .and_then(|(_, transactions)| transactions.get(&transaction))
                     .cloned()
-                    .ok_or("Bundle is stale or has errors")?
+                    .ok_or("Bundle is stale or has errors")?;
+
+                (psbt, Signing::Dialog(Box::new(report)))
             }
             None => {
-                let txid = parse_txid(&txid.ok_or("Missing transaction")?)?;
-                let pending = state.signed_in_coordinator()?.pending(txid).await?;
-                let report = state.verified_report(txid, pending.report.as_ref())?;
-                let psbt = block_payouts_tx::import_psbt(deployment, &pending.psbt)
-                    .map_err(|error| error.to_string())?;
+                let (bundle_id, txid) = pending.ok_or("Missing transaction")?;
+                let bundle_id = parse_bundle_id(&bundle_id)?;
+                let txid = parse_txid(&txid)?;
+                // Invariant: only a verified PSBT of a held bundle reaches the Ledger review.
+                let (psbt, _, reports) =
+                    state
+                        .database
+                        .signable(deployment, &bundle_id, &txid, SystemTime::now())?;
+                pending_reports = reports;
 
-                if psbt.unsigned_tx.compute_txid() != txid {
-                    return Err("Coordinator returned a different transaction".into());
-                }
-
-                (psbt, report.report)
+                (psbt, Signing::Pending(bundle_id))
             }
         };
         let analysis = block_payouts_tx::normalize(deployment, &mut psbt)
             .map_err(|error| error.to_string())?;
-        check_change_output(deployment, &psbt)?;
+        block_payouts_tx::check_change_output(deployment, &psbt)
+            .map_err(|error| error.to_string())?;
 
         if analysis.vsize().saturating_mul(10_000) < analysis.fee().to_sat() {
             return Err("Transaction fee exceeds 10,000 sat/vB".into());
         }
 
-        self.verify_transaction_report(deployment, &report, &analysis, &psbt, false)
+        let evidence = match &signing {
+            Signing::Dialog(report) => Evidence::Dialog(report),
+            Signing::Pending(_) => Evidence::Pending(&pending_reports),
+        };
+        self.recheck_claims(deployment, evidence, &analysis, &psbt)
             .await?;
         let key = ReviewId::new();
         let screens = identity.ledger_screens(
@@ -1500,53 +1837,87 @@ impl PayoutAdminState {
                         .checked_add(Duration::from_secs(300))
                         .ok_or("Review deadline out of range")?,
                 ),
-                payload: Payload::Transaction(psbt, Box::new(report), own),
+                payload: Payload::Transaction(psbt, signing),
             },
         );
 
         Ok(result)
     }
 
-    /// Consumes the transaction review, signs with the Ledger, and submits the PSBT or co-signer signatures.
+    /// Consumes the transaction review and signs with the Ledger. The signatures go into the PSBT's
+    /// bundle in the local database at once. The first confirmation in the "Block payouts" dialog
+    /// creates the dialog's bundle with every PSBT the dialog built.
     pub async fn sign_block_payouts_tx(
         &self,
         review_id: String,
         own: bool,
-    ) -> Result<wire::PasteSignaturesView, String> {
+    ) -> Result<SignaturesResult, String> {
         let mut state = self.inner.lock().await;
         self.refresh_deployment(&mut state).await?;
-        let Payload::Transaction(mut psbt, report, expected_own) =
-            state.take_review(review_id.parse()?)?
-        else {
+        let Payload::Transaction(mut psbt, signing) = state.take_review(review_id.parse()?)? else {
             return Err("Not a transaction review".into());
         };
 
-        if own != expected_own {
+        if own != matches!(signing, Signing::Dialog(_)) {
             return Err("Review belongs to another action".into());
         }
 
         let (deployment, identity) = state.checked_deployment_and_identity()?;
         let deployment = deployment.clone();
-        let coordinator_client = state.signed_in_coordinator()?;
         let analysis =
             block_payouts_tx::analyze(&deployment, &psbt).map_err(|error| error.to_string())?;
+        // The first confirmation in the dialog fixes the dialog's bundle: every PSBT it built.
+        let created = if own && state.dialog_bundle.is_none() {
+            let psbts: Vec<Psbt> = state
+                .last_bundle
+                .as_ref()
+                .map(|(_, transactions)| {
+                    transactions
+                        .values()
+                        .map(|(built, _)| built.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
 
-        if !own {
-            let pending: Vec<wire::PendingBlockPayoutsView> =
-                coordinator_client.request(wire::PENDING, None).await?;
-            let current = pending
+            if !psbts
                 .iter()
-                .find(|pending_payout| pending_payout.txid == analysis.block_payouts_txid())
-                .ok_or("Pending transaction expired or became past")?;
-            let mut latest = block_payouts_tx::import_psbt(&deployment, &current.psbt)
-                .map_err(|error| error.to_string())?;
-            block_payouts_tx::normalize(&deployment, &mut latest)
-                .map_err(|error| error.to_string())?;
-
-            if latest != psbt {
-                return Err("Pending transaction changed; review again".into());
+                .any(|built| built.unsigned_tx == psbt.unsigned_tx)
+            {
+                return Err("Bundle is stale or has errors".into());
             }
-        }
+
+            Some(self.create_dialog_bundle(&deployment, psbts).await?)
+        } else {
+            if own
+                && !state
+                    .dialog_bundle
+                    .and_then(|bundle_id| state.database.bundle(&bundle_id))
+                    .is_some_and(|held| held.psbt(&analysis.block_payouts_txid()).is_some())
+            {
+                return Err("The transaction is not in the bundle of this dialog".into());
+            }
+
+            None
+        };
+
+        // Invariant: the Ledger signs a pending PSBT only while a held bundle that has not
+        // expired holds it and the verified claims cover every claim input. The transaction ID
+        // names the unsigned transaction, which never changes. The false-claim reports that
+        // verified it are checked against Electrum again below.
+        let pending_reports = match &signing {
+            Signing::Dialog(_) => Vec::new(),
+            Signing::Pending(bundle_id) => {
+                state
+                    .database
+                    .signable(
+                        &deployment,
+                        bundle_id,
+                        &analysis.block_payouts_txid(),
+                        SystemTime::now(),
+                    )?
+                    .2
+            }
+        };
 
         let wallet_service = self.wallet.current().ok_or("Connect Admin Wallet first")?;
 
@@ -1583,23 +1954,23 @@ impl PayoutAdminState {
                 return Err("Change address is no longer first unused; bundle again".into());
             }
 
-            let mut pending: Vec<wire::PendingBlockPayoutsView> =
-                coordinator_client.request(wire::PENDING, None).await?;
-
-            if !own {
-                pending.retain(|record| record.txid != analysis.block_payouts_txid());
-            }
-
-            let blocked = inputs_of_pending_block_payouts_txs(&deployment, &pending)?;
-            let reserved = wallet_service.reserved_outpoints();
+            // A fee coin that another pending block payouts transaction also spends is a notice,
+            // not a refusal: Bitcoin confirms one of them. Only an Admin Wallet send blocks it.
+            let reserved = reservations_blocking_fee_coins(
+                wallet_service.reserved_outpoints(),
+                state.live_psbts(SystemTime::now()).filter(|other| {
+                    state
+                        .own_pending_txids
+                        .contains(&other.unsigned_tx.compute_txid())
+                }),
+            );
 
             if analysis
                 .fee_inputs()
                 .iter()
                 .filter(|input| own || !input.signed())
                 .any(|fee_input| {
-                    blocked.contains(&fee_input.outpoint())
-                        || (own || !previously_reserved) && reserved.contains(&fee_input.outpoint())
+                    (own || !previously_reserved) && reserved.contains(&fee_input.outpoint())
                         || wallet.get_utxo(fee_input.outpoint()).is_none()
                 })
             {
@@ -1613,9 +1984,13 @@ impl PayoutAdminState {
             }
         }
 
-        // Signing invariant: no Ledger prompt without a report checked in this same call.
+        // Signing invariant: no Ledger prompt without the claims checked in this same call.
+        let evidence = match &signing {
+            Signing::Dialog(report) => Evidence::Dialog(report),
+            Signing::Pending(_) => Evidence::Pending(&pending_reports),
+        };
         let signed = async {
-            self.verify_transaction_report(&deployment, &report, &analysis, &psbt, false)
+            self.recheck_claims(&deployment, evidence, &analysis, &psbt)
                 .await?;
             self.sign_on_ledger(&deployment, &identity, &mut psbt, fee_pass)
                 .await
@@ -1633,34 +2008,20 @@ impl PayoutAdminState {
             return Err(error);
         }
 
-        // Keep reservations on transport failure: the coordinator may have received the PSBT.
-        if fee_pass {
-            let pending: wire::PendingBlockPayoutsView = coordinator_client
-                .request(
-                    wire::PENDING,
-                    Some(json!({"report":serde_json::to_string(&report).map_err(|error| error.to_string())?, "psbt":block_payouts_tx::export_psbt(&deployment,&psbt).map_err(|error| error.to_string())?})),
-                )
-                .await?;
+        let added = match signing {
+            Signing::Dialog(_) => {
+                state.add_dialog_signature(&deployment, created, &psbt, SystemTime::now())?
+            }
+            Signing::Pending(bundle_id) => state
+                .database
+                .merge_signed(&deployment, &bundle_id, &psbt)
+                .map_err(|error| error.to_string())?,
+        };
 
-            Ok(wire::PasteSignaturesView {
-                added: pending.added,
-                already_present: 0,
-                invalid: vec![],
-                pending: Some(pending),
-            })
-        } else {
-            let signatures = block_payouts_tx::signatures_text(
-                &block_payouts_tx::export_signatures(&deployment, &psbt)
-                    .map_err(|error| error.to_string())?,
-            );
-
-            coordinator_client
-                .request(
-                    &wire::SIGNATURES.replace(":txid", &analysis.block_payouts_txid().to_string()),
-                    Some(json!({"signatures":signatures})),
-                )
-                .await
-        }
+        Ok(SignaturesResult {
+            added,
+            ..SignaturesResult::default()
+        })
     }
 
     async fn sign_on_ledger(
@@ -1771,39 +2132,66 @@ fn parse_txid(text: &str) -> Result<Txid, String> {
     Txid::from_str(text).map_err(|error| error.to_string())
 }
 
+fn parse_bundle_id(text: &str) -> Result<bundle::BundleId, String> {
+    text.parse().map_err(|_| "Invalid bundle ID".to_string())
+}
+
 fn release_stale_reservations(
     state: &mut SessionState,
     wallet: &super::wallet_service::WalletService,
-    pending: &[wire::PendingBlockPayoutsView],
 ) {
+    let live: HashSet<Txid> = state
+        .live_psbts(SystemTime::now())
+        .map(|psbt| psbt.unsigned_tx.compute_txid())
+        .collect();
     state.own_pending_txids.retain(|txid| {
-        let live = pending.iter().any(|transaction| transaction.txid == *txid);
+        let is_live = live.contains(txid);
 
-        if !live {
+        if !is_live {
             wallet.release_reservation(*txid);
         }
 
-        live
+        is_live
     });
 }
 
-fn inputs_of_pending_block_payouts_txs(
-    deployment: &Deployment,
-    pending: &[wire::PendingBlockPayoutsView],
-) -> Result<Vec<OutPoint>, String> {
-    let mut result = Vec::new();
-    for pending_payout in pending {
-        result.extend(
-            block_payouts_tx::import_psbt(deployment, &pending_payout.psbt)
-                .map_err(|_| "A pending block payouts transaction from the coordinator does not match this machine's payout configuration.")?
-                .unsigned_tx
-                .input
-                .iter()
-                .map(|input| input.previous_output),
-        );
-    }
+/// The reserved Admin Wallet coins that keep a fee input from being signed: every reservation
+/// except those of this admin's own pending block payouts transactions (`own`). Two block payouts
+/// transactions that spend the same fee coin are a notice, not a refusal.
+fn reservations_blocking_fee_coins<'a>(
+    reserved: Vec<OutPoint>,
+    own: impl IntoIterator<Item = &'a Psbt>,
+) -> HashSet<OutPoint> {
+    let own: HashSet<OutPoint> = inputs_of_pending_block_payouts_txs(own)
+        .into_iter()
+        .collect();
 
-    Ok(result)
+    reserved
+        .into_iter()
+        .filter(|outpoint| !own.contains(outpoint))
+        .collect()
+}
+
+/// Whether this admin signed a fee input of the PSBT: an input that pays from this Admin Wallet
+/// (`is_mine`) and holds a key-path signature. Only such PSBTs keep Admin Wallet reservations.
+fn has_own_fee_signature(psbt: &Psbt, is_mine: impl Fn(&bitcoin::ScriptBuf) -> bool) -> bool {
+    psbt.inputs.iter().any(|input| {
+        input.tap_key_sig.is_some()
+            && input
+                .witness_utxo
+                .as_ref()
+                .is_some_and(|output| is_mine(&output.script_pubkey))
+    })
+}
+
+fn inputs_of_pending_block_payouts_txs<'a>(
+    psbts: impl IntoIterator<Item = &'a Psbt>,
+) -> Vec<OutPoint> {
+    psbts
+        .into_iter()
+        .flat_map(|psbt| psbt.unsigned_tx.input.iter())
+        .map(|input| input.previous_output)
+        .collect()
 }
 
 struct AdminWalletKey {
@@ -1852,54 +2240,6 @@ fn check_admin_wallet_matches_signer(
     }
 
     Ok(())
-}
-
-fn check_change_output(deployment: &Deployment, psbt: &Psbt) -> Result<(), String> {
-    let output = &psbt.outputs[0];
-    for (key, (leaves, (fingerprint, path))) in &output.tap_key_origins {
-        if !leaves.is_empty() {
-            continue;
-        }
-
-        let parts = path.as_ref();
-
-        if parts.len() != 5 || parts[3] != (ChildNumber::Normal { index: 1 }) {
-            continue;
-        }
-
-        let ChildNumber::Normal { index } = parts[4] else {
-            continue;
-        };
-        for signer in deployment
-            .signers()
-            .iter()
-            .filter(|signer| signer.fingerprint() == *fingerprint)
-        {
-            let AdminWalletKey {
-                key: expected,
-                path: expected_path,
-            } = derive_admin_wallet_key(
-                signer,
-                deployment.network(),
-                KeychainKind::Internal,
-                index,
-            )?;
-
-            if *key == expected
-                && *path == expected_path
-                && psbt.unsigned_tx.output[0].script_pubkey
-                    == bitcoin::ScriptBuf::new_p2tr(
-                        &bitcoin::secp256k1::Secp256k1::new(),
-                        expected,
-                        None,
-                    )
-            {
-                return Ok(());
-            }
-        }
-    }
-
-    Err("Change is not a verified Admin Wallet change address".into())
 }
 
 // Both supported app versions use this threshold. In 2.5.1 it requires FULL display:
@@ -2074,7 +2414,8 @@ impl Identity {
 }
 
 impl PayoutAdminState {
-    /// Refresh before Send, including after restart. An unavailable coordinator fails closed.
+    /// Refresh before Send, including after restart: rebuilt from the local database, so it works
+    /// offline too.
     pub async fn refresh_own_pending_reservations(&self) -> Result<impl Drop + '_, String> {
         let mut state = self.inner.lock().await;
 
@@ -2089,20 +2430,11 @@ impl PayoutAdminState {
             return Ok(state);
         }
 
-        let coordinator_client = state.signed_in_coordinator()?;
-        let deployment = state
-            .deployment
-            .as_ref()
-            .ok_or("Load payout deployment before sending")?;
-        let pending: Vec<wire::PendingBlockPayoutsView> =
-            coordinator_client.request(wire::PENDING, None).await?;
-        let transactions = pending
-            .iter()
-            .map(|pending_payout| {
-                block_payouts_tx::import_psbt(deployment, &pending_payout.psbt)
-                    .map_err(|_| "A pending block payouts transaction from the coordinator does not match this machine's payout configuration.")
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        if state.deployment.is_none() {
+            return Err("Load payout deployment before sending".into());
+        }
+
+        let transactions: Vec<Psbt> = state.live_psbts(SystemTime::now()).cloned().collect();
         let wallet_service = self.wallet.current().ok_or("Connect Admin Wallet first")?;
         let wallet = wallet_service.wallet.lock().await;
         for txid in &state.own_pending_txids {
@@ -2110,12 +2442,9 @@ impl PayoutAdminState {
         }
         state.own_pending_txids.clear();
         for psbt in transactions {
-            if !psbt.inputs.iter().any(|input| {
-                input
-                    .witness_utxo
-                    .as_ref()
-                    .is_some_and(|output| wallet.is_mine(output.script_pubkey.clone()))
-            }) {
+            // Only what this admin authorized here keeps its coins reserved; an unsigned
+            // proposal that names this wallet's coins does not.
+            if !has_own_fee_signature(&psbt, |script| wallet.is_mine(script.clone())) {
                 continue;
             }
 
@@ -2233,7 +2562,7 @@ fn to_bip137_base64(bytes: &[u8]) -> Result<String, String> {
 mod tests {
     use super::*;
     use bitcoin::hashes::Hash;
-    use payout_admin_core::test_support::{change, fee_coin, Fixture};
+    use payout_admin_core::test_support::{change, fee_coin, sign_as, sign_fee, Fixture};
 
     #[test]
     fn coordinator_origin_accepts_the_app_coordinator_url() {
@@ -2253,6 +2582,25 @@ mod tests {
             "https://u:p@example.com",
         ] {
             assert!(Coordinator::new(url).is_err());
+        }
+    }
+
+    #[test]
+    fn only_an_invalid_bundle_answer_is_a_refusal() {
+        use reqwest::StatusCode;
+
+        for status in [StatusCode::BAD_REQUEST, StatusCode::CONFLICT] {
+            assert!(is_refusal(status));
+        }
+
+        // A timeout, rate limit, missing route or server failure keeps the bundle queued.
+        for status in [
+            StatusCode::REQUEST_TIMEOUT,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::NOT_FOUND,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert!(!is_refusal(status));
         }
     }
 
@@ -2348,9 +2696,12 @@ mod tests {
         inner.ready_for_bundling = Some((VerificationId::new(), Vec::new()));
         inner.last_bundle = Some((BundleId::new(), HashMap::new()));
 
+        inner.dialog_bundle = Some(bundle::BundleId::from_txids([]));
+
         inner.sign_out();
 
-        assert!(inner.signed_in_coordinator().is_err());
+        assert!(inner.coordinator.is_none());
+        assert!(inner.dialog_bundle.is_none());
         assert!(inner.open_reviews.is_empty());
         assert!(inner.ready_for_bundling.is_none());
         assert!(inner.last_bundle.is_none());
@@ -2367,49 +2718,22 @@ mod tests {
     }
 
     #[test]
-    fn only_failures_that_can_go_away_are_checked_again() {
-        let now = Instant::now();
-        let later = now.checked_add(REPORT_RECHECK_DELAY).unwrap();
-        let rejected = CheckedReport {
-            result: Err(ReportFailure::Wrong(
-                "Unsupported false-claim report version 1".into(),
-            )),
-            retry_after: None,
-        };
-        let unreachable = CheckedReport {
-            result: Err(ReportFailure::Waiting("Electrum unreachable".into())),
-            retry_after: Some(later),
-        };
-        assert!(CheckedReport::is_due(None, now));
-        assert!(!CheckedReport::is_due(Some(&rejected), later));
-        assert!(!CheckedReport::is_due(Some(&unreachable), now));
-        assert!(CheckedReport::is_due(Some(&unreachable), later));
-    }
-
-    #[test]
-    fn pending_report_reasons_keep_chain_errors_and_explain_wrong_or_waiting() {
-        const WRONG: &str =
-            "The stored false-claim report is wrong. Verify with your own false-claim report.";
-        const WAITING: &str = "Your Electrum server may be behind. Checking again in 60 seconds.";
+    fn chain_report_failures_tell_wrong_from_waiting() {
         const CHAIN_ERROR: &str = "Contest abc: The contest must have exactly one input.";
 
-        assert_eq!(
-            ReportFailure::Wrong("invalid JSON".into()).pending_reason(),
-            WRONG
-        );
-        assert_eq!(
-            ReportFailure::from_chain(report::INPUT_MISMATCH.into()).pending_reason(),
-            WRONG
-        );
+        assert!(matches!(
+            ReportFailure::from_chain(report::INPUT_MISMATCH.into()),
+            ReportFailure::Wrong(_)
+        ));
 
         for reason in [
             "Your Electrum server does not know the contest transaction abc.",
             "Contest abc: The ack transaction def is not mined yet.",
         ] {
-            assert_eq!(
-                ReportFailure::from_chain(reason.into()).pending_reason(),
-                format!("{WAITING} {reason}")
-            );
+            assert!(matches!(
+                ReportFailure::from_chain(reason.into()),
+                ReportFailure::Waiting(_)
+            ));
         }
 
         // A message produced by the core itself, so a reworded core message fails this test.
@@ -2421,52 +2745,162 @@ mod tests {
                 report::claim_outpoint(&HashMap::new(), contest)
             })
             .unwrap_err();
+        assert!(matches!(
+            ReportFailure::from_chain(unknown),
+            ReportFailure::Waiting(_)
+        ));
         assert_eq!(
-            ReportFailure::from_chain(unknown.clone()).pending_reason(),
-            format!("{WAITING} {unknown}")
-        );
-
-        assert_eq!(
-            ReportFailure::Waiting("connection refused".into()).pending_reason(),
-            format!("{WAITING} connection refused")
-        );
-        assert_eq!(
-            ReportFailure::from_chain(CHAIN_ERROR.into()).pending_reason(),
+            String::from(ReportFailure::from_chain(CHAIN_ERROR.into())),
             CHAIN_ERROR
         );
     }
 
     #[test]
-    fn pending_review_requires_verification_of_the_current_report() {
-        let mut session = SessionState::default();
-        let fixture = payout_admin_core::test_support::Fixture::new(3, 2);
-        let report = fixture.game(&fixture.deployment(), 0).report();
-        let txid = report.counterproof_ack_txid();
-        let text = serde_json::to_string(&report).unwrap();
-        let report = CoveredReport {
-            report,
-            inputs: Vec::new(),
+    fn the_first_confirmation_in_the_dialog_keeps_every_psbt_the_dialog_built() {
+        let fixture = Fixture::new(3, 2);
+        let deployment = fixture.deployment();
+        let psbt_for = |variant: u32, coin: &block_payouts_tx::FeeInput| {
+            block_payouts_tx::build_psbt(
+                &deployment,
+                &[block_payouts_tx::ConnectorRef::new(
+                    fixture.game(&deployment, variant).claim_txid(),
+                )],
+                std::slice::from_ref(coin),
+                &change(&fixture, 49_000),
+            )
+            .unwrap()
         };
+        let coins = [
+            fee_coin(&fixture, 0, 0, 50_000),
+            fee_coin(&fixture, 0, 1, 50_000),
+            fee_coin(&fixture, 0, 2, 50_000),
+        ];
+        let built = vec![psbt_for(0, &coins[0]), psbt_for(1, &coins[1])];
+        let mut chain: HashMap<OutPoint, TxOut> = built
+            .iter()
+            .flat_map(|psbt| {
+                psbt.unsigned_tx
+                    .input
+                    .iter()
+                    .zip(&psbt.inputs)
+                    .map(|(input, metadata)| {
+                        (
+                            input.previous_output,
+                            metadata.witness_utxo.clone().unwrap(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let now = SystemTime::now();
+        let created = Bundle::create(&deployment, now, built.clone(), &mut chain).unwrap();
+        let mut state = SessionState::default();
+
+        // The first confirmation reaches quorum on the first PSBT.
+        let mut first = built[0].clone();
+        sign_as(&fixture, &deployment, &mut first, 0);
+        sign_as(&fixture, &deployment, &mut first, 1);
+        sign_fee(&fixture, &mut first, &coins[0], 0);
+        assert!(
+            0 < state
+                .add_dialog_signature(&deployment, Some(created), &first, now)
+                .unwrap()
+        );
+        let bundle_id = state.dialog_bundle.unwrap();
+
+        // The unsigned sibling stays in the bundle, and the complete PSBT is broadcast on the next
+        // refresh, before the dialog closes.
+        let refresh = state.database.refresh(&deployment, now, &BTreeMap::new());
+        assert_eq!(refresh.pending.len(), 1);
+        assert_eq!(refresh.pending[0].id, bundle_id);
+        assert_eq!(refresh.pending[0].psbts.len(), 2);
+        let due: Vec<Txid> = state
+            .database
+            .broadcast_due(&refresh)
+            .into_iter()
+            .map(|(txid, _)| txid)
+            .collect();
+        assert_eq!(due, vec![first.unsigned_tx.compute_txid()]);
+
+        // A later confirmation goes into the same bundle at once.
+        let mut second = built[1].clone();
+        sign_as(&fixture, &deployment, &mut second, 0);
         assert_eq!(
-            String::from(session.verified_report(txid, None).unwrap_err()),
-            "No false-claim report"
+            state
+                .add_dialog_signature(&deployment, None, &second, now)
+                .unwrap(),
+            1
         );
-        assert!(session.verified_report(txid, Some(&text)).is_err());
-        session.checked_reports.insert(
-            (txid, text.clone()),
-            CheckedReport {
-                result: Ok(report.clone()),
-                retry_after: None,
-            },
-        );
-        assert_eq!(session.verified_report(txid, Some(&text)).unwrap(), report);
-        assert!(session
-            .verified_report(txid, Some(&String::from("different report")))
+        assert_eq!(state.dialog_bundle, Some(bundle_id));
+
+        // A transaction outside the dialog's bundle is refused.
+        let mut foreign = psbt_for(2, &coins[2]);
+        sign_as(&fixture, &deployment, &mut foreign, 0);
+        assert!(state
+            .add_dialog_signature(&deployment, None, &foreign, now)
             .is_err());
-        session.manual_reports.insert(txid, report.clone());
-        assert_eq!(session.verified_report(txid, None).unwrap(), report);
-        session.sign_out();
-        assert!(session.verified_report(txid, Some(&text)).is_err());
+    }
+
+    #[test]
+    fn a_shared_fee_coin_is_no_refusal_and_only_signed_psbts_keep_reservations() {
+        let fixture = Fixture::new(3, 2);
+        let deployment = fixture.deployment();
+        let coin = fee_coin(&fixture, 0, 0, 50_000);
+        let build = |variant: u32| {
+            block_payouts_tx::build_psbt(
+                &deployment,
+                &[block_payouts_tx::ConnectorRef::new(
+                    fixture.game(&deployment, variant).claim_txid(),
+                )],
+                std::slice::from_ref(&coin),
+                &change(&fixture, 49_000),
+            )
+            .unwrap()
+        };
+        let mut signed = build(0);
+        sign_fee(&fixture, &mut signed, &coin, 0);
+        let competing = build(1);
+        let wallet_coin = coin.txout().script_pubkey;
+        let is_mine = |script: &bitcoin::ScriptBuf| *script == wallet_coin;
+        assert!(has_own_fee_signature(&signed, is_mine));
+        assert!(!has_own_fee_signature(&competing, is_mine));
+
+        // The coin is reserved by this admin's signed PSBT: the competing one may still be signed.
+        let reserved = vec![coin.outpoint()];
+        assert!(reservations_blocking_fee_coins(reserved.clone(), [&signed]).is_empty());
+        // A coin reserved by an Admin Wallet send blocks it.
+        assert_eq!(
+            reservations_blocking_fee_coins(reserved, []),
+            HashSet::from([coin.outpoint()])
+        );
+    }
+
+    #[test]
+    fn signing_a_pending_psbt_rechecks_the_false_claim_reports_that_verified_it() {
+        let fixture = Fixture::new(3, 2);
+        let deployment = fixture.deployment();
+        let game = fixture.game(&deployment, 0);
+        let reports = [game.report()];
+        let valid = report::verify_reports(&deployment, &reports, &game.lookup(), &HashMap::new());
+        let claim = valid[0].new_claim_admin_payout_outpoint().unwrap();
+        assert!(check_pending_verdicts(&valid, &[claim]).is_ok());
+
+        // A shallow reorganization takes the contest out of its block; the claim stays unspent.
+        let contest = game.report().contest_txids()[0];
+        let mut reorganized = game.lookup();
+        let unmined = MinedTx::new(reorganized[&contest].tx().clone(), None);
+        reorganized.insert(contest, unmined);
+        let stale = report::verify_reports(&deployment, &reports, &reorganized, &HashMap::new());
+        assert!(check_pending_verdicts(&stale, &[claim]).is_err());
+
+        let spent_connector: HashMap<_, _> = [(claim, ConnectorState::SpentConfirmed)].into();
+        let spent = report::verify_reports(&deployment, &reports, &game.lookup(), &spent_connector);
+        assert!(check_pending_verdicts(&spent, &[claim]).is_err());
+
+        // The reports must cover every claim input.
+        let other_claim = OutPoint::new(Txid::from_byte_array([3; 32]), 1);
+        assert!(check_pending_verdicts(&valid, &[claim, other_claim]).is_err());
+        assert!(check_pending_verdicts(&valid, &[]).is_err());
     }
 
     #[test]
@@ -2483,7 +2917,7 @@ mod tests {
             &change(&fixture, 49_000),
         )
         .unwrap();
-        check_change_output(&deployment, &psbt).unwrap();
+        block_payouts_tx::check_change_output(&deployment, &psbt).unwrap();
         assert!(has_unsigned_own_fee_inputs(&deployment, &deployment.signers()[0], &psbt).unwrap());
         assert!(
             !has_unsigned_own_fee_inputs(&deployment, &deployment.signers()[1], &psbt).unwrap()
@@ -2500,7 +2934,7 @@ mod tests {
         misleading.unsigned_tx.output[0].script_pubkey =
             bitcoin::ScriptBuf::new_p2tr(&bitcoin::secp256k1::Secp256k1::new(), key, None);
         misleading.outputs[0].tap_internal_key = Some(key);
-        check_change_output(&deployment, &misleading).unwrap();
+        block_payouts_tx::check_change_output(&deployment, &misleading).unwrap();
         assert!(
             !has_unsigned_own_fee_inputs(&deployment, &deployment.signers()[0], &misleading)
                 .unwrap()
@@ -2520,22 +2954,7 @@ mod tests {
             !has_unsigned_own_fee_inputs(&deployment, &deployment.signers()[0], &misleading)
                 .unwrap()
         );
-        let pending = wire::PendingBlockPayoutsView {
-            txid: psbt.unsigned_tx.compute_txid(),
-            psbt: psbt.to_string(),
-            report: None,
-            expires_at: SystemTime::now()
-                .checked_add(Duration::from_secs(1))
-                .unwrap(),
-            claim_input_count: 1,
-            admins_signed: 0,
-            added: 0,
-            signatures_needed: 2,
-            signed_by: vec![],
-            duplicate_outpoints: vec![],
-            broadcast_error: None,
-        };
-        let blocked = inputs_of_pending_block_payouts_txs(&deployment, &[pending]).unwrap();
+        let blocked = inputs_of_pending_block_payouts_txs([&psbt]);
         assert_eq!(
             blocked,
             psbt.unsigned_tx
@@ -2622,7 +3041,7 @@ mod tests {
                 || screen_line.starts_with("Account name:")));
         let mut foreign = psbt.clone();
         foreign.outputs[0].tap_key_origins.clear();
-        assert!(check_change_output(&deployment, &foreign).is_err());
+        assert!(block_payouts_tx::check_change_output(&deployment, &foreign).is_err());
         assert!((device::LedgerApp {
             name: "Bitcoin Test".into(),
             version: (2, 4, 5)
@@ -2630,62 +3049,6 @@ mod tests {
         .check_supported(Network::Regtest)
         .is_err());
         assert!(identity.app.check_supported(Network::Bitcoin).is_err());
-    }
-
-    #[test]
-    fn electrum_mempool_conflict_does_not_expire_a_connector() {
-        use std::io::{BufRead, BufReader, Write};
-        for height in [0, 120] {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let url = format!("tcp://{}", listener.local_addr().unwrap());
-            let outpoint = OutPoint {
-                txid: Txid::from_byte_array([8; 32]),
-                vout: 1,
-            };
-            let transaction = Transaction {
-                version: bitcoin::transaction::Version(3),
-                lock_time: bitcoin::absolute::LockTime::ZERO,
-                input: vec![bitcoin::TxIn {
-                    previous_output: outpoint,
-                    ..Default::default()
-                }],
-                output: vec![],
-            };
-            let server = std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                loop {
-                    let mut line = String::new();
-
-                    if reader.read_line(&mut line).unwrap() == 0 {
-                        break;
-                    }
-
-                    let request: Value = serde_json::from_str(&line).unwrap();
-                    let response = match request["method"].as_str().unwrap() {
-                        "server.version" => json!(["fixture", "1.4"]),
-                        "blockchain.scripthash.listunspent" => json!([]),
-                        "blockchain.scripthash.get_history" => {
-                            json!([{"tx_hash":transaction.compute_txid().to_string(),"height":height}])
-                        }
-                        "blockchain.transaction.get" => {
-                            json!(bitcoin::consensus::encode::serialize_hex(&transaction))
-                        }
-                        other => panic!("unexpected Electrum method {other}"),
-                    };
-                    writeln!(stream, "{}", json!({"id":request["id"],"result":response})).unwrap();
-                }
-            });
-            let electrum = bdk_electrum::electrum_client::Client::new(&url).unwrap();
-            assert_eq!(
-                SpendCheck::default()
-                    .is_spent_in_block(&electrum, outpoint, &bitcoin::ScriptBuf::new())
-                    .unwrap(),
-                height > 0
-            );
-            drop(electrum);
-            server.join().unwrap();
-        }
     }
 
     #[test]

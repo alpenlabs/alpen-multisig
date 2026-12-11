@@ -28,6 +28,8 @@ The Rust toolchain is pinned in [`rust-toolchain.toml`](../../rust-toolchain.tom
 
 ### Orchestrator
 
+> Outdated: since the payout admin local database, the coordinator uses `PAYOUT_ELECTRUM_URL` only to check bundle inputs and confirmations; it no longer broadcasts block payouts transactions. See [the payout admin local database spec](../specs/payout-admin-local-database.md).
+
 | Variable | Required | Mainnet value |
 |----------|----------|---------------|
 | `DATABASE_URL` | Yes | `postgres://<user>:<pass>@<db-host>:5432/<db>?sslmode=require` |
@@ -78,6 +80,8 @@ SERVER_HOST=0.0.0.0
 ```
 
 ### PostgreSQL
+
+> Outdated: since the payout admin local database, the orchestrator stores Admin Block Payout bundles (`payout_admin_bundles`) and the Past list (`payout_admin_past`); the old `payout_admin_records` table is dropped. See [the payout admin local database spec](../specs/payout-admin-local-database.md).
 
 No special settings. Create a database and a user that owns it, then pass them in `DATABASE_URL`. The orchestrator stores both governance proposals and Admin Block Payout records there.
 
