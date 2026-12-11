@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/button'
 import { useCreateBlockPayouts } from '../hooks/use-create-block-payouts'
 import type { PayoutAdminHook } from '../hooks/use-payout-admin'
@@ -11,18 +11,28 @@ function sats(value: number): string {
 	return `${value.toLocaleString('en-US')} sats`
 }
 
-/** The Block payouts page: paste false-claim reports, check the fee, then confirm each transaction on the Ledger. */
+/**
+ * The Block payouts page: paste false-claim reports, check the fee, then confirm each transaction on the Ledger.
+ * The first confirmation creates one bundle with every transaction on the page and fixes the fee rate and the claims;
+ * each signature goes into the bundle at once. Closing without a confirmed transaction creates nothing.
+ */
 export function CreateBlockPayouts({ hook }: { hook: PayoutAdminHook }) {
-	const form = useCreateBlockPayouts()
+	const initial = hook.activeModal?.kind === 'create' ? hook.activeModal.initial : undefined
+	const form = useCreateBlockPayouts(initial)
 	const [registrationAttempts, setRegistrationAttempts] = useState(0)
 	const { reports, transactions, confirmedCount } = form
 	const { finishCreate, busy } = hook
 	const allConfirmed = 0 < confirmedCount && form.bundle !== null && transactions.length === 0
+	// Finishes by itself once; if that fails, the error stays and "Done" tries again.
+	const finished = useRef(false)
 
-	// Nothing is left to confirm: go back to the pending list, where the new transactions wait for signatures.
+	// Nothing is left to confirm: go back to the pending list, where the new bundle waits for signatures.
 	useEffect(() => {
-		if (allConfirmed && !busy) finishCreate(confirmedCount)
-	}, [allConfirmed, busy, confirmedCount, finishCreate])
+		if (!allConfirmed || busy || finished.current) return
+
+		finished.current = true
+		void finishCreate()
+	}, [allConfirmed, busy, finishCreate])
 
 	const valid = reports?.reports.filter((report) => report.verdict === 'valid').length ?? 0
 	const excluded = reports?.reports.filter((report) => report.verdict !== 'valid') ?? []
@@ -33,7 +43,7 @@ export function CreateBlockPayouts({ hook }: { hook: PayoutAdminHook }) {
 		<section className="mx-auto w-full max-w-200 rounded-xl border border-[#e5e7eb] bg-white p-6">
 			<div className="flex items-center justify-between gap-4">
 				<h1 className="m-0 font-display text-display-md font-normal text-[#0a0a0a]">Block payouts</h1>
-				<Button size="sm" variant="secondary" onClick={hook.closeModal}>
+				<Button size="sm" variant="secondary" onClick={() => void finishCreate()}>
 					{confirmedCount === 0 ? 'Cancel' : 'Done'}
 				</Button>
 			</div>
@@ -50,13 +60,15 @@ export function CreateBlockPayouts({ hook }: { hook: PayoutAdminHook }) {
 				placeholder="Paste one or more false-claim report JSONs"
 				value={form.text}
 				onChange={(event) => form.setText(event.target.value)}
+				// The confirmed transactions belong to these reports.
+				readOnly={0 < confirmedCount}
 				spellCheck={false}
 			/>
 			<div className="mt-2 flex flex-wrap items-center gap-3">
 				<Button
 					size="sm"
 					variant={reports ? 'secondary' : 'primary'}
-					disabled={!form.text.trim()}
+					disabled={!form.text.trim() || 0 < confirmedCount}
 					onClick={() => void hook.run(form.verify, 'Verifying reports…')}
 				>
 					Verify reports
@@ -78,6 +90,9 @@ export function CreateBlockPayouts({ hook }: { hook: PayoutAdminHook }) {
 					</span>
 				)}
 			</div>
+			{initial && (
+				<p className="m-0 mt-2 text-body-sm text-[#6b7280]">Claims that a pending bundle already holds are left out.</p>
+			)}
 			{0 < excluded.length + unreadable.length && (
 				<Alert kind="warning">
 					<p className="m-0 font-semibold">Not included</p>
@@ -116,6 +131,8 @@ export function CreateBlockPayouts({ hook }: { hook: PayoutAdminHook }) {
 								className="w-24 rounded-lg border border-[#e5e7eb] px-3 py-1.5 outline-none focus:border-[#0a0a0a]"
 								value={form.fee}
 								onChange={(event) => form.setFee(event.target.value)}
+								// The bundle exists since the first confirmation; its transactions no longer change.
+								disabled={0 < confirmedCount}
 							/>
 						</label>
 						{form.previewing && <Working label="Updating the fee preview…" />}
@@ -138,8 +155,8 @@ export function CreateBlockPayouts({ hook }: { hook: PayoutAdminHook }) {
 					{0 < confirmedCount && (
 						<Alert kind="success">
 							{confirmedCount === 1
-								? '1 block payouts transaction was created with your signature.'
-								: `${confirmedCount} block payouts transactions were created with your signature.`}
+								? 'You signed 1 block payouts transaction. Its bundle with every transaction of this page is in Pending.'
+								: `You signed ${confirmedCount} block payouts transactions. Their bundle with every transaction of this page is in Pending.`}
 						</Alert>
 					)}
 					{form.bundle && transactions.length === 0 && confirmedCount === 0 && (
@@ -170,13 +187,15 @@ export function CreateBlockPayouts({ hook }: { hook: PayoutAdminHook }) {
 								{tx.claims.map((claim) => (
 									<li key={claim.outpoint} className="py-0.5">
 										<span className="wrap-anywhere">{claim.outpoint}</span>{' '}
-										<button
-											type="button"
-											className="font-sans text-accent hover:text-accent-hover hover:underline"
-											onClick={() => void hook.run(() => form.remove(claim.outpoint), 'Updating the transactions…')}
-										>
-											Remove input
-										</button>
+										{confirmedCount === 0 && (
+											<button
+												type="button"
+												className="font-sans text-accent hover:text-accent-hover hover:underline"
+												onClick={() => void hook.run(() => form.remove(claim.outpoint), 'Updating the transactions…')}
+											>
+												Remove input
+											</button>
+										)}
 									</li>
 								))}
 							</ol>

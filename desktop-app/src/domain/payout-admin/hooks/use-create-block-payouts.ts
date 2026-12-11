@@ -5,10 +5,11 @@ import { unwrap } from './use-payout-admin'
 
 const PREVIEW_DELAY_MS = 400
 
-export function useCreateBlockPayouts() {
-	const [text, setText] = useState('')
+/** `initial`: the reports of a verification on the Pending tab, already saved for bundling with the leftover claims. */
+export function useCreateBlockPayouts(initial?: { text: string; reports: api.PayoutReports }) {
+	const [text, setText] = useState(initial?.text ?? '')
 	const [fee, setFee] = useState('1.0')
-	const [reports, setReports] = useState<api.PayoutReports | null>(null)
+	const [reports, setReports] = useState<api.PayoutReports | null>(initial?.reports ?? null)
 	const [bundle, setBundle] = useState<api.PayoutBundle | null>(null)
 	const [removed, setRemoved] = useState<string[]>([])
 	const [confirmed, setConfirmed] = useState<string[]>([])
@@ -52,6 +53,15 @@ export function useCreateBlockPayouts() {
 			if (request === latest.current) setPreviewing(false)
 		}
 	}
+
+	// Opened with leftover claims: show their transactions at once.
+	const started = useRef(false)
+	useEffect(() => {
+		if (started.current || !initial) return
+
+		started.current = true
+		void preview(rate)
+	})
 
 	return {
 		text,

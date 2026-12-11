@@ -1,16 +1,17 @@
+import { useRef } from 'react'
 import { Button } from '@/components/button'
 import type { PayoutAdminHook, Tab } from '../hooks/use-payout-admin'
 import { PendingTransactionsList } from './pending-transactions-list'
 import { PastTransactionsList } from './past-transactions-list'
 import { PasteSignaturesModal } from './paste-signatures-modal'
 import { CreateBlockPayouts } from './create-block-payouts'
-import { ImportPsbtModal } from './import-psbt-modal'
+import { VerifyReportsModal } from './verify-reports-modal'
 import { Alert } from './payout-ui'
 
 export function PayoutAdminDashboard({ hook }: { hook: PayoutAdminHook }) {
 	const {
 		activeTab,
-		pendingTxs,
+		pendingBundles,
 		pastTxs,
 		hasConflicts,
 		activeModal,
@@ -19,15 +20,13 @@ export function PayoutAdminDashboard({ hook }: { hook: PayoutAdminHook }) {
 		setActiveTab: onTabChange,
 		openPasteModal,
 		openCreateModal,
-		openImportModal,
 		closeModal,
 		handlePasteSignatures,
-		handleExport,
 		handleCopySignatures,
 		handleRebroadcast,
-		handleCopyRawTx,
 	} = hook
-	const pasteTxId = activeModal?.kind === 'paste' ? activeModal.txId : null
+	const bundleInput = useRef<HTMLInputElement>(null)
+	const paste = activeModal?.kind === 'paste' ? activeModal : null
 	const tabs: { id: Tab; label: string }[] = [
 		{ id: 'pending', label: 0 < toSign ? `Pending (${toSign} to sign)` : 'Pending' },
 		{ id: 'past', label: 'Past' },
@@ -60,8 +59,21 @@ export function PayoutAdminDashboard({ hook }: { hook: PayoutAdminHook }) {
 					Payout Admin
 				</h1>
 				<div className="flex shrink-0 items-center gap-2">
-					<Button size="sm" variant="secondary" onClick={openImportModal}>
-						Import PSBT
+					<input
+						ref={bundleInput}
+						type="file"
+						accept=".json,application/json"
+						className="hidden"
+						onChange={(event) => {
+							const file = event.target.files?.[0]
+
+							if (file) void hook.importBundle(file)
+
+							event.target.value = ''
+						}}
+					/>
+					<Button size="sm" variant="secondary" onClick={() => bundleInput.current?.click()}>
+						Import bundle
 					</Button>
 					<Button size="sm" onClick={openCreateModal}>
 						<span aria-hidden="true">+</span>
@@ -75,7 +87,17 @@ export function PayoutAdminDashboard({ hook }: { hook: PayoutAdminHook }) {
 					{hook.error}
 				</Alert>
 			)}
-			{hook.stale && <Alert kind="warning">Pending and Past numbers are stale. The coordinator refresh failed.</Alert>}
+			{hook.stale && <Alert kind="warning">Pending and Past are stale. The refresh failed.</Alert>}
+			{hook.syncError && <Alert kind="warning">Synchronization with the coordinator failed: {hook.syncError}</Alert>}
+			{0 < hook.refused.length && (
+				<Alert kind="warning">
+					<ul className="m-0 list-disc pl-5">
+						{hook.refused.map((reason) => (
+							<li key={reason}>{reason}</li>
+						))}
+					</ul>
+				</Alert>
+			)}
 
 			{/* Tabs */}
 			<div className="mb-4 flex gap-1 border-b border-[#e5e7eb]" role="tablist">
@@ -97,6 +119,13 @@ export function PayoutAdminDashboard({ hook }: { hook: PayoutAdminHook }) {
 				))}
 			</div>
 
+			{activeTab === 'pending' && (
+				<div className="mb-3 flex justify-end">
+					<Button size="sm" variant="secondary" onClick={hook.openVerifyModal}>
+						Verify false-claim reports
+					</Button>
+				</div>
+			)}
 			{activeTab === 'pending' && 0 < hook.hidden && (
 				<Alert kind="warning">
 					{hook.hidden} pending block payouts transaction(s) do not match your payout configuration and are hidden.
@@ -105,7 +134,7 @@ export function PayoutAdminDashboard({ hook }: { hook: PayoutAdminHook }) {
 			{/* Tab content */}
 			{activeTab === 'pending' ? (
 				<PendingTransactionsList
-					txs={pendingTxs}
+					bundles={pendingBundles}
 					hasConflicts={hasConflicts}
 					signingProps={{
 						handleError: hook.handleError,
@@ -113,40 +142,29 @@ export function PayoutAdminDashboard({ hook }: { hook: PayoutAdminHook }) {
 						signingTransaction: hook.signingTransaction,
 						onSign: hook.signPending,
 					}}
-					onVerify={hook.openVerifyModal}
-					onRetry={hook.handleRetry}
 					onPasteSignatures={openPasteModal}
-					onExport={handleExport}
 					onCopySignatures={handleCopySignatures}
+					onExportTransaction={hook.exportTransaction}
+					onRebroadcast={handleRebroadcast}
+					onExportBundle={hook.exportBundle}
 				/>
 			) : (
-				<PastTransactionsList txs={pastTxs} onRebroadcast={handleRebroadcast} onCopyRawTx={handleCopyRawTx} />
+				<PastTransactionsList txs={pastTxs} />
 			)}
 
 			{/* Modals */}
 
-			{activeModal?.kind === 'paste' && pasteTxId && (
+			{paste && (
 				<PasteSignaturesModal
-					txId={pasteTxId}
+					txId={paste.txId}
 					error={hook.error}
-					onSubmit={handlePasteSignatures}
+					onSubmit={(txId, text) => handlePasteSignatures(paste.bundleId, txId, text)}
 					onClose={closeModal}
 				/>
 			)}
 
 			{activeModal?.kind === 'verify' && (
-				<ImportPsbtModal
-					// One dialog per transaction, so a "Verified" message never carries over to another one.
-					key={activeModal.txId}
-					verifyReport
-					error={hook.error}
-					onImport={(text) => hook.handleVerify(activeModal.txId, text)}
-					onClose={closeModal}
-				/>
-			)}
-
-			{activeModal?.kind === 'import' && (
-				<ImportPsbtModal error={hook.error} onImport={hook.handleImport} onClose={closeModal} />
+				<VerifyReportsModal error={hook.error} onVerify={hook.handleVerifyReports} onClose={closeModal} />
 			)}
 
 			{toastBox}
