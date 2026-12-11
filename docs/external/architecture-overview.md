@@ -26,6 +26,8 @@ The four SPS-65 authorities each have a signer set, threshold and sequence numbe
 
 ### 1. Orchestrator Backend
 
+> Outdated: since the payout admin local database, the coordinator only signs payout admins in, stores block payouts bundles and the Past list, and deletes ended bundles; it no longer broadcasts block payouts transactions. See [the payout admin local database spec](../specs/payout-admin-local-database.md).
+
 **Role:** Off-chain coordination service only. It does NOT enforce protocol validity rules — that is the ASM's job.
 
 **Allowed:**
@@ -97,6 +99,8 @@ The desktop submits the commit and reveal together when package submission is av
 All states are visible only to signers of the proposal's authority. [Proposal lifecycle states](./proposal-lifecycle-states.md) shows what each state looks like in the app.
 
 ### 2. Desktop Application
+
+> Outdated: since the payout admin local database, the payout admin screens keep pending bundles and Past in the app's memory, broadcast fully signed block payouts transactions themselves and also work without the coordinator. See [the payout admin local database spec](../specs/payout-admin-local-database.md).
 
 **Tauri Shell:** Rust process managing IPC commands, signing operations, and system-level operations. Key material stays in the Rust/device boundary; the React frontend receives only non-secret response fields.
 

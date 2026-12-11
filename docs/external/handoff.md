@@ -12,6 +12,8 @@ Strata Multisig is handed over at release **v0.5.0-rc.1**. It lets authorized si
 
 ## 2. Scope and limitations
 
+> Outdated: since the payout admin local database, the coordinator no longer combines signatures into a broadcast; it stores block payouts bundles and the Past list, and the desktop app broadcasts. See [the payout admin local database spec](../specs/payout-admin-local-database.md).
+
 The full governance proposal lifecycle is covered for four authorities: Alpen Admin, Strata Admin, Sequencer Manager and Security Council. Admin Block Payout is a separate Bitcoin flow. Signers verify a false-claim report and use Ledger to sign a block payouts transaction. The coordinator loads `signers.toml`, combines signatures and broadcasts the completed transaction through Electrum. See the [Admin Block Payout guide](../payout-admin/guide.md).
 
 **Covered**
@@ -33,6 +35,8 @@ The full governance proposal lifecycle is covered for four authorities: Alpen Ad
   - Other HWI devices (BitBox02, Coldcard, Jade) are not integrated.
 
 ## 3. System overview and repo map
+
+> Outdated: since the payout admin local database, the backend no longer broadcasts for Admin Block Payout; the desktop app does. See [the payout admin local database spec](../specs/payout-admin-local-database.md).
 
 Signing happens on each signer's desktop, with keys on a hardware wallet. For governance, the backend verifies and collects signatures and tracks the commit/reveal pair. For Admin Block Payout, it also broadcasts. Bitcoin Core, the ASM runner and Electrum already exist and are not part of this delivery.
 
