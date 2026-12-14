@@ -36,7 +36,8 @@ export type PayoutDeployment = z.infer<typeof deploymentSchema>
 
 const pendingSchema = z.object({
 	txid: z.string(),
-	claimInputs: z.array(z.string()),
+	// Each claim input, and whether false-claim reports checked by this app cover it.
+	claimInputs: z.array(z.object({ outpoint: z.string(), verified: z.boolean() })),
 	claimInputCount: count,
 	adminsSigned: count,
 	signaturesNeeded: count,

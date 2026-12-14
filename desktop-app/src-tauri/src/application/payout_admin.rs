@@ -1399,7 +1399,10 @@ impl PayoutAdminState {
                             .analysis
                             .connector_inputs()
                             .iter()
-                            .map(|input| input.admin_payout_outpoint())
+                            .zip(&psbt.claims_verified)
+                            .map(|(input, verified)| {
+                                json!({"outpoint":input.admin_payout_outpoint(),"verified":verified})
+                            })
                             .collect();
                         let signed_by: Vec<_> = psbt
                             .analysis

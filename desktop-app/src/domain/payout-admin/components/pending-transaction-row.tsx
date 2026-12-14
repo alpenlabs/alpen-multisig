@@ -4,7 +4,7 @@ import { Button } from '@/components/button'
 import { CopyButton } from '@/components/copy-button'
 import type { PendingBlockPayoutsTx } from '../model/payout-admin.types'
 import { Alert, KeyValue } from './payout-ui'
-import { canSign as signable, truncate } from '../model/payout-mapping'
+import { canSign as signable, truncate, verificationLabel } from '../model/payout-mapping'
 
 type Props = {
 	tx: PendingBlockPayoutsTx
@@ -19,7 +19,7 @@ type Props = {
 }
 
 /** Column widths shared by the header and every row of a bundle in the pending list. */
-export const PENDING_COLUMNS = 'grid grid-cols-[6rem_minmax(0,1fr)_4.5rem_5.5rem_9.5rem] items-center gap-x-4'
+export const PENDING_COLUMNS = 'grid grid-cols-[7.5rem_minmax(0,1fr)_4.5rem_5.5rem_9.5rem] items-center gap-x-4'
 
 export function PendingTransactionRow({
 	tx,
@@ -41,7 +41,7 @@ export function PendingTransactionRow({
 		<div className={`border-t border-[#f3f4f6] first:border-t-0 ${tx.verified ? '' : 'bg-danger-surface'}`}>
 			<div className={`${PENDING_COLUMNS} px-5 py-2.5 text-body-sm text-[#0a0a0a]`}>
 				<span className={tx.verified ? 'font-medium text-[#059669]' : 'font-medium text-danger-deep'}>
-					{tx.verified ? 'Verified' : 'Not verified'}
+					{verificationLabel(tx)}
 				</span>
 				<span className="flex min-w-0 items-center gap-1">
 					<span title={tx.id} className="truncate font-mono font-medium">
@@ -103,6 +103,9 @@ export function PendingTransactionRow({
 						{tx.inputs.map((input) => (
 							<li key={input.outpoint} className="py-0.5">
 								<span className="wrap-anywhere">{input.outpoint}</span>
+								<span className={`ml-2 font-sans ${input.verified ? 'text-[#059669]' : 'text-danger-deep'}`}>
+									{input.verified ? 'Verified' : 'Unverified'}
+								</span>
 								{input.isConflicting && (
 									<span className="block font-sans text-emphasis">⚠ Also in another pending transaction</span>
 								)}

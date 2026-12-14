@@ -246,16 +246,13 @@ export function usePayoutAdmin() {
 			setActiveModal({ kind: 'verify' })
 		},
 
-		// Claims of the pasted reports that no pending bundle holds open the Block payouts page with them.
+		// Claims of the pasted reports that no pending bundle holds: the dialog offers the Block payouts page with them.
 		handleVerifyReports: async (text: string): Promise<api.PayoutPendingReports | null> => {
 			let result: api.PayoutPendingReports | null = null
 			await run(
 				async () => {
 					const verified = await unwrap(api.payoutVerifyPendingReports(text))
 					result = verified
-
-					if (0 < verified.leftovers.length) setActiveModal({ kind: 'create', initial: { text, reports: verified } })
-
 					await refresh()
 				},
 				'Verifying the false-claim reports…',
@@ -274,6 +271,12 @@ export function usePayoutAdmin() {
 		openCreateModal: () => {
 			setError(null)
 			setActiveModal({ kind: 'create' })
+		},
+
+		// "Block payouts" in the verify dialog: the Block payouts page with the leftover claims of that verification.
+		openLeftovers: (text: string, reports: api.PayoutPendingReports) => {
+			setError(null)
+			setActiveModal({ kind: 'create', initial: { text, reports } })
 		},
 
 		// Closes the Block payouts page. Its bundle exists since the first confirmation on the Ledger.

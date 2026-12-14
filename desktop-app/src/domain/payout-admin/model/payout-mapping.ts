@@ -9,6 +9,17 @@ export function canSign(tx: PendingBlockPayoutsTx): boolean {
 	return tx.broadcast === null && !tx.fullySigned && (!tx.signedByCurrentUser || tx.needsFeeSignature)
 }
 
+/** "Unverified" while no claim input is covered, "21/25 Verified" while some are, "Verified" once the transaction is. */
+export function verificationLabel(tx: PendingBlockPayoutsTx): string {
+	if (tx.verified) return 'Verified'
+
+	const verifiedInputs = tx.inputs.filter((input) => input.verified).length
+
+	if (verifiedInputs === 0) return 'Unverified'
+
+	return `${verifiedInputs}/${tx.inputs.length} Verified`
+}
+
 export function mapBundles(overview: api.PayoutOverview, key: string): PendingBundle[] {
 	const sharedClaims = new Set(
 		overview.sharedInputs.filter((shared) => shared.kind === 'claim').map((shared) => shared.outpoint),
@@ -21,7 +32,11 @@ export function mapBundles(overview: api.PayoutOverview, key: string): PendingBu
 		txs: bundle.pending.map((tx) => ({
 			id: tx.txid,
 			verified: tx.verified,
-			inputs: tx.claimInputs.map((outpoint) => ({ outpoint, isConflicting: sharedClaims.has(outpoint) })),
+			inputs: tx.claimInputs.map(({ outpoint, verified }) => ({
+				outpoint,
+				verified,
+				isConflicting: sharedClaims.has(outpoint),
+			})),
 			claimInputCount: tx.claimInputCount,
 			adminsSigned: tx.adminsSigned,
 			signaturesRequired: tx.signaturesNeeded,

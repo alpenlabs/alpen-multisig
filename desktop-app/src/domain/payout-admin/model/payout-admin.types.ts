@@ -1,6 +1,6 @@
 import type { PayoutReports } from '@/api/payout-admin'
 
-export type BlockPayoutsInput = { outpoint: string; isConflicting: boolean }
+export type BlockPayoutsInput = { outpoint: string; verified: boolean; isConflicting: boolean }
 
 export type PendingBlockPayoutsTx = {
 	id: string

@@ -67,6 +67,8 @@ pub(crate) struct PendingPsbt {
     pub txid: Txid,
     pub analysis: Analysis,
     pub verified: bool,
+    /// For each claim input, in input order: whether checked false-claim reports cover it.
+    pub claims_verified: Vec<bool>,
     pub fully_signed: bool,
     /// `None` until this app tried to broadcast it; then the error, if the attempt failed.
     pub broadcast: Option<Option<String>>,
@@ -484,6 +486,11 @@ impl LocalDatabase {
                     PsbtPlace::Pending { fully_signed } => psbts.push(PendingPsbt {
                         txid: *txid,
                         verified: self.verified.is_verified(analysis),
+                        claims_verified: analysis
+                            .connector_inputs()
+                            .iter()
+                            .map(|input| self.verified.covers(&input.admin_payout_outpoint()))
+                            .collect(),
                         fully_signed: *fully_signed,
                         broadcast: self.broadcasts.get(txid).map(|result| result.clone().err()),
                         analysis: analysis.clone(),
@@ -1196,21 +1203,24 @@ mod tests {
             .bundle_id;
         let now = setup.created_at;
         let pair = txid(&setup.pair);
+        // Whether the PSBT is verified, and for each claim input whether it is covered.
         let verified = |database: &mut LocalDatabase| {
-            database
+            let psbt = database
                 .refresh(&setup.deployment, now, &BTreeMap::new())
                 .pending[0]
                 .psbts
                 .iter()
                 .find(|psbt| psbt.txid == pair)
                 .unwrap()
-                .verified
+                .clone();
+
+            (psbt.verified, psbt.claims_verified)
         };
 
         assert!(database
             .signable(&setup.deployment, &bundle_id, &pair, now)
             .is_err());
-        assert!(!verified(&mut database));
+        assert_eq!(verified(&mut database), (false, vec![false, false]));
 
         assert_eq!(
             database.record_reports(&setup.valid_report(0)),
@@ -1219,7 +1229,7 @@ mod tests {
         assert!(database
             .signable(&setup.deployment, &bundle_id, &pair, now)
             .is_err());
-        assert!(!verified(&mut database));
+        assert_eq!(verified(&mut database), (false, vec![true, false]));
 
         database.record_reports(&setup.valid_report(1));
         let (psbt, _, reports) = database
@@ -1231,7 +1241,7 @@ mod tests {
             reports,
             vec![setup.games[0].report(), setup.games[1].report()]
         );
-        assert!(verified(&mut database));
+        assert_eq!(verified(&mut database), (true, vec![true, true]));
         assert!(database
             .signable(&setup.deployment, &bundle_id, &txid(&setup.single), now)
             .is_err());

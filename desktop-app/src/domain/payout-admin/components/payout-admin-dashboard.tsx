@@ -164,7 +164,12 @@ export function PayoutAdminDashboard({ hook }: { hook: PayoutAdminHook }) {
 			)}
 
 			{activeModal?.kind === 'verify' && (
-				<VerifyReportsModal error={hook.error} onVerify={hook.handleVerifyReports} onClose={closeModal} />
+				<VerifyReportsModal
+					error={hook.error}
+					onVerify={hook.handleVerifyReports}
+					onBlockPayouts={hook.openLeftovers}
+					onClose={closeModal}
+				/>
 			)}
 
 			{toastBox}

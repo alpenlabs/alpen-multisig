@@ -8,11 +8,13 @@ type Props = {
 	error: string | null
 	/** Resolves to the check result, or null when the check failed. */
 	onVerify: (text: string) => Promise<PayoutPendingReports | null>
+	/** Opens the Block payouts page with the claims that no pending bundle holds. */
+	onBlockPayouts: (text: string, result: PayoutPendingReports) => void
 	onClose: () => void
 }
 
 /** "Verify false-claim reports" on the Pending tab: one paste can verify transactions in several bundles. */
-export function VerifyReportsModal({ error, onVerify, onClose }: Props) {
+export function VerifyReportsModal({ error, onVerify, onBlockPayouts, onClose }: Props) {
 	const [text, setText] = useState('')
 	const [result, setResult] = useState<PayoutPendingReports | null>(null)
 	const valid = result?.reports.filter((report) => report.verdict === 'valid').length ?? 0
@@ -28,7 +30,7 @@ export function VerifyReportsModal({ error, onVerify, onClose }: Props) {
 			<h2 className="m-0 font-display text-display-sm font-normal text-[#0a0a0a]">Verify false-claim reports</h2>
 			<p className="m-0 mt-1 text-body-sm text-[#6b7280]">
 				Paste one or more false-claim reports. Every pending transaction whose claims they cover becomes verified.
-				Claims that no pending bundle holds open the Block payouts page.
+				Claims that no pending bundle holds can be blocked in a new bundle.
 			</p>
 			<textarea
 				aria-label="False-claim report JSONs"
@@ -70,11 +72,23 @@ export function VerifyReportsModal({ error, onVerify, onClose }: Props) {
 					)}
 				</Alert>
 			)}
+			{result && 0 < result.leftovers.length && (
+				<Alert kind="warning">
+					<p className="m-0 font-semibold">Imported reports found – new payouts to block.</p>
+				</Alert>
+			)}
 			<div className="mt-4 flex justify-end gap-2">
 				{result ? (
-					<Button size="sm" onClick={onClose}>
-						Close
-					</Button>
+					<>
+						<Button size="sm" variant={0 < result.leftovers.length ? 'secondary' : 'primary'} onClick={onClose}>
+							Close
+						</Button>
+						{0 < result.leftovers.length && (
+							<Button size="sm" onClick={() => onBlockPayouts(text, result)}>
+								Block payouts
+							</Button>
+						)}
+					</>
 				) : (
 					<>
 						<Button size="sm" variant="secondary" onClick={onClose}>

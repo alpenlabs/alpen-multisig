@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
-import { canSign, mapBundles, feeRateTenths } from '../model/payout-mapping'
+import { canSign, mapBundles, feeRateTenths, verificationLabel } from '../model/payout-mapping'
 
 const pending = {
 	txid: 'tx',
-	claimInputs: ['claim:1', 'second:1'],
+	claimInputs: [
+		{ outpoint: 'claim:1', verified: true },
+		{ outpoint: 'second:1', verified: false },
+	],
 	claimInputCount: 2,
 	adminsSigned: 1,
 	signaturesNeeded: 2,
@@ -20,7 +23,10 @@ const sample = {
 			bundleId: 'bundle',
 			createdAtUnixSeconds: 0,
 			expiresAtUnixSeconds: 90,
-			pending: [pending, { ...pending, txid: 'other', claimInputs: ['third:1'], broadcast: null }],
+			pending: [
+				pending,
+				{ ...pending, txid: 'other', claimInputs: [{ outpoint: 'third:1', verified: false }], broadcast: null },
+			],
 		},
 	],
 	past: [],
@@ -58,12 +64,15 @@ assert.equal(
 	true,
 )
 assert.deepEqual(
-	mapped.inputs.map((input) => [input.outpoint, input.isConflicting]),
+	mapped.inputs.map((input) => [input.outpoint, input.verified, input.isConflicting]),
 	[
-		['claim:1', true],
-		['second:1', false],
+		['claim:1', true, true],
+		['second:1', false, false],
 	],
 )
+assert.equal(verificationLabel(mapped), '1/2 Verified')
+assert.equal(verificationLabel(other), 'Unverified')
+assert.equal(verificationLabel({ ...mapped, verified: true }), 'Verified')
 // A shared fee coin marks the transaction, not a claim input.
 assert.equal(other.sharesInput, true)
 assert.equal(
