@@ -49,10 +49,10 @@ Your Ledger is admin 1. The remaining admins 2 and 3 are hot wallets.
 
 ### Step 3 — Read the Ledger Identity
 
-1. Connect your Ledger via USB. Unlock it and open the Bitcoin Test app.
+1. (Connect your Ledger via USB, unlock it and open the Bitcoin Test app.)
 2. In the app, click **Ledger** and then **Connect wallet**.
 3. Scroll down and select **Payout Administrator**.
-4. Click **Read Ledger identity**. On the Ledger, approve exporting the account public key if it asks.
+4. Click **Read Ledger identity**. (On the Ledger, approve exporting the account public key if asked.)
 
 **You should see:** the app shows the Ledger account xpub and fingerprint. Under **Settings**, it shows the error `No such file or directory`, because signers.toml does not exist yet. Setup creates it in Step 4.
 
@@ -66,7 +66,7 @@ Your Ledger is admin 1. The remaining admins 2 and 3 are hot wallets.
 
 2. Copy the account xpub from the app into the first prompt.
 3. Copy the fingerprint from the app into the second prompt.
-4. Wait until setup says it is done. Leave the Ledger idle while you wait.
+4. Wait until setup says it is done. (Leave the Ledger idle while you wait.)
 
 If setup fails, run `./stop.sh` and start again from Step 1.
 
@@ -85,13 +85,15 @@ The app’s settings already point to signers.toml. Saving them makes the app lo
 1. In the app, under **Settings**, click **Open settings**.
 2. Click **Save** without changing anything. Under **Settings**, the error disappears and the app shows `regtest · 2 of 3 admins`.
 3. Under **Sign in on Ledger**, click **Sign in on Ledger**.
-4. On the Ledger, review the message and select **Sign message**.
+4. (On the Ledger, review the message and select **Sign message**.)
 
 **You should see:** the **Payout Admin** screen.
 
 ## Block Payouts Button
 
 Each false-claim report identifies one ACK and the contest transaction ID for each claim to block. Claims may precede or follow the ACK. The app groups claims with the same operator and ACK evidence before splitting by size.
+
+In file dialogs, use **Cmd+Shift+G** on macOS or **Ctrl+L** on Linux GTK to enter a path. On macOS, when saving, go to `/tmp/payout-test` and enter the specified filename in **Save As**.
 
 ### Step 7 — Block Immature Claim
 
@@ -111,136 +113,150 @@ Each false-claim report identifies one ACK and the contest transaction ID for ea
 
 5. In the app, click **Verify reports** again. If the report is still rejected, wait a few seconds and click it again. The report is accepted ("1 valid, 0 excluded").
 6. Click **Sign on Ledger**.
-7. On the Ledger, verify that each screen matches. Then click **reject**.
-8. The app returns to the **Block payouts** screen. Click **Sign on Ledger** again.
-9. On the Ledger, verify that each screen matches (claim inputs) and click **accept**.
-10. On the Ledger, verify that each screen matches (fee inputs) and click **accept**.
-11. The **Payout Admin** screen opens. Click the **Pending** tab.
-12. In the **Verified** section, find the transaction you just made (1 / 2 signatures) and click **Details**.
-13. Run the following command. It waits until you press Enter.
+7. (On the Ledger, compare each screen with the app and reject the request.)
+8. Click **Sign on Ledger** again. If the app shows **Try again**, click it first.
+9. (On the Ledger, compare each screen with the app and accept the claim inputs.)
+10. (On the Ledger, compare each screen with the app and accept the fee inputs.)
+11. Under **Pending**, find the bundle with one **Verified** transaction and **1 / 2** signatures.
+12. Click **Export bundle** and save it as `/tmp/payout-test/one-claim.json`.
+13. Copy admin 2’s signature.
 
     ```sh
-    ./pbpaste | ./admin2 sign | ./pbcopy
+    ./admin2 sign < /tmp/payout-test/one-claim.json | ./pbcopy
     ```
 
-14. In the app, click **Copy PSBT (base64)**.
-15. In the terminal, press Enter. Admin 2 signs, and its signatures go to the clipboard.
-16. In the app, click **Paste signatures**.
-17. Paste the clipboard into the text field and click **Import**.
+14. Open the transaction’s **Details**.
+15. Click **Paste signatures**.
+16. Paste the clipboard and click **Import**.
 
-**You should see:** the transaction leaves the **Pending** tab and appears in the **Past** tab.
+**You should see:** the block payouts transaction shows **2 / 2** signatures and **Rebroadcast** in **Pending** until a block confirms it.
 
 ### Step 8 — Block 4 Claims, Exclude 1 Invalid Claim
 
-1. In the app, click **+ Block payouts**. The **Block payouts** screen opens.
-2. Run the following command.
+1. In the app, click **+ Block payouts**.
+2. Copy the false-claim reports.
 
    ```sh
    ./regtest-bridge report 2 | ./pbcopy
    ```
 
-3. In the app, paste the clipboard into the text field and click **Verify reports**. 3 claims are accepted and 1 claim is rejected ("3 valid, 1 excluded").
+3. Paste the clipboard and click **Verify reports**. You should see "3 valid, 1 excluded" and one block payouts transaction with three claim inputs.
 4. Click **Sign on Ledger**.
-5. On the Ledger, verify that each screen matches (claim inputs) and click **accept**.
-6. On the Ledger, verify that each screen matches (fee inputs) and click **accept**.
-7. The **Payout Admin** screen opens. Click the **Pending** tab.
-8. In the **Verified** section, find the transaction you just made (1 / 2 signatures) and click **Details**.
-9. Run the following command. It waits until you press Enter.
-
-    ```sh
-    ./pbpaste | ./admin2 add-sig | ./pbcopy
-    ```
-
-10. In the app, click **Copy PSBT (base64)**.
-11. In the terminal, press Enter. Admin 2 adds its signatures to the PSBT, and the PSBT goes to the clipboard.
-12. In the app, click **Import PSBT**. You see, you can import a signed PSBT to import the contained signature.
-13. Paste the clipboard into the text field and click **Import**.
-
-**You should see:** the transaction leaves the **Pending** tab and appears in the **Past** tab.
-
-## Import PSBT Button
-
-### Step 9 — Import and Verify a PSBT
-
-1. In the app, click **Import PSBT**.
-2. Run the following command.
+5. (On the Ledger, compare each screen with the app and accept the claim inputs.)
+6. (On the Ledger, compare each screen with the app and accept the fee inputs.)
+7. Under **Pending**, find the **Verified** transaction with three inputs and **1 / 2** signatures.
+8. Click its **Export bundle** button and save it as `/tmp/payout-test/three-claims.json`.
+9. Copy admin 2’s three signatures.
 
    ```sh
-   ./regtest-bridge psbt | ./pbcopy
+   ./admin2 sign < /tmp/payout-test/three-claims.json | ./pbcopy
    ```
 
-3. In the app, paste the clipboard into the text field and click **Import**.
-4. Click the **Pending** tab.
+10. Open the transaction’s **Details**.
+11. Click **Paste signatures**.
+12. Paste all three lines and click **Import**.
 
-   **You should see:** "PSBT imported." The **Unverified** section shows the block payouts transaction with 0 / 2 signatures.
+**You should see:** the block payouts transaction shows **2 / 2** signatures and **Rebroadcast**.
 
-5. Run the following command to copy the matching false-claim report.
+## Import Bundle Button
+
+### Step 9 — Import a Bundle with Two Transactions
+
+1. Create the unsigned bundle. The command prints `/tmp/payout-test/bundle.json`.
 
    ```sh
-   ./regtest-bridge psbt-report | ./pbcopy
+   ./regtest-bridge bundle
    ```
 
-6. On that row, click **Verify report**.
-7. Paste the report into the text field and click **Verify**.
+2. Click **Import bundle**.
+3. Open `/tmp/payout-test/bundle.json`.
 
-   **You should see:** "Verified". Click **Close**. The block payouts transaction now appears under **Verified**.
+**You should see:** "Bundle imported." Under **Pending**, one bundle contains two **Unverified** block payouts transactions. Each has one claim input and **0 / 2** signatures.
 
-8. On that row, click **Details**.
-9. Run the following command. It waits until you press Enter.
+### Step 10 — Verify Both Transactions
+
+1. Copy the two matching false-claim reports.
 
    ```sh
-   ./pbpaste | ./admin2 sign | ./pbcopy
+   ./regtest-bridge bundle-reports | ./pbcopy
    ```
 
-10. In the app, click **Copy PSBT (base64)**.
-11. In the terminal, press Enter.
-12. In the app, click **Paste signatures**.
-13. Paste the clipboard into the text field and click **Import**.
+2. Click **Verify false-claim reports**.
+3. Paste the clipboard and click **Verify**. You should see "2 claims checked: 2 valid, 0 not included. 2 newly verified."
+4. Click **Close**.
 
-    **You should see:** the block payouts transaction shows 1 / 2 signatures.
+**You should see:** both transactions show **Verified** and **0 / 2** signatures.
 
-14. Run the following command. It waits until you press Enter.
+### Step 11 — Block the Extra Claim
 
-    ```sh
-    ./pbpaste | ./admin3 add-bad-sig | ./pbcopy
-    ```
+1. Copy the same two false-claim reports plus a third for a mature claim outside the bundle.
 
-15. In the app, click **Copy PSBT (base64)**.
-16. In the terminal, press Enter.
-17. In the app, click **Import PSBT**.
-18. Paste the clipboard into the text field and click **Import**.
+   ```sh
+   ./regtest-bridge extra-reports | ./pbcopy
+   ```
 
-    **You should see:** the block payouts transaction still shows 1 / 2 signatures. The app drops the invalid signature.
+2. Click **Verify false-claim reports**.
+3. Paste the clipboard and click **Verify**. You should see "Imported reports found – new payouts to block."
+4. Click **Block payouts**. The preview shows one block payouts transaction with only the extra claim.
+5. Click **Sign on Ledger**.
+6. (On the Ledger, compare each screen with the app and accept the claim and fee inputs as admin 1.)
+**You should see:** under **Pending**, a new bundle with one **Verified** transaction and **1 / 2** signatures. Both transactions in the imported bundle still show **0 / 2**.
 
-19. Run the following command. It waits until you press Enter.
+### Step 12 — Add Admin 2’s Signatures to the Imported Bundle
 
-    ```sh
-    ./pbpaste | ./admin3 add-sig | ./pbcopy
-    ```
+1. On the bundle with two transactions, click **Export bundle** and save it as `/tmp/payout-test/imported.json`.
+2. Print admin 2’s signatures, one line per transaction.
 
-20. In the app, click **Copy PSBT (base64)**.
-21. In the terminal, press Enter.
-22. In the app, click **Import PSBT**.
-23. Paste the clipboard into the text field and click **Import**.
+   ```sh
+   ./admin2 sign < /tmp/payout-test/imported.json
+   ```
 
-**You should see:** with 2 / 2 signatures, the block payouts transaction leaves the **Pending** tab and appears in the **Past** tab.
+3. Open the first transaction’s **Details**.
+4. Click **Paste signatures**.
+5. Paste the entire line beginning with that transaction’s ID and click **Import**.
+6. Repeat for the other transaction using its matching line.
+
+**You should see:** both transactions show **1 / 2** signatures.
+
+### Step 13 — Import Admin 3’s Bad and Good Signatures
+
+1. On the bundle with two transactions, click **Export bundle** and save it as `/tmp/payout-test/with-admin2.json`.
+2. Make a copy with deliberately bad claim and fee signatures from admin 3.
+
+   ```sh
+   ./admin3 add-bad-sig < /tmp/payout-test/with-admin2.json > /tmp/payout-test/bad.json
+   ```
+
+3. Click **Import bundle** and open `/tmp/payout-test/bad.json`.
+
+   **You should see:** "Bundle merged: 0 signatures added." Both transactions still show **1 / 2**.
+
+4. Make a copy with good signatures from admin 3.
+
+   ```sh
+   ./admin3 add-sig < /tmp/payout-test/with-admin2.json > /tmp/payout-test/good.json
+   ```
+
+5. Click **Import bundle** and open `/tmp/payout-test/good.json`.
+
+**You should see:** "Bundle merged: 4 signatures added." Each transaction gained a claim signature and a fee signature. Both rows show **2 / 2** and **Rebroadcast**.
 
 ## Past Transactions
 
-### Step 10 — Confirm the Block Payouts Transactions
+### Step 14 — Confirm the Block Payouts Transactions
 
-1. In the app, click the **Past** tab. Step 9 mined blocks, so the two block payouts transactions from Steps 7 and 8 may already show **Confirmed**.
-2. Run the following command.
+1. Click **Past**. The bundle command mined blocks, so the transactions from Steps 7 and 8 should show **Confirmed**.
+2. Mine blocks to confirm the two transactions from the imported bundle.
 
    ```sh
    ./regtest-bridge mine
    ```
 
-**You should see:** within a minute, all three block payouts transactions (including the one imported in Step 9) show **Confirmed**.
+**You should see:** within a minute, all four block payouts transactions show **Confirmed** in **Past**. The transaction for the extra claim stays in **Pending** with **1 / 2** signatures.
 
 ## Stopping
 
-### Step 11 — Stop Everything
+### Step 15 — Stop Everything
 
 1. Run the following command. It stops the app, the coordinator, Bitcoin Core, Electrum and the kit’s ASM endpoint. It deletes `/tmp/payout-test` and keeps the admin keys in `/tmp/payout-signers`.
 

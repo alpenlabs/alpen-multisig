@@ -10,7 +10,7 @@ use bitcoin::{
     taproot::Signature,
     Network,
 };
-use payout_admin_core::deployment::account_path;
+use payout_admin_core::{bundle::BundleFile, deployment::account_path};
 use rand::{rngs::OsRng, RngCore};
 use std::{
     env,
@@ -40,7 +40,7 @@ fn master_key(path: &Path, create: bool) -> Result<Xpriv> {
         .parse()?)
 }
 
-fn sign(master: &Xpriv, command: &str, psbt: &mut Psbt) -> Result<String> {
+fn sign_psbt(master: &Xpriv, command: &str, psbt: &mut Psbt, lines: &mut String) -> Result<()> {
     let secp = Secp256k1::new();
     let fingerprint = master.fingerprint(&secp);
     let transaction_id = psbt.unsigned_tx.compute_txid();
@@ -52,7 +52,6 @@ fn sign(master: &Xpriv, command: &str, psbt: &mut Psbt) -> Result<String> {
         .collect::<Result<Vec<_>>>()?;
     let prevouts = Prevouts::All(&outputs);
     let mut signed = false;
-    let mut lines = String::new();
 
     for (index, input) in psbt.inputs.iter_mut().enumerate() {
         let sighash_type = input.taproot_hash_ty()?;
@@ -120,11 +119,27 @@ fn sign(master: &Xpriv, command: &str, psbt: &mut Psbt) -> Result<String> {
 
     ensure!(signed, "No matching inputs to sign.");
 
+    Ok(())
+}
+
+fn sign_bundle(master: &Xpriv, command: &str, mut file: BundleFile) -> Result<String> {
+    ensure!(!file.psbts.is_empty(), "The bundle has no transactions.");
+    let mut lines = String::new();
+
+    for encoded in &mut file.psbts {
+        let mut psbt = encoded.parse()?;
+        sign_psbt(master, command, &mut psbt, &mut lines)?;
+
+        if command != "sign" {
+            *encoded = psbt.to_string();
+        }
+    }
+
     if command == "sign" {
         return Ok(lines);
     }
 
-    Ok(psbt.to_string())
+    Ok(file.to_json())
 }
 
 fn main() -> Result<()> {
@@ -151,7 +166,7 @@ fn main() -> Result<()> {
             io::stdin().read_to_string(&mut text)?;
             println!(
                 "{}",
-                sign(&master, command, &mut text.trim().parse()?)?.trim_end()
+                sign_bundle(&master, command, BundleFile::from_json(&text)?)?.trim_end()
             );
         }
         _ => bail!("Usage: {name} [sign|add-sig|add-bad-sig]"),
@@ -165,42 +180,80 @@ mod tests {
     use super::*;
     use payout_admin_core::{
         block_payouts_tx::{self, ConnectorRef},
+        bundle::{check_incoming, Bundle},
         test_support::{change, fee_coin, Fixture},
     };
 
     #[test]
     fn signing_commands_match_paste_and_import() -> Result<()> {
-        let master = Xpriv::new_master(Network::Regtest, &[42; 32])?;
+        const CLAIM_VARIANTS: [&[u32]; 2] = [&[1, 2], &[3]];
+        let admin2 = Xpriv::new_master(Network::Regtest, &[42; 32])?;
+        let admin3 = Xpriv::new_master(Network::Regtest, &[43; 32])?;
         let mut fixture = Fixture::new(3, 2);
-        fixture.replace_admin_master(1, master);
+        fixture.replace_admin_master(1, admin2);
+        fixture.replace_admin_master(2, admin3);
         let deployment = fixture.deployment();
-        let claims =
-            [1, 2].map(|index| ConnectorRef::new(fixture.game(&deployment, index).claim_txid()));
-        let base = block_payouts_tx::build_psbt(
-            &deployment,
-            &claims,
-            &[fee_coin(&fixture, 1, 7, 50_000)],
-            &change(&fixture, 49_000),
-        )?;
-        let lines = sign(&master, "sign", &mut base.clone())?;
-        let mut pasted = base.clone();
-        assert_eq!(
-            block_payouts_tx::paste_signatures(&deployment, &mut pasted, &lines)
-                .added()
-                .len(),
-            2
-        );
+        let mut outputs = std::collections::HashMap::new();
+        let mut transactions = Vec::new();
 
-        for (command, valid) in [("add-sig", true), ("add-bad-sig", false)] {
-            let encoded = sign(&master, command, &mut base.clone())?;
-            let imported = block_payouts_tx::import_psbt(&deployment, &encoded)?;
-            let analysis = block_payouts_tx::analyze(&deployment, &imported)?;
-            assert_eq!(analysis.signed_by(1), valid);
-            assert_eq!(analysis.fee_inputs()[0].signed(), valid);
+        for (index, claims) in CLAIM_VARIANTS.into_iter().enumerate() {
+            let claims: Vec<_> = claims
+                .iter()
+                .map(|variant| ConnectorRef::new(fixture.game(&deployment, *variant).claim_txid()))
+                .collect();
+            let psbt = block_payouts_tx::build_psbt(
+                &deployment,
+                &claims,
+                &[fee_coin(&fixture, 2, index.try_into()?, 50_000)],
+                &change(&fixture, 49_000),
+            )?;
+
+            for (input, metadata) in psbt.unsigned_tx.input.iter().zip(&psbt.inputs) {
+                outputs.insert(
+                    input.previous_output,
+                    metadata.witness_utxo.clone().unwrap(),
+                );
+            }
+
+            transactions.push(psbt);
         }
 
-        let unrelated = Xpriv::new_master(Network::Regtest, &[43; 32])?;
-        assert!(sign(&unrelated, "sign", &mut base.clone()).is_err());
+        let now = std::time::SystemTime::now();
+        let base = Bundle::create(&deployment, now, transactions, &mut outputs)?;
+        let lines = sign_bundle(&admin2, "sign", base.to_file())?;
+        let mut pasted = base.clone();
+        assert_eq!(lines.lines().count(), 3);
+
+        for (txid, psbt) in base.psbts() {
+            let prefix = format!("{txid}:");
+            let selected: Vec<_> = lines
+                .lines()
+                .filter(|line| line.starts_with(&prefix))
+                .collect();
+            let result = pasted.paste_signatures(&deployment, txid, &selected.join("\n"))?;
+            assert_eq!(result.added().len(), psbt.inputs.len() - 1);
+            assert!(result.into_invalid().is_empty());
+        }
+
+        for (command, valid) in [("add-sig", true), ("add-bad-sig", false)] {
+            let encoded = sign_bundle(&admin3, command, pasted.to_file())?;
+            let file = BundleFile::from_json(&encoded)?;
+            assert_eq!(file.created_at, base.created_at());
+            let received = check_incoming(&deployment, file, now, &mut outputs, |_| {
+                Some(pasted.clone())
+            })?;
+            assert!(received.was_known);
+            assert_eq!(received.added_signatures, if valid { 5 } else { 0 });
+
+            for analysis in received.bundle.analyses(&deployment)?.into_values() {
+                assert!(analysis.signed_by(1));
+                assert_eq!(analysis.signed_by(2), valid);
+                assert_eq!(analysis.fee_inputs()[0].signed(), valid);
+            }
+        }
+
+        let unrelated = Xpriv::new_master(Network::Regtest, &[44; 32])?;
+        assert!(sign_bundle(&unrelated, "sign", base.to_file()).is_err());
 
         Ok(())
     }

@@ -19,6 +19,7 @@ use bitcoin::{
 use payout_admin_common::*;
 use payout_admin_core::{
     block_payouts_tx::{self, ChangeOutput, ConnectorRef, FeeInput},
+    bundle::{BundleFile, BundleId, BUNDLE_TYPE, BUNDLE_VERSION},
     deployment::account_path,
     report::{Report, ACK_MIN_CONFIRMATIONS},
     test_support::Fixture,
@@ -33,13 +34,13 @@ use std::{
     io::{self, Write as _},
     path::Path,
     process::{Command, Stdio},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 const NACK_TIMELOCK: bitcoin::relative::Height = bitcoin::relative::Height::from_height(1);
 
 const DIRECTORY: &str = "/tmp/payout-test";
-const PSBT_REPORT: &str = "psbt-report.json";
+const BUNDLE_FIRST: &str = "Run ./regtest-bridge bundle first.";
 const SETUP_FIRST: &str = "Run ./regtest-bridge setup first.";
 
 fn signer_identity(name: &str) -> Result<(Fingerprint, Xpub)> {
@@ -124,8 +125,7 @@ async fn setup(directory: &Path, fixture: &Fixture) -> Result<()> {
         None,
         deployment.network(),
     );
-    // One fee coin for each Ledger-signed block payouts transaction, plus two spares so a tester
-    // can repeat a Ledger signing.
+    // Three Ledger-signed block payouts transactions and one spare.
     for _ in 0..4 {
         call(&Node, "sendtoaddress", json!([address.to_string(), 0.01])).await;
     }
@@ -172,7 +172,7 @@ async fn setup(directory: &Path, fixture: &Fixture) -> Result<()> {
         "electrs reports fewer than 6 confirmations for the ACK {mature_ack_txid}"
     );
 
-    println!("Setup is done. Continue with the next step in the guide.");
+    println!("Setup is done.");
 
     Ok(())
 }
@@ -207,26 +207,18 @@ async fn game_report(
     .unwrap()
 }
 
-async fn fresh_psbt(directory: &Path, fixture: &Fixture) -> Result<bitcoin::Psbt> {
-    let deployment = Deployment::load(
-        &payout_admin_core::SignerRoster::from_toml(
-            &fs::read_to_string(directory.join("signers.toml")).context(SETUP_FIRST)?,
-        )?,
-        &fixture.operator_table(),
-    )?;
-    // A failed run must not leave the previous run's false-claim report behind.
-    match fs::remove_file(directory.join(PSBT_REPORT)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-        _ => {}
-    }
-
+async fn fresh_psbt(
+    directory: &Path,
+    fixture: &Fixture,
+    deployment: &Deployment,
+    n_of_n: &bitcoin::secp256k1::Keypair,
+) -> Result<(bitcoin::Psbt, Report)> {
     let signer = &deployment.signers()[2];
     let secp = Secp256k1::new();
-    let n_of_n = n_of_n_keypair(fixture, &deployment);
-    let (_, ack) = acked_game(&Node, fixture, &deployment, &n_of_n).await;
+    let (_, ack) = acked_game(&Node, fixture, deployment, n_of_n).await;
 
     // The false-claim report must target a different claim by the same operator.
-    let game = claim_and_contest(&Node, fixture, &deployment, &n_of_n).await;
+    let game = claim_and_contest(&Node, fixture, deployment, n_of_n).await;
 
     // Reserve each receiving index once, including concurrent or interrupted invocations.
     let mut index = 1u32;
@@ -298,7 +290,7 @@ async fn fresh_psbt(directory: &Path, fixture: &Fixture) -> Result<bitcoin::Psbt
             })
         }) {
             let psbt = block_payouts_tx::build_psbt(
-                &deployment,
+                deployment,
                 &[ConnectorRef::new(game.claim.compute_txid())],
                 &[fee],
                 &change,
@@ -311,11 +303,8 @@ async fn fresh_psbt(directory: &Path, fixture: &Fixture) -> Result<bitcoin::Psbt
                 bitcoin::Network::Regtest,
             )
             .map_err(anyhow::Error::msg)?;
-            let temporary = directory.join(format!("{PSBT_REPORT}.{index}"));
-            fs::write(&temporary, serde_json::to_vec(&report)?)?;
-            fs::rename(temporary, directory.join(PSBT_REPORT))?;
 
-            return Ok(psbt);
+            return Ok((psbt, report));
         }
 
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -324,6 +313,46 @@ async fn fresh_psbt(directory: &Path, fixture: &Fixture) -> Result<bitcoin::Psbt
     bail!(
         "electrs did not index {ACK_MIN_CONFIRMATIONS} confirmations for the ACK, contest and fee transaction in time"
     )
+}
+
+async fn fresh_bundle(directory: &Path, fixture: &Fixture) -> Result<()> {
+    let deployment = Deployment::load(
+        &payout_admin_core::SignerRoster::from_toml(
+            &fs::read_to_string(directory.join("signers.toml")).context(SETUP_FIRST)?,
+        )?,
+        &fixture.operator_table(),
+    )?;
+    let n_of_n = n_of_n_keypair(fixture, &deployment);
+    // Mine the extra claim first. Both fresh_psbt calls then wait for electrs past its maturity.
+    let extra = game_report(fixture, &deployment, &n_of_n, true, 1).await;
+    let (first, first_report) = fresh_psbt(directory, fixture, &deployment, &n_of_n).await?;
+    let (second, second_report) = fresh_psbt(directory, fixture, &deployment, &n_of_n).await?;
+    let bundle = BundleFile {
+        bundle_type: BUNDLE_TYPE.into(),
+        version: BUNDLE_VERSION,
+        network: deployment.network(),
+        created_at: SystemTime::now(),
+        psbts: vec![first.to_string(), second.to_string()],
+    };
+    let id = BundleId::from_txids(bundle.txids());
+
+    // Publish the bundle only after its reports are available. Concurrent runs have distinct IDs.
+    let reports = [first_report, second_report, extra];
+    fs::write(
+        directory.join(format!("{id}-bundle-reports.json")),
+        serde_json::to_vec(&reports[..2])?,
+    )?;
+    fs::write(
+        directory.join(format!("{id}-extra-reports.json")),
+        serde_json::to_vec(&reports)?,
+    )?;
+    let temporary = directory.join(format!("{id}.tmp"));
+    fs::write(&temporary, bundle.to_json())?;
+    let path = directory.join("bundle.json");
+    fs::rename(temporary, &path)?;
+    println!("{}", path.display());
+
+    Ok(())
 }
 
 #[tokio::main]
@@ -339,16 +368,12 @@ async fn main() -> Result<()> {
             payout_admin_asm::serve(listener, &Fixture::new(0, 2)).await?;
         }
         [command] if command == "setup" => setup(directory, &Fixture::new(0, 2)).await?,
-        [command] if command == "psbt" => {
-            println!("{}", fresh_psbt(directory, &Fixture::new(0, 2)).await?)
-        }
-        [command] if command == "psbt-report" => {
-            println!(
-                "{}",
-                fs::read_to_string(directory.join(PSBT_REPORT)).context(
-                    "Cannot read the false-claim report. Run ./regtest-bridge psbt first."
-                )?
-            )
+        [command] if command == "bundle" => fresh_bundle(directory, &Fixture::new(0, 2)).await?,
+        [command] if matches!(command.as_str(), "bundle-reports" | "extra-reports") => {
+            let text = fs::read_to_string(directory.join("bundle.json")).context(BUNDLE_FIRST)?;
+            let id = BundleId::from_txids(BundleFile::from_json(&text)?.txids());
+            let path = directory.join(format!("{id}-{command}.json"));
+            println!("{}", fs::read_to_string(path).context(BUNDLE_FIRST)?);
         }
         [command] if command == "mine" => mine(&Node, 4).await,
         [command, number] if command == "report" && matches!(number.as_str(), "1" | "2") => {
@@ -359,7 +384,7 @@ async fn main() -> Result<()> {
             )
         }
         _ => {
-            bail!("Usage: regtest-bridge asm | setup | report <1|2> | psbt | psbt-report | mine")
+            bail!("Usage: regtest-bridge asm | setup | report <1|2> | bundle | bundle-reports | extra-reports | mine")
         }
     }
 

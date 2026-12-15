@@ -38,4 +38,4 @@ TAURI_CONFIG='{"identifier":"com.strata.multisig.payout-test"}' cargo build --re
 cp target/release/{server,desktop-app,regtest-bridge} "$kit/"
 cp target/release/signer "$kit/admin2"
 ln -s admin2 "$kit/admin3"
-cp "$source_dir"/kit/{.env,bitcoin.conf,electrs.toml,start.sh,stop.sh,pbcopy,pbpaste} "$source_dir"/{build,guide}.md "$kit/"
+cp "$source_dir"/kit/{.env,bitcoin.conf,electrs.toml,start.sh,stop.sh,pbcopy} "$source_dir"/{build,guide}.md "$kit/"

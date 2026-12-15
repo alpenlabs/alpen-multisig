@@ -7,7 +7,7 @@ The kit is a folder that contains the following items:
 4. A dummy bridge that pushes transactions to the blockchain (`regtest-bridge`)
 5. Bitcoin Core (`bitcoind`, `bitcoin-cli`)
 6. An Electrum server (`electrs`)
-7. Helper scripts (`start.sh`, `stop.sh`, `pbcopy`, `pbpaste`)
+7. Helper scripts (`start.sh`, `stop.sh`, `pbcopy`)
 8. Documentation (`build.md`, `guide.md`)
 
 The kit runs on macOS and Debian.
