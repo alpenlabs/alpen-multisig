@@ -182,7 +182,7 @@ In file dialogs, use **Cmd+Shift+G** on macOS or **Ctrl+L** on Linux GTK to ente
    ```
 
 2. Click **Verify false-claim reports**.
-3. Paste the clipboard and click **Verify**. You should see "1 claims checked: 1 valid, 0 not included. 1 newly verified."
+3. Paste the clipboard and click **Verify**. You should see "1 claim checked: 1 valid, 0 not included. 1 newly verified."
 4. Click **Close**.
 
 **You should see:** one transaction shows **Verified**, the other **Unverified**. Both show **0 / 2** signatures.

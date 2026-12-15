@@ -75,8 +75,8 @@ export function CreateBlockPayouts({ hook }: { hook: PayoutAdminHook }) {
 				</Button>
 				{reports && (
 					<span className="text-body-sm text-[#0a0a0a]">
-						{reports.reports.length} claims checked. <span className="font-semibold text-[#059669]">{valid} valid</span>
-						,{' '}
+						{reports.reports.length} {reports.reports.length === 1 ? 'claim' : 'claims'} checked.{' '}
+						<span className="font-semibold text-[#059669]">{valid} valid</span>,{' '}
 						<span className={excluded.length - spent ? 'font-semibold text-danger-deep' : ''}>
 							{excluded.length - spent} excluded
 						</span>

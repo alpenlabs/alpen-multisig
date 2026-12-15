@@ -45,7 +45,8 @@ export function VerifyReportsModal({ error, onVerify, onBlockPayouts, onClose }:
 			{result && (
 				<Alert kind={valid === 0 ? 'warning' : 'success'}>
 					<p className="m-0">
-						{result.reports.length} claims checked: {valid} valid, {excluded.length} not included
+						{result.reports.length} {result.reports.length === 1 ? 'claim' : 'claims'} checked: {valid} valid,{' '}
+						{excluded.length} not included
 						{0 < result.malformed.length &&
 							`, ${result.malformed.length} ${result.malformed.length === 1 ? 'false-claim report' : 'false-claim reports'} could not be read`}
 						. {result.newlyVerified} newly verified.
