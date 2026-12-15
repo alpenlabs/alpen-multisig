@@ -178,7 +178,7 @@ In file dialogs, use **Cmd+Shift+G** on macOS or **Ctrl+L** on Linux GTK to ente
 1. Copy the false-claim report for one of the two transactions.
 
    ```sh
-   ./regtest-bridge bundle-reports | ./pbcopy
+   ./regtest-bridge bundle-report | ./pbcopy
    ```
 
 2. Click **Verify reports**.
@@ -192,7 +192,7 @@ In file dialogs, use **Cmd+Shift+G** on macOS or **Ctrl+L** on Linux GTK to ente
 1. Copy the false-claim report for the other transaction plus one for a mature claim outside the bundle.
 
    ```sh
-   ./regtest-bridge extra-reports | ./pbcopy
+   ./regtest-bridge bundle-report-extra | ./pbcopy
    ```
 
 2. Click **Verify reports**.
@@ -224,7 +224,7 @@ In file dialogs, use **Cmd+Shift+G** on macOS or **Ctrl+L** on Linux GTK to ente
 2. Make a copy with deliberately bad claim and fee signatures from admin 3.
 
    ```sh
-   ./admin3 add-bad-sig < /tmp/payout-test/with-admin2.json > /tmp/payout-test/bad.json
+   ./admin3 add-sig-bad < /tmp/payout-test/with-admin2.json > /tmp/payout-test/bad.json
    ```
 
 3. Click **Import bundle** and open `/tmp/payout-test/bad.json`.

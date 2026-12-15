@@ -339,11 +339,11 @@ async fn fresh_bundle(directory: &Path, fixture: &Fixture) -> Result<()> {
     // Publish the bundle only after its reports are available. Concurrent runs have distinct IDs.
     let reports = [first_report, second_report, extra];
     fs::write(
-        directory.join(format!("{id}-bundle-reports.json")),
+        directory.join(format!("{id}-bundle-report.json")),
         serde_json::to_vec(&reports[..1])?,
     )?;
     fs::write(
-        directory.join(format!("{id}-extra-reports.json")),
+        directory.join(format!("{id}-bundle-report-extra.json")),
         serde_json::to_vec(&reports[1..])?,
     )?;
     let temporary = directory.join(format!("{id}.tmp"));
@@ -369,7 +369,7 @@ async fn main() -> Result<()> {
         }
         [command] if command == "setup" => setup(directory, &Fixture::new(0, 2)).await?,
         [command] if command == "bundle" => fresh_bundle(directory, &Fixture::new(0, 2)).await?,
-        [command] if matches!(command.as_str(), "bundle-reports" | "extra-reports") => {
+        [command] if matches!(command.as_str(), "bundle-report" | "bundle-report-extra") => {
             let text = fs::read_to_string(directory.join("bundle.json")).context(BUNDLE_FIRST)?;
             let id = BundleId::from_txids(BundleFile::from_json(&text)?.txids());
             let path = directory.join(format!("{id}-{command}.json"));
@@ -384,7 +384,7 @@ async fn main() -> Result<()> {
             )
         }
         _ => {
-            bail!("Usage: regtest-bridge asm | setup | report <1|2> | bundle | bundle-reports | extra-reports | mine")
+            bail!("Usage: regtest-bridge asm | setup | report <1|2> | bundle | bundle-report | bundle-report-extra | mine")
         }
     }
 

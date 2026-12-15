@@ -51,6 +51,7 @@ fn sign_psbt(master: &Xpriv, command: &str, psbt: &mut Psbt, lines: &mut String)
         .map(|input| input.witness_utxo.clone().context("missing witness UTXO"))
         .collect::<Result<Vec<_>>>()?;
     let prevouts = Prevouts::All(&outputs);
+    let paste_lines = matches!(command, "sign" | "sign-bad");
     let mut signed = false;
 
     for (index, input) in psbt.inputs.iter_mut().enumerate() {
@@ -70,7 +71,7 @@ fn sign_psbt(master: &Xpriv, command: &str, psbt: &mut Psbt, lines: &mut String)
             let signature = |digest, signing_key: &_| -> Result<Signature> {
                 let mut signature = secp.sign_schnorr(&Message::from_digest(digest), signing_key);
 
-                if command == "add-bad-sig" {
+                if matches!(command, "sign-bad" | "add-sig-bad") {
                     let mut bytes = signature.serialize();
                     bytes[0] ^= 1;
                     signature = schnorr::Signature::from_slice(&bytes)?;
@@ -82,8 +83,7 @@ fn sign_psbt(master: &Xpriv, command: &str, psbt: &mut Psbt, lines: &mut String)
                 })
             };
 
-            if command != "sign" && leaves.is_empty() && input.tap_internal_key == Some(*public_key)
-            {
+            if !paste_lines && leaves.is_empty() && input.tap_internal_key == Some(*public_key) {
                 let hash =
                     cache.taproot_key_spend_signature_hash(index, &prevouts, sighash_type)?;
                 input.tap_key_sig = Some(signature(
@@ -106,7 +106,7 @@ fn sign_psbt(master: &Xpriv, command: &str, psbt: &mut Psbt, lines: &mut String)
                     .insert((*public_key, *leaf), signature);
                 signed = true;
 
-                if command == "sign" {
+                if paste_lines {
                     writeln!(
                         lines,
                         "{transaction_id}:{index}:{public_key}:{}",
@@ -124,18 +124,19 @@ fn sign_psbt(master: &Xpriv, command: &str, psbt: &mut Psbt, lines: &mut String)
 
 fn sign_bundle(master: &Xpriv, command: &str, mut file: BundleFile) -> Result<String> {
     ensure!(!file.psbts.is_empty(), "The bundle has no transactions.");
+    let paste_lines = matches!(command, "sign" | "sign-bad");
     let mut lines = String::new();
 
     for encoded in &mut file.psbts {
         let mut psbt = encoded.parse()?;
         sign_psbt(master, command, &mut psbt, &mut lines)?;
 
-        if command != "sign" {
+        if !paste_lines {
             *encoded = psbt.to_string();
         }
     }
 
-    if command == "sign" {
+    if paste_lines {
         return Ok(lines);
     }
 
@@ -160,7 +161,12 @@ fn main() -> Result<()> {
             println!("Account xpub: {}", Xpub::from_priv(&secp, &account));
             eprintln!("Master tprv: {master}");
         }
-        [command] if matches!(command.as_str(), "sign" | "add-sig" | "add-bad-sig") => {
+        [command]
+            if matches!(
+                command.as_str(),
+                "sign" | "sign-bad" | "add-sig" | "add-sig-bad"
+            ) =>
+        {
             let master = master_key(&path, false)?;
             let mut text = String::new();
             io::stdin().read_to_string(&mut text)?;
@@ -169,7 +175,7 @@ fn main() -> Result<()> {
                 sign_bundle(&master, command, BundleFile::from_json(&text)?)?.trim_end()
             );
         }
-        _ => bail!("Usage: {name} [sign|add-sig|add-bad-sig]"),
+        _ => bail!("Usage: {name} [sign|sign-bad|add-sig|add-sig-bad]"),
     }
 
     Ok(())
@@ -235,7 +241,7 @@ mod tests {
             assert!(result.into_invalid().is_empty());
         }
 
-        for (command, valid) in [("add-sig", true), ("add-bad-sig", false)] {
+        for (command, valid) in [("add-sig", true), ("add-sig-bad", false)] {
             let encoded = sign_bundle(&admin3, command, pasted.to_file())?;
             let file = BundleFile::from_json(&encoded)?;
             assert_eq!(file.created_at, base.created_at());
