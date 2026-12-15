@@ -181,7 +181,7 @@ In file dialogs, use **Cmd+Shift+G** on macOS or **Ctrl+L** on Linux GTK to ente
    ./regtest-bridge bundle-reports | ./pbcopy
    ```
 
-2. Click **Verify false-claim reports**.
+2. Click **Verify reports**.
 3. Paste the clipboard and click **Verify**. You should see "1 claim checked: 1 valid, 0 not included. 1 newly verified."
 4. Click **Close**.
 
@@ -195,7 +195,7 @@ In file dialogs, use **Cmd+Shift+G** on macOS or **Ctrl+L** on Linux GTK to ente
    ./regtest-bridge extra-reports | ./pbcopy
    ```
 
-2. Click **Verify false-claim reports**.
+2. Click **Verify reports**.
 3. Paste the clipboard and click **Verify**. You should see "2 claims checked: 2 valid, 0 not included. 1 newly verified." and "Imported reports found – new payouts to block."
 4. Click **Block payouts**. The preview shows one block payouts transaction with only the extra claim.
 5. Click **Sign on Ledger**.

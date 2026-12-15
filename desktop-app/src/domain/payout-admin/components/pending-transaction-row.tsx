@@ -83,7 +83,7 @@ export function PendingTransactionRow({
 
 			{!tx.verified && canSign && (
 				<p className="m-0 px-5 pb-2 text-danger-deep">
-					Sign stays grayed out until "Verify false-claim reports" checks reports for every claim of this transaction.
+					Sign stays grayed out until "Verify reports" checks false-claim reports for every claim of this transaction.
 				</p>
 			)}
 

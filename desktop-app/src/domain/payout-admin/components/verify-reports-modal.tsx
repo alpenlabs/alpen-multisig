@@ -13,7 +13,7 @@ type Props = {
 	onClose: () => void
 }
 
-/** "Verify false-claim reports" on the Pending tab: one paste can verify transactions in several bundles. */
+/** "Verify reports" on the Pending tab: one paste can verify transactions in several bundles. */
 export function VerifyReportsModal({ error, onVerify, onBlockPayouts, onClose }: Props) {
 	const [text, setText] = useState('')
 	const [result, setResult] = useState<PayoutPendingReports | null>(null)

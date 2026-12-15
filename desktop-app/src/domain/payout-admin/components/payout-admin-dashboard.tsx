@@ -122,7 +122,7 @@ export function PayoutAdminDashboard({ hook }: { hook: PayoutAdminHook }) {
 			{activeTab === 'pending' && (
 				<div className="mb-3 flex justify-end">
 					<Button size="sm" variant="secondary" onClick={hook.openVerifyModal}>
-						Verify false-claim reports
+						Verify reports
 					</Button>
 				</div>
 			)}
