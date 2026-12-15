@@ -13,7 +13,7 @@ type Props = {
 	onClose: () => void
 }
 
-/** "Verify reports" on the Pending tab: one paste can verify transactions in several bundles. */
+/** "Import report" in the page header: one paste can verify transactions in several bundles. */
 export function VerifyReportsModal({ error, onVerify, onBlockPayouts, onClose }: Props) {
 	const [text, setText] = useState('')
 	const [result, setResult] = useState<PayoutPendingReports | null>(null)
@@ -27,7 +27,7 @@ export function VerifyReportsModal({ error, onVerify, onBlockPayouts, onClose }:
 
 	return (
 		<PayoutModal onClose={onClose}>
-			<h2 className="m-0 font-display text-display-sm font-normal text-[#0a0a0a]">Verify false-claim reports</h2>
+			<h2 className="m-0 font-display text-display-sm font-normal text-[#0a0a0a]">Import report</h2>
 			<p className="m-0 mt-1 text-body-sm text-[#6b7280]">
 				Paste one or more false-claim reports. Every pending transaction whose claims they cover becomes verified.
 				Claims that no pending bundle holds can be blocked in a new bundle.

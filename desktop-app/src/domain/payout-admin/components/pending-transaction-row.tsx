@@ -81,12 +81,6 @@ export function PendingTransactionRow({
 				</span>
 			</div>
 
-			{!tx.verified && canSign && (
-				<p className="m-0 px-5 pb-2 text-danger-deep">
-					Sign stays grayed out until "Verify reports" checks false-claim reports for every claim of this transaction.
-				</p>
-			)}
-
 			{tx.broadcast?.error && (
 				<div className="px-5 pb-2">
 					<Alert kind="error">Not broadcast: {tx.broadcast.error}</Alert>

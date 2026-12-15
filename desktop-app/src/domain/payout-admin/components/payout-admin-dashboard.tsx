@@ -72,6 +72,9 @@ export function PayoutAdminDashboard({ hook }: { hook: PayoutAdminHook }) {
 							event.target.value = ''
 						}}
 					/>
+					<Button size="sm" variant="secondary" onClick={hook.openVerifyModal}>
+						Import report
+					</Button>
 					<Button size="sm" variant="secondary" onClick={() => bundleInput.current?.click()}>
 						Import bundle
 					</Button>
@@ -119,13 +122,6 @@ export function PayoutAdminDashboard({ hook }: { hook: PayoutAdminHook }) {
 				))}
 			</div>
 
-			{activeTab === 'pending' && (
-				<div className="mb-3 flex justify-end">
-					<Button size="sm" variant="secondary" onClick={hook.openVerifyModal}>
-						Verify reports
-					</Button>
-				</div>
-			)}
 			{activeTab === 'pending' && 0 < hook.hidden && (
 				<Alert kind="warning">
 					{hook.hidden} pending block payouts transaction(s) do not match your payout configuration and are hidden.
