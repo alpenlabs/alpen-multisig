@@ -105,5 +105,5 @@ docker run --rm --name alpen-speculos \
 	--model "$MODEL" \
 	--display headless \
 	--api-port 5000 \
-	"${SEED_ARGS[@]}" \
+	${SEED_ARGS[@]+"${SEED_ARGS[@]}"} \
 	"/apps/$APP_FILENAME"
