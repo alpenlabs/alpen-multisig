@@ -17,7 +17,7 @@ commands! {
     payout_admin_sign_in(review_id: String) -> Value => sign_in(review_id);
     payout_admin_sign_out() -> () => sign_out();
     payout_admin_overview() -> Value => pending_and_past();
-    payout_admin_verify_pending_reports(text: String) -> Value => verify_pending_reports(text);
+    payout_admin_verify_pending_reports(text: String) -> Value => verify_reports(text);
     payout_admin_review_pending(bundle_id: String, txid: String) -> Value => review_block_payouts_tx(None, Some((bundle_id, txid)));
     payout_admin_sign_pending(review_id: String) -> SignaturesResult => sign_block_payouts_tx(review_id, false);
     payout_admin_copy_signatures(bundle_id: String, txid: String) -> String => copy_signatures(bundle_id, txid);
@@ -26,7 +26,7 @@ commands! {
     payout_admin_export_bundle(bundle_id: String) -> String => export_bundle(bundle_id);
     payout_admin_export_transaction(bundle_id: String, txid: String) -> String => export_transaction(bundle_id, txid);
     payout_admin_rebroadcast(bundle_id: String, txid: String) -> Value => rebroadcast(bundle_id, txid);
-    payout_admin_verify_reports(text: String) -> Value => check_reports(text);
+    payout_admin_verify_reports(text: String) -> Value => verify_reports(text);
     payout_admin_bundle(verification_id: String, fee_rate_tenths: u64, removed_inputs: Vec<String>) -> Value => bundle_claims(verification_id, fee_rate_tenths, removed_inputs);
     payout_admin_review_transaction(bundle_id: String, transaction_id: String) -> Value => review_block_payouts_tx(Some((bundle_id, transaction_id)), None);
     payout_admin_confirm_transaction(review_id: String) -> SignaturesResult => sign_block_payouts_tx(review_id, true);

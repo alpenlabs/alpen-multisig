@@ -90,7 +90,7 @@ export function CreateBlockPayouts({ hook }: { hook: PayoutAdminHook }) {
 					</span>
 				)}
 			</div>
-			{initial && (
+			{reports && (
 				<p className="m-0 mt-2 text-body-sm text-[#6b7280]">Claims that a pending bundle already holds are left out.</p>
 			)}
 			{0 < excluded.length + unreadable.length && (

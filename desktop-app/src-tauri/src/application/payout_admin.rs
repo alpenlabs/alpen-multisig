@@ -1044,20 +1044,10 @@ impl PayoutAdminState {
 }
 
 impl PayoutAdminState {
-    /// The "Block payouts" dialog's report check: checks pasted reports against Electrum, records
-    /// the valid claims as verified, and saves them under a verification ID for bundling.
-    pub async fn check_reports(&self, text: String) -> Result<Value, String> {
-        self.verify_reports(text, false).await
-    }
-
-    /// The Pending tab's "Verify false-claim reports": like [`Self::check_reports`], but only the
-    /// leftover claims (in no held bundle) are saved for bundling, so the "Block payouts" dialog
-    /// opens with them.
-    pub async fn verify_pending_reports(&self, text: String) -> Result<Value, String> {
-        self.verify_reports(text, true).await
-    }
-
-    async fn verify_reports(&self, text: String, leftovers_only: bool) -> Result<Value, String> {
+    /// "Import report" and the "Block payouts" dialog's report check: checks pasted reports against
+    /// Electrum, records the valid claims as verified, and saves the leftover claims (in no held
+    /// bundle) under a verification ID for bundling.
+    pub async fn verify_reports(&self, text: String) -> Result<Value, String> {
         let mut state = self.inner.lock().await;
         self.refresh_deployment(&mut state).await?;
         let deployment = state.deployment.clone().ok_or("Load deployment first")?;
@@ -1099,14 +1089,10 @@ impl PayoutAdminState {
             SystemTime::now(),
             claims.iter().map(|(claim, _)| claim.outpoint()),
         );
-        let claims = if leftovers_only {
-            claims
-                .into_iter()
-                .filter(|(claim, _)| leftovers.contains(&claim.outpoint()))
-                .collect()
-        } else {
-            claims
-        };
+        let claims = claims
+            .into_iter()
+            .filter(|(claim, _)| leftovers.contains(&claim.outpoint()))
+            .collect();
         let key = VerificationId::new();
         state.ready_for_bundling = Some((key, claims));
 
