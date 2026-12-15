@@ -340,11 +340,11 @@ async fn fresh_bundle(directory: &Path, fixture: &Fixture) -> Result<()> {
     let reports = [first_report, second_report, extra];
     fs::write(
         directory.join(format!("{id}-bundle-reports.json")),
-        serde_json::to_vec(&reports[..2])?,
+        serde_json::to_vec(&reports[..1])?,
     )?;
     fs::write(
         directory.join(format!("{id}-extra-reports.json")),
-        serde_json::to_vec(&reports)?,
+        serde_json::to_vec(&reports[1..])?,
     )?;
     let temporary = directory.join(format!("{id}.tmp"));
     fs::write(&temporary, bundle.to_json())?;

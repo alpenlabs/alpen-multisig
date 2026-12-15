@@ -173,34 +173,34 @@ In file dialogs, use **Cmd+Shift+G** on macOS or **Ctrl+L** on Linux GTK to ente
 
 **You should see:** "Bundle imported." Under **Pending**, one bundle contains two **Unverified** block payouts transactions. Each has one claim input and **0 / 2** signatures.
 
-### Step 10 — Verify Both Transactions
+### Step 10 — Verify One Transaction
 
-1. Copy the two matching false-claim reports.
+1. Copy the false-claim report for one of the two transactions.
 
    ```sh
    ./regtest-bridge bundle-reports | ./pbcopy
    ```
 
 2. Click **Verify false-claim reports**.
-3. Paste the clipboard and click **Verify**. You should see "2 claims checked: 2 valid, 0 not included. 2 newly verified."
+3. Paste the clipboard and click **Verify**. You should see "1 claims checked: 1 valid, 0 not included. 1 newly verified."
 4. Click **Close**.
 
-**You should see:** both transactions show **Verified** and **0 / 2** signatures.
+**You should see:** one transaction shows **Verified**, the other **Unverified**. Both show **0 / 2** signatures.
 
-### Step 11 — Block the Extra Claim
+### Step 11 — Verify the Other Transaction and Block the Extra Claim
 
-1. Copy the same two false-claim reports plus a third for a mature claim outside the bundle.
+1. Copy the false-claim report for the other transaction plus one for a mature claim outside the bundle.
 
    ```sh
    ./regtest-bridge extra-reports | ./pbcopy
    ```
 
 2. Click **Verify false-claim reports**.
-3. Paste the clipboard and click **Verify**. You should see "Imported reports found – new payouts to block."
+3. Paste the clipboard and click **Verify**. You should see "2 claims checked: 2 valid, 0 not included. 1 newly verified." and "Imported reports found – new payouts to block."
 4. Click **Block payouts**. The preview shows one block payouts transaction with only the extra claim.
 5. Click **Sign on Ledger**.
 6. (On the Ledger, compare each screen with the app and accept the claim and fee inputs as admin 1.)
-**You should see:** under **Pending**, a new bundle with one **Verified** transaction and **1 / 2** signatures. Both transactions in the imported bundle still show **0 / 2**.
+**You should see:** under **Pending**, a new bundle with one **Verified** transaction and **1 / 2** signatures. Both transactions in the imported bundle show **Verified** and **0 / 2**.
 
 ### Step 12 — Add Admin 2’s Signatures to the Imported Bundle
 
