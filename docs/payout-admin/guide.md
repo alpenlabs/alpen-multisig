@@ -220,11 +220,11 @@ In file dialogs, use **Cmd+Shift+G** on macOS or **Ctrl+L** on Linux GTK to ente
 
 ### Step 13 — Import Admin 3’s Bad and Good Signatures
 
-1. On the bundle with two transactions, click **Export bundle** and save it as `/tmp/payout-test/with-admin2.json`.
+1. On the bundle with two transactions, click **Export bundle** and save it as `/tmp/payout-test/imported.json`.
 2. Make a copy with deliberately bad claim and fee signatures from admin 3.
 
    ```sh
-   ./admin3 add-sig-bad < /tmp/payout-test/with-admin2.json > /tmp/payout-test/bad.json
+   ./admin3 add-sig-bad < /tmp/payout-test/imported.json > /tmp/payout-test/bad.json
    ```
 
 3. Click **Import bundle** and open `/tmp/payout-test/bad.json`.
@@ -234,7 +234,7 @@ In file dialogs, use **Cmd+Shift+G** on macOS or **Ctrl+L** on Linux GTK to ente
 4. Make a copy with good signatures from admin 3.
 
    ```sh
-   ./admin3 add-sig < /tmp/payout-test/with-admin2.json > /tmp/payout-test/good.json
+   ./admin3 add-sig < /tmp/payout-test/imported.json > /tmp/payout-test/good.json
    ```
 
 5. Click **Import bundle** and open `/tmp/payout-test/good.json`.
