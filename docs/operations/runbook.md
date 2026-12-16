@@ -27,7 +27,7 @@ Deployment steps and every variable in detail: [Backend Deployment Guide](../ext
 
 ## Desktop signing and broadcast
 
-The desktop takes its broadcast defaults from **`desktop-app/.env`** (see `desktop-app/.env.example`; loaded at Tauri startup from a fixed path, not the working directory). No env flag gates broadcast. Signing capability is decided per signer by network (`allowed_on`):
+The desktop takes its broadcast defaults from **`desktop-app/.env`** (see `desktop-app/.env.example`). At startup the app loads the nearest `.env`: the first one found in its working directory or a parent folder. `npm run tauri dev` starts in `desktop-app/src-tauri`, so a `desktop-app/src-tauri/.env` would win over `desktop-app/.env`. No env flag gates broadcast. Signing capability is decided per signer by network (`allowed_on`):
 
 - Mnemonic signing works on regtest, testnet, testnet4 and signet. It never works on mainnet.
 - Hardware wallets work on any network.

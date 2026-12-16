@@ -64,8 +64,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # Reproducible builds (D4 / NF-2) — see docs/external/reproducible-builds.md.
-# `trim-paths` strips absolute build paths ($HOME, $CARGO_HOME, git/registry deps)
-# from the release binary so two machines produce byte-identical output. Combined
+# `trim-paths` strips the absolute build paths ($HOME, $CARGO_HOME, git/registry deps)
+# that the compiler adds; the app code must embed none of its own (no env!("CARGO_MANIFEST_DIR")
+# in release code), so two machines produce byte-identical output. Combined
 # with the pinned toolchain, committed lockfile, and SOURCE_DATE_EPOCH set in the
 # release workflow, this makes `target/release/desktop-app` bit-for-bit reproducible.
 [profile.release]

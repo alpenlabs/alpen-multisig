@@ -24,7 +24,7 @@ Three controls make Tier 1 deterministic:
 
 1. **Pinned toolchain & dependencies** — `rust-toolchain.toml` pins the exact `rustc`; `Cargo.lock` and `package-lock.json` pin the full dependency graph; `.nvmrc` pins the exact Node version used for the frontend.
 
-2. **`trim-paths`** — `[profile.release] trim-paths = true` (root `Cargo.toml`) strips absolute build paths (checkout and dependency paths) from the binary, so output does not depend on *where* it was built.
+2. **`trim-paths`** — `[profile.release] trim-paths = true` (root `Cargo.toml`) strips the absolute build paths (checkout and dependency paths) that the compiler adds, and the app code embeds no build paths of its own, so output does not depend on *where* it was built.
 
 3. **`SOURCE_DATE_EPOCH`** — set to the release commit's committer timestamp, fixing every embedded build timestamp. The release workflow exports it; the verification script below derives the same value from the checked-out commit.
 
