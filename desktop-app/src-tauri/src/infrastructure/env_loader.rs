@@ -1,31 +1,18 @@
-//! Load `desktop-app/.env` at a fixed path so broadcast config does not depend on process CWD.
+//! Load `.env` at startup.
+//!
+//! Every build loads the first `.env` found in the working directory or its parent folders
+//! (`npm run tauri dev` starts in `desktop-app/src-tauri`, so it finds `desktop-app/.env`).
+//! Do not look up `.env` by a compile-time path such as `CARGO_MANIFEST_DIR`: it embeds the
+//! build folder in the binary and breaks reproducible builds (see
+//! docs/external/reproducible-builds.md).
 
-use std::path::{Path, PathBuf};
-
-/// Canonical `.env` for the desktop app (`desktop-app/.env`).
-pub fn dotenv_path() -> Option<PathBuf> {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    manifest_dir.parent().map(|parent| parent.join(".env"))
-}
-
-/// Load `desktop-app/.env`, then `.env` in the process CWD if different (IDE launches).
+/// Load the first `.env` found in the process CWD or its parent folders.
 pub fn load_dotenv_files() {
-    if let Some(path) = dotenv_path() {
-        try_load_dotenv(&path);
-    }
     let _ = dotenvy::dotenv();
-}
-
-fn try_load_dotenv(path: &Path) {
-    if path.is_file() {
-        let _ = dotenvy::from_path(path);
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     // Use the shared env lock from broadcast_env to prevent concurrent env-var races.
     use crate::infrastructure::broadcast_env::ENV_TEST_LOCK;
 
@@ -36,16 +23,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn dotenv_path_points_at_desktop_app_env() {
-        let path = dotenv_path().expect("parent .env path");
-        assert!(
-            path.ends_with("desktop-app/.env"),
-            "expected desktop-app/.env, got {}",
-            path.display()
-        );
-    }
-
+    /// Variables already set (for example `LEDGER_SPECULOS_URL` from the shell) win over `.env`.
     #[test]
     fn dotenvy_does_not_overwrite_existing_vars() {
         let _guard = ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -66,8 +44,8 @@ mod tests {
         std::env::remove_var("ALPEN_ENV_LOADER_FOO");
         std::env::remove_var("ALPEN_ENV_LOADER_BAR");
 
-        try_load_dotenv(&first);
-        try_load_dotenv(&second);
+        let _ = dotenvy::from_path(&first);
+        let _ = dotenvy::from_path(&second);
 
         assert_eq!(std::env::var("ALPEN_ENV_LOADER_FOO").expect("foo"), "first");
         assert_eq!(std::env::var("ALPEN_ENV_LOADER_BAR").expect("bar"), "first");
@@ -81,7 +59,8 @@ mod tests {
     #[test]
     fn project_dotenv_supports_broadcast_env_load() {
         let _guard = ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let path = match dotenv_path() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = match manifest_dir.parent().map(|parent| parent.join(".env")) {
             Some(p) if p.is_file() => p,
             _ => return,
         };
@@ -95,7 +74,7 @@ mod tests {
             std::env::remove_var(key);
         }
 
-        try_load_dotenv(&path);
+        let _ = dotenvy::from_path(&path);
 
         let session = crate::application::wallet_session::WalletSession::empty();
         tokio::runtime::Runtime::new()
