@@ -5,9 +5,9 @@
 # published, signed reference.
 #
 # Reproducibility scope (D4 / NF-2): this verifies the *code that runs* — the
-# `desktop-app` release binary and the Vite `dist/` frontend — not the installer
-# wrappers (.deb/.rpm/AppImage/.dmg), which are only partially reproducible, and
-# not the signed macOS .dmg, which cannot be bit-for-bit by construction.
+# `desktop-app` binary as shipped in each package (.deb, .rpm, AppImage, macOS
+# .app) and the Vite `dist/` frontend — not the installer wrappers themselves,
+# which are only partially reproducible.
 # See docs/external/reproducible-builds.md for the full rationale.
 #
 # Usage:
@@ -15,6 +15,7 @@
 #
 # Prerequisites: the pinned toolchain (rust-toolchain.toml), the Node version in
 # .nvmrc, and the Tauri system dependencies (see docs/operations/desktop-build-linux.md).
+# On Linux also dpkg-deb and bsdtar (Debian/Ubuntu: `sudo apt install libarchive-tools`).
 # Run from a clean checkout of the exact release tag.
 
 set -euo pipefail
@@ -55,25 +56,41 @@ echo "==> SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH (release commit author date)"
 echo "==> Building Tauri bundle (this compiles the release binary)…"
 ( cd desktop-app && npm ci && npm run tauri build )
 
-BIN_DIGEST="$(sha256 target/release/desktop-app)"
+# Compare the binary as shipped, with the same labels as release.yml.
+# Linux: `tauri build` patches the binary differently for each package type,
+# so hash the binary inside each package.
+# macOS: MUST mirror release.yml's ad-hoc re-sign of the .app, which rewrites
+# the binary's signature; ad-hoc signing is deterministic.
+if [[ "$(uname -s)" == Linux ]]; then
+	BIN_LINES="$(scripts/linux-package-digests.sh target/release/bundle)"
+else
+	APP_PATH="target/release/bundle/macos/Strata Multisig.app"
+	codesign --force --deep --sign - "$APP_PATH"
+	BIN_LINES="binary(app)          $(sha256 "$APP_PATH/Contents/MacOS/desktop-app")"
+fi
 DIST_DIGEST="$(dist_digest)"
 
 echo
 echo "==> Locally rebuilt digests:"
-echo "    binary(desktop-app)  $BIN_DIGEST"
+echo "$BIN_LINES" | sed 's/^/    /'
 echo "    frontend(dist)       $DIST_DIGEST"
 echo
 
 # The reference lists per-platform sections; a match on either OS section's
-# binary line plus the frontend line is a successful reproduction for this host.
+# binary lines plus the frontend line is a successful reproduction for this host.
 status=0
-if grep -q "$BIN_DIGEST" "$REFERENCE"; then
-	echo "OK   binary digest matches the published reference"
-else
-	echo "FAIL binary digest NOT found in $REFERENCE"
-	echo "     run 'diffoscope' against the published binary to explain the diff"
-	status=1
-fi
+# Match the whole line, label included, so a binary can only match the
+# reference line of its own package type.
+while IFS= read -r line; do
+	label="${line%% *}"
+	if grep -qxF -- "$line" "$REFERENCE"; then
+		echo "OK   $label digest matches the published reference"
+	else
+		echo "FAIL $label digest NOT found in $REFERENCE"
+		echo "     run 'diffoscope' against the published binary to explain the diff"
+		status=1
+	fi
+done <<< "$BIN_LINES"
 if grep -q "$DIST_DIGEST" "$REFERENCE"; then
 	echo "OK   frontend digest matches the published reference"
 else

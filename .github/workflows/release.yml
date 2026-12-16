@@ -96,7 +96,8 @@ jobs:
           sudo apt-get install -y \
             libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
             libjavascriptcoregtk-4.1-dev librsvg2-dev libappindicator3-dev \
-            libssl-dev build-essential libudev-dev libusb-1.0-0-dev
+            libssl-dev build-essential libudev-dev libusb-1.0-0-dev \
+            libarchive-tools
 
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -133,11 +134,14 @@ jobs:
         # and folded into the signed SHA256SUMS so an independent rebuild can be
         # compared without trusting the installer wrappers. See
         # docs/external/reproducible-builds.md.
+        # `tauri build` patches the binary differently for each package type, so
+        # hash the binary inside each package rather than target/release/desktop-app.
         run: |
           dist_digest="$(cd desktop-app/dist && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)"
+          binary_digests="$(scripts/linux-package-digests.sh target/release/bundle)"
           {
             echo "# Tier 1 reproducibility digests — linux (${{ matrix.arch }})"
-            echo "binary(desktop-app)  $(sha256sum target/release/desktop-app | cut -d' ' -f1)"
+            echo "${binary_digests}"
             echo "frontend(dist)       ${dist_digest}"
           } > repro-digests-linux-${{ matrix.arch }}.txt
           cat repro-digests-linux-${{ matrix.arch }}.txt
@@ -228,14 +232,22 @@ jobs:
             "target/release/bundle/macos/"
 
       - name: Record reproducibility digests
-        # macOS ships `shasum`, not `sha256sum`. The signed/notarized .dmg is not
-        # reproducible by construction; we record the unsigned binary + frontend
-        # (Tier 1) only. See docs/external/reproducible-builds.md.
+        # macOS ships `shasum`, not `sha256sum`. The .dmg wrapper is not claimed
+        # reproducible; we record the binary inside the ad-hoc signed .app +
+        # frontend (Tier 1) only. See docs/external/reproducible-builds.md.
         run: |
+          # Hash the binary inside the re-signed .app (what the .dmg ships), not
+          # target/release/desktop-app: the ad-hoc re-sign rewrites the binary's
+          # signature. Ad-hoc signing is deterministic, so a verifier who re-signs
+          # the same way gets the same digest.
           dist_digest="$(cd desktop-app/dist && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1)"
+          # Assign without a pipe so a missing binary fails the step (the default
+          # shell is `bash -e` without pipefail; `$(...)` inside `echo` is ignored).
+          app_digest="$(shasum -a 256 "target/release/bundle/macos/Strata Multisig.app/Contents/MacOS/desktop-app")"
+          app_digest="${app_digest%% *}"
           {
-            echo "# Tier 1 reproducibility digests — macos (${{ matrix.arch }}, unsigned .app payload)"
-            echo "binary(desktop-app)  $(shasum -a 256 target/release/desktop-app | cut -d' ' -f1)"
+            echo "# Tier 1 reproducibility digests — macos (${{ matrix.arch }}, ad-hoc signed .app)"
+            echo "binary(app)          ${app_digest}"
             echo "frontend(dist)       ${dist_digest}"
           } > repro-digests-macos-${{ matrix.arch }}.txt
           cat repro-digests-macos-${{ matrix.arch }}.txt
