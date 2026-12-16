@@ -74,8 +74,11 @@ echo
 # The reference lists per-platform sections; a match on either OS section's
 # binary lines plus the frontend line is a successful reproduction for this host.
 status=0
-while read -r label digest; do
-	if grep -q "$digest" "$REFERENCE"; then
+# Match the whole line, label included, so a binary can only match the
+# reference line of its own package type.
+while IFS= read -r line; do
+	label="${line%% *}"
+	if grep -qxF -- "$line" "$REFERENCE"; then
 		echo "OK   $label digest matches the published reference"
 	else
 		echo "FAIL $label digest NOT found in $REFERENCE"

@@ -26,21 +26,22 @@ BINARY_PATH="usr/bin/desktop-app"
 # Exactly one package of the given kind, or fail: hashing the wrong file
 # silently would publish a wrong reference.
 single_package() {
-	local pattern="$1"
+	local kind="$1"
+	local extension="$2"
 	local matches=()
 	shopt -s nullglob
-	matches=($pattern)
+	matches=("$BUNDLE_DIR/$kind"/*."$extension")
 	shopt -u nullglob
 	if [[ ${#matches[@]} != 1 ]]; then
-		echo "expected exactly one match for $pattern, found ${#matches[@]}" >&2
+		echo "expected exactly one .$extension in $BUNDLE_DIR/$kind, found ${#matches[@]}" >&2
 		exit 1
 	fi
 	echo "${matches[0]}"
 }
 
-DEB="$(single_package "$BUNDLE_DIR/deb/*.deb")"
-RPM="$(single_package "$BUNDLE_DIR/rpm/*.rpm")"
-APPIMAGE="$(single_package "$BUNDLE_DIR/appimage/*.AppImage")"
+DEB="$(single_package deb deb)"
+RPM="$(single_package rpm rpm)"
+APPIMAGE="$(single_package appimage AppImage)"
 
 work_dir="$(mktemp -d)"
 trap 'rm -rf "$work_dir"' EXIT
