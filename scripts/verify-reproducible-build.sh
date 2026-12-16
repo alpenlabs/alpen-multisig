@@ -15,6 +15,7 @@
 #
 # Prerequisites: the pinned toolchain (rust-toolchain.toml), the Node version in
 # .nvmrc, and the Tauri system dependencies (see docs/operations/desktop-build-linux.md).
+# On Linux also dpkg-deb and bsdtar (Debian/Ubuntu: `sudo apt install libarchive-tools`).
 # Run from a clean checkout of the exact release tag.
 
 set -euo pipefail

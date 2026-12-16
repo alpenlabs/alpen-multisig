@@ -43,6 +43,8 @@ gh release download vX.Y.Z --pattern 'REPRODUCIBLE-DIGESTS.txt'
 scripts/verify-reproducible-build.sh REPRODUCIBLE-DIGESTS.txt
 ```
 
+On Linux the script also needs `dpkg-deb` and `bsdtar` to read the rebuilt packages (Debian/Ubuntu: `sudo apt install libarchive-tools`).
+
 The script sets `SOURCE_DATE_EPOCH`, rebuilds the Tauri bundle, computes the binary and frontend digests, and checks them against the reference. On Linux it hashes the binary inside each rebuilt package; on macOS it ad-hoc signs the rebuilt `.app` the same way the release workflow does, then hashes the binary inside it. Expected output on Linux ends with:
 
 ```
@@ -76,6 +78,7 @@ Common causes: a different toolchain or Node version (re-check `rust-toolchain.t
 ## Known Limits
 
 - The macOS `.dmg` wrapper is **out of scope** for bit-for-bit; the binary inside its `.app` is in scope while the signature is ad-hoc.
+- macOS rebuilds match only with the same Xcode and linker as the CI runner (`macos-latest`). A rebuild of v0.5.0-rc.1 on a newer macOS produced a different binary before signing, so a matching macOS rebuild outside CI is not yet confirmed. Ad-hoc re-signing itself is repeatable: re-signing the published `.app` leaves its binary unchanged.
 - Installer-wrapper reproducibility depends on `tauri-bundler` honoring `SOURCE_DATE_EPOCH` and may need `strip-nondeterminism` post-processing.
 - Cross-distro rebuilds may differ at the binary level due to the system `cc`/glibc; match the recorded build environment for an exact comparison.
 
