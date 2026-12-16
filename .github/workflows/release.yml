@@ -96,7 +96,8 @@ jobs:
           sudo apt-get install -y \
             libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
             libjavascriptcoregtk-4.1-dev librsvg2-dev libappindicator3-dev \
-            libssl-dev build-essential libudev-dev libusb-1.0-0-dev
+            libssl-dev build-essential libudev-dev libusb-1.0-0-dev \
+            libarchive-tools
 
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -133,11 +134,14 @@ jobs:
         # and folded into the signed SHA256SUMS so an independent rebuild can be
         # compared without trusting the installer wrappers. See
         # docs/external/reproducible-builds.md.
+        # `tauri build` patches the binary differently for each package type, so
+        # hash the binary inside each package rather than target/release/desktop-app.
         run: |
           dist_digest="$(cd desktop-app/dist && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)"
+          binary_digests="$(scripts/linux-package-digests.sh target/release/bundle)"
           {
             echo "# Tier 1 reproducibility digests — linux (${{ matrix.arch }})"
-            echo "binary(desktop-app)  $(sha256sum target/release/desktop-app | cut -d' ' -f1)"
+            echo "${binary_digests}"
             echo "frontend(dist)       ${dist_digest}"
           } > repro-digests-linux-${{ matrix.arch }}.txt
           cat repro-digests-linux-${{ matrix.arch }}.txt

@@ -55,25 +55,34 @@ echo "==> SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH (release commit author date)"
 echo "==> Building Tauri bundle (this compiles the release binary)…"
 ( cd desktop-app && npm ci && npm run tauri build )
 
-BIN_DIGEST="$(sha256 target/release/desktop-app)"
+# On Linux, `tauri build` patches the binary differently for each package type,
+# so compare the binary inside each package (one line per package, as in
+# release.yml). On macOS, keep comparing target/release/desktop-app.
+if [[ "$(uname -s)" == Linux ]]; then
+	BIN_LINES="$(scripts/linux-package-digests.sh target/release/bundle)"
+else
+	BIN_LINES="binary(desktop-app)  $(sha256 target/release/desktop-app)"
+fi
 DIST_DIGEST="$(dist_digest)"
 
 echo
 echo "==> Locally rebuilt digests:"
-echo "    binary(desktop-app)  $BIN_DIGEST"
+echo "$BIN_LINES" | sed 's/^/    /'
 echo "    frontend(dist)       $DIST_DIGEST"
 echo
 
 # The reference lists per-platform sections; a match on either OS section's
-# binary line plus the frontend line is a successful reproduction for this host.
+# binary lines plus the frontend line is a successful reproduction for this host.
 status=0
-if grep -q "$BIN_DIGEST" "$REFERENCE"; then
-	echo "OK   binary digest matches the published reference"
-else
-	echo "FAIL binary digest NOT found in $REFERENCE"
-	echo "     run 'diffoscope' against the published binary to explain the diff"
-	status=1
-fi
+while read -r label digest; do
+	if grep -q "$digest" "$REFERENCE"; then
+		echo "OK   $label digest matches the published reference"
+	else
+		echo "FAIL $label digest NOT found in $REFERENCE"
+		echo "     run 'diffoscope' against the published binary to explain the diff"
+		status=1
+	fi
+done <<< "$BIN_LINES"
 if grep -q "$DIST_DIGEST" "$REFERENCE"; then
 	echo "OK   frontend digest matches the published reference"
 else
