@@ -12,11 +12,11 @@ Reproducibility is asserted at the layer where the trust actually lives — **th
 
 | Layer | Artifact | Reproducible? |
 |---|---|---|
-| **Tier 1** | `target/release/desktop-app` binary + Vite `dist/` frontend | **Yes — verified, bit-for-bit** |
+| **Tier 1** | `desktop-app` binary as shipped in each package (.deb, .rpm, AppImage, macOS .app) + Vite `dist/` frontend | **Yes — verified, bit-for-bit** |
 | Tier 2 | `.deb` / `.rpm` / AppImage installer wrappers | Partial — wrapper metadata may not be deterministic |
-| Tier 3 | Signed macOS `.dmg` | **No, by construction** — the code signature is non-deterministic; reproduce the unsigned `.app` payload instead. Today the signature is ad-hoc; with an Apple Developer ID, notarization adds to this |
+| Tier 3 | macOS `.dmg` | Partial — the `.dmg` wrapper is not claimed reproducible. The binary inside the `.app` is Tier 1 while the signature is ad-hoc, because ad-hoc signing is deterministic. An Apple Developer ID signature with a secure timestamp, and notarization, would not be |
 
-A verifier rebuilds and compares the **binary** and **frontend** digests. The installer files are covered for integrity by the signed `SHA256SUMS` manifest but are not claimed to be bit-for-bit reproducible.
+A verifier rebuilds and compares the **binary** and **frontend** digests. `tauri build` patches the binary differently for each package type, so the reference lists one binary digest per package: `binary(deb)`, `binary(rpm)` and `binary(appimage)` for each Linux architecture, and `binary(app)` for macOS (the binary inside the ad-hoc signed `.app`). The installer files are covered for integrity by the signed `SHA256SUMS` manifest but are not claimed to be bit-for-bit reproducible.
 
 ## How Determinism Is Achieved
 
@@ -43,10 +43,19 @@ gh release download vX.Y.Z --pattern 'REPRODUCIBLE-DIGESTS.txt'
 scripts/verify-reproducible-build.sh REPRODUCIBLE-DIGESTS.txt
 ```
 
-The script sets `SOURCE_DATE_EPOCH`, rebuilds the Tauri bundle, computes the binary and frontend digests, and checks them against the reference. Expected output ends with:
+The script sets `SOURCE_DATE_EPOCH`, rebuilds the Tauri bundle, computes the binary and frontend digests, and checks them against the reference. On Linux it hashes the binary inside each rebuilt package; on macOS it ad-hoc signs the rebuilt `.app` the same way the release workflow does, then hashes the binary inside it. Expected output on Linux ends with:
 
 ```
-OK   binary digest matches the published reference
+OK   binary(deb) digest matches the published reference
+OK   binary(rpm) digest matches the published reference
+OK   binary(appimage) digest matches the published reference
+OK   frontend digest matches the published reference
+```
+
+On macOS:
+
+```
+OK   binary(app) digest matches the published reference
 OK   frontend digest matches the published reference
 ```
 
@@ -56,17 +65,17 @@ OK   frontend digest matches the published reference
 
 ## If a Digest Does Not Match
 
-A mismatch means some non-determinism leaked in. Explain it with [`diffoscope`](https://diffoscope.org/) against the published binary:
+A mismatch means some non-determinism leaked in. Explain it with [`diffoscope`](https://diffoscope.org/) against the binary from the published package of the same type (for example `usr/bin/desktop-app` from the published `.deb`, or `Contents/MacOS/desktop-app` from the `.app` in the published `.dmg`):
 
 ```bash
-diffoscope published/desktop-app target/release/desktop-app
+diffoscope published/desktop-app rebuilt/desktop-app
 ```
 
 Common causes: a different toolchain or Node version (re-check `rust-toolchain.toml` / `.nvmrc`), a dirty working tree, or a cross-distro difference in the system `cc`/glibc used for C dependencies — reproducibility is only guaranteed relative to the recorded CI build environment for the target architecture in `.github/workflows/release.yml`.
 
 ## Known Limits
 
-- Signed macOS `.dmg` is **out of scope** for bit-for-bit — reproduce the unsigned binary instead.
+- The macOS `.dmg` wrapper is **out of scope** for bit-for-bit; the binary inside its `.app` is in scope while the signature is ad-hoc.
 - Installer-wrapper reproducibility depends on `tauri-bundler` honoring `SOURCE_DATE_EPOCH` and may need `strip-nondeterminism` post-processing.
 - Cross-distro rebuilds may differ at the binary level due to the system `cc`/glibc; match the recorded build environment for an exact comparison.
 

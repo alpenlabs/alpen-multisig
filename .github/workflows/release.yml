@@ -236,10 +236,14 @@ jobs:
         # reproducible by construction; we record the unsigned binary + frontend
         # (Tier 1) only. See docs/external/reproducible-builds.md.
         run: |
+          # Hash the binary inside the re-signed .app (what the .dmg ships), not
+          # target/release/desktop-app: the ad-hoc re-sign rewrites the binary's
+          # signature. Ad-hoc signing is deterministic, so a verifier who re-signs
+          # the same way gets the same digest.
           dist_digest="$(cd desktop-app/dist && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -d' ' -f1)"
           {
-            echo "# Tier 1 reproducibility digests — macos (${{ matrix.arch }}, unsigned .app payload)"
-            echo "binary(desktop-app)  $(shasum -a 256 target/release/desktop-app | cut -d' ' -f1)"
+            echo "# Tier 1 reproducibility digests — macos (${{ matrix.arch }}, ad-hoc signed .app)"
+            echo "binary(app)          $(shasum -a 256 "target/release/bundle/macos/Strata Multisig.app/Contents/MacOS/desktop-app" | cut -d' ' -f1)"
             echo "frontend(dist)       ${dist_digest}"
           } > repro-digests-macos-${{ matrix.arch }}.txt
           cat repro-digests-macos-${{ matrix.arch }}.txt

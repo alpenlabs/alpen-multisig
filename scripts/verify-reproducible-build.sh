@@ -5,9 +5,9 @@
 # published, signed reference.
 #
 # Reproducibility scope (D4 / NF-2): this verifies the *code that runs* — the
-# `desktop-app` release binary and the Vite `dist/` frontend — not the installer
-# wrappers (.deb/.rpm/AppImage/.dmg), which are only partially reproducible, and
-# not the signed macOS .dmg, which cannot be bit-for-bit by construction.
+# `desktop-app` binary as shipped in each package (.deb, .rpm, AppImage, macOS
+# .app) and the Vite `dist/` frontend — not the installer wrappers themselves,
+# which are only partially reproducible.
 # See docs/external/reproducible-builds.md for the full rationale.
 #
 # Usage:
@@ -55,13 +55,17 @@ echo "==> SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH (release commit author date)"
 echo "==> Building Tauri bundle (this compiles the release binary)…"
 ( cd desktop-app && npm ci && npm run tauri build )
 
-# On Linux, `tauri build` patches the binary differently for each package type,
-# so compare the binary inside each package (one line per package, as in
-# release.yml). On macOS, keep comparing target/release/desktop-app.
+# Compare the binary as shipped, with the same labels as release.yml.
+# Linux: `tauri build` patches the binary differently for each package type,
+# so hash the binary inside each package.
+# macOS: MUST mirror release.yml's ad-hoc re-sign of the .app, which rewrites
+# the binary's signature; ad-hoc signing is deterministic.
 if [[ "$(uname -s)" == Linux ]]; then
 	BIN_LINES="$(scripts/linux-package-digests.sh target/release/bundle)"
 else
-	BIN_LINES="binary(desktop-app)  $(sha256 target/release/desktop-app)"
+	APP_PATH="target/release/bundle/macos/Strata Multisig.app"
+	codesign --force --deep --sign - "$APP_PATH"
+	BIN_LINES="binary(app)          $(sha256 "$APP_PATH/Contents/MacOS/desktop-app")"
 fi
 DIST_DIGEST="$(dist_digest)"
 

@@ -50,12 +50,12 @@ Each release includes:
 The application supports reproducible builds at the binary and frontend level. An independent party can rebuild from source and verify bit-for-bit identity with the published release.
 
 **What is reproducible:**
-- The Rust binary (`target/release/desktop-app`)
+- The Rust binary as shipped in each package (`.deb`, `.rpm`, AppImage, macOS `.app`); one digest per package type
 - The frontend bundle (`dist/`)
 
 **What is not reproducible:**
 - Installer wrappers (`.deb`, `.rpm`, `.AppImage`) — wrapper metadata may not be deterministic
-- The macOS `.dmg` — the signature is not deterministic; reproduce the unsigned `.app` payload instead
+- The macOS `.dmg` wrapper — the binary inside its ad-hoc signed `.app` is reproducible
 
 See [Reproducible Builds](./reproducible-builds.md) for verification instructions.
 
