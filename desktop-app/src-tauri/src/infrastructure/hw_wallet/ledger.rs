@@ -680,6 +680,54 @@ fn get_account_xpub_unlocked(path: &str) -> Result<String, String> {
     }
 }
 
+async fn get_account_identity_with<T>(
+    client: &BitcoinClient<T>,
+    derivation_path: &DerivationPath,
+) -> Result<(String, u32), String>
+where
+    T: async_client::Transport + Sync,
+    T::Error: std::fmt::Debug,
+{
+    let account_xpub = client
+        .get_extended_pubkey(derivation_path, false)
+        .await
+        .map_err(|e| map_ledger_error("get_extended_pubkey", &format!("{e:?}")))?
+        .to_string();
+    let fingerprint = client
+        .get_master_fingerprint()
+        .await
+        .map_err(|e| map_ledger_error("get_master_fingerprint", &format!("{e:?}")))?;
+    Ok((account_xpub, u32::from_le_bytes(fingerprint.to_bytes())))
+}
+
+/// Reads the account xpub and root fingerprint through one client while holding the process-wide
+/// Ledger lock, so a session cannot combine independently supplied hardware identity fields.
+pub fn get_account_identity(path: &str) -> Result<(String, u32), String> {
+    with_ledger_device(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("tokio runtime: {e}"))?;
+        let derivation_path =
+            DerivationPath::from_str(path).map_err(|e| format!("Invalid path: {e}"))?;
+
+        if let Ok(url) = std::env::var("LEDGER_SPECULOS_URL") {
+            runtime.block_on(async {
+                let client = bitcoin_client_for_speculos(&url)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                get_account_identity_with(&client, &derivation_path).await
+            })
+        } else {
+            let hidapi = HidApi::new().map_err(|e| format!("HidApi init failed: {e}"))?;
+            let transport = TransportNativeHID::new(&hidapi)
+                .map_err(|e| format!("Ledger not found or locked: {e}"))?;
+            let client = BitcoinClient::new(HidTransport(transport));
+            runtime.block_on(get_account_identity_with(&client, &derivation_path))
+        }
+    })
+}
+
 /// Returns the master fingerprint from the Ledger device.
 /// Uses the BitcoinClient's native get_master_fingerprint method.
 fn admin_wallet_account_origin_path(network: bitcoin::Network) -> &'static str {

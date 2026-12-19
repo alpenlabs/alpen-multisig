@@ -32,7 +32,7 @@ export type WalletPanelContentProps = {
 	hwDeviceType: 'trezor' | 'ledger' | null
 	/** Connect-returned Admin ID derivation path (authoritative verify-on-device path). */
 	adminIdDerivationPath: string | undefined
-	/** Connect-returned BIP-86 Admin Wallet account path (receive verify-on-device path). */
+	/** Native capability metadata; receive verification now derives its path from session state. */
 	adminWalletAccountPath: string | null
 	isAddressesLoading: boolean
 	addressRows: AddressWithBalanceView[] | null
@@ -66,7 +66,6 @@ export function WalletPanelContent({
 	receiveVerifyAddress,
 	hwDeviceType,
 	adminIdDerivationPath,
-	adminWalletAccountPath,
 	isAddressesLoading,
 	addressRows,
 	addressRowsLoading,
@@ -167,10 +166,9 @@ export function WalletPanelContent({
 					address={receiveAddress ?? ''}
 					isLoading={isAddressesLoading}
 					verify={
-						hwDeviceType && receiveIndex !== null && adminWalletAccountPath
+						hwDeviceType && receiveIndex !== null
 							? {
 									deviceType: hwDeviceType,
-									accountPath: adminWalletAccountPath,
 									index: receiveIndex,
 									verifyAddress: receiveVerifyAddress ?? undefined,
 								}

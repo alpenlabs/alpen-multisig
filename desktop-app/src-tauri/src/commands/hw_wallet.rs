@@ -9,7 +9,7 @@ use desktop_app::infrastructure::network_env::network_from_env;
 use desktop_app::infrastructure::signing::{self, SignatureResult};
 
 /// Parses the device-kind IPC token into a [`HwDeviceType`] (case-insensitive).
-fn parse_device_kind(token: &str) -> Result<HwDeviceType, String> {
+pub(super) fn parse_device_kind(token: &str) -> Result<HwDeviceType, String> {
     match token.trim().to_ascii_lowercase().as_str() {
         "trezor" => Ok(HwDeviceType::Trezor),
         "ledger" => Ok(HwDeviceType::Ledger),
@@ -129,6 +129,11 @@ pub async fn verify_address_on_device(
 ) -> Result<String, String> {
     let device = parse_device_kind(&device_type)?;
     let script = AddressScriptType::parse(&script_type)?;
+    if script == AddressScriptType::Taproot {
+        return Err(
+            "Admin Wallet receive addresses must use session-bound verification".to_string(),
+        );
+    }
     let net = parse_verify_network(network.as_deref());
     tokio::task::spawn_blocking(move || device.verify_address(derivation_path, script, net))
         .await
@@ -138,8 +143,8 @@ pub async fn verify_address_on_device(
 #[cfg(test)]
 mod tests {
     use super::{
-        admin_wallet_account_path, parse_device_kind, parse_verify_network, AddressScriptType,
-        HwDeviceType, Network,
+        admin_wallet_account_path, parse_device_kind, parse_verify_network,
+        verify_address_on_device, AddressScriptType, HwDeviceType, Network,
     };
 
     #[test]
@@ -159,6 +164,19 @@ mod tests {
             AddressScriptType::parse("p2wpkh"),
             Ok(AddressScriptType::WitnessPubkeyHash)
         );
+    }
+
+    #[tokio::test]
+    async fn generic_verify_rejects_receive_address_requests() {
+        let error = verify_address_on_device(
+            "m/86'/0'/73'/0/0".to_string(),
+            "trezor".to_string(),
+            "p2tr".to_string(),
+            Some("bitcoin".to_string()),
+        )
+        .await
+        .expect_err("receive verification must use the session-bound command");
+        assert!(error.contains("session-bound verification"));
     }
 
     #[test]

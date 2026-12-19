@@ -13,7 +13,7 @@ const stubSignSighash = async () => ({
 const stubConnect = async () => ({ deviceLabel: 'stub', derivationPath: "m/44'/0'/0'" })
 const stubDisconnect = async () => {}
 
-// --- Behavior 1: HW vendor (trezor/ledger) calls getAccountXpub then walletSessionInitWatchOnly ---
+// --- Behavior 1: HW vendors use the native atomic identity command ---
 
 const trezorAdapter: WalletAdapter = {
 	vendor: 'trezor',
@@ -21,53 +21,39 @@ const trezorAdapter: WalletAdapter = {
 	connect: stubConnect,
 	disconnect: stubDisconnect,
 	signSighash: stubSignSighash,
-	getAccountXpub: async () => 'xpub_from_device',
-	getMasterFingerprint: async () => 0xabcd1234,
+	getAccountXpub: async () => {
+		throw new Error('renderer must not fetch the xpub during session initialization')
+	},
+	getMasterFingerprint: async () => {
+		throw new Error('renderer must not fetch the fingerprint during session initialization')
+	},
 }
 
-let watchOnlyCalledWith: {
-	xpub: string
-	masterFingerprint?: number
-	deviceType?: string
-} | null = null
-const mockWalletSessionInitWatchOnly = async (input: {
-	xpub: string
-	masterFingerprint?: number
-	deviceType?: string
-}): Promise<ApiResult<null>> => {
-	watchOnlyCalledWith = input
+let hardwareCalledWith: 'trezor' | 'ledger' | null = null
+const mockWalletSessionInitHardware = async (deviceType: 'trezor' | 'ledger'): Promise<ApiResult<null>> => {
+	hardwareCalledWith = deviceType
 	return { ok: true, data: null }
 }
 const mockWalletSessionInit = async (_input: { mnemonic: string }): Promise<ApiResult<null>> => {
 	throw new Error('walletSessionInit must not be called for HW vendors')
 }
 
-await initAdminWalletForAdapter(trezorAdapter, mockWalletSessionInitWatchOnly, mockWalletSessionInit)
-assert.deepEqual(watchOnlyCalledWith, {
-	xpub: 'xpub_from_device',
-	masterFingerprint: 0xabcd1234,
-	deviceType: 'trezor',
-})
-console.log('session-provider-vendor-branch: trezor calls walletSessionInitWatchOnly OK')
+await initAdminWalletForAdapter(trezorAdapter, mockWalletSessionInitHardware, mockWalletSessionInit)
+assert.equal(hardwareCalledWith, 'trezor')
+console.log('session-provider-vendor-branch: trezor calls walletSessionInitHardware OK')
 
 // ledger same behavior
-watchOnlyCalledWith = null
+hardwareCalledWith = null
 const ledgerAdapter: WalletAdapter = {
 	vendor: 'ledger',
 	supportsSighashSigning: true,
 	connect: stubConnect,
 	disconnect: stubDisconnect,
 	signSighash: stubSignSighash,
-	getAccountXpub: async () => 'xpub_ledger',
-	getMasterFingerprint: async () => 0xdeadbeef,
 }
-await initAdminWalletForAdapter(ledgerAdapter, mockWalletSessionInitWatchOnly, mockWalletSessionInit)
-assert.deepEqual(watchOnlyCalledWith, {
-	xpub: 'xpub_ledger',
-	masterFingerprint: 0xdeadbeef,
-	deviceType: 'ledger',
-})
-console.log('session-provider-vendor-branch: ledger calls walletSessionInitWatchOnly OK')
+await initAdminWalletForAdapter(ledgerAdapter, mockWalletSessionInitHardware, mockWalletSessionInit)
+assert.equal(hardwareCalledWith, 'ledger')
+console.log('session-provider-vendor-branch: ledger calls walletSessionInitHardware OK')
 
 // --- Behavior 2: mnemonic vendor calls walletSessionInit (regression) ---
 
@@ -76,8 +62,8 @@ const mockWalletSessionInitForMnemonic = async (input: { mnemonic: string }): Pr
 	mnemonicCalledWith = input
 	return { ok: true, data: null }
 }
-const mockWatchOnlyForMnemonic = async (_input: { xpub: string }): Promise<ApiResult<null>> => {
-	throw new Error('walletSessionInitWatchOnly must not be called for mnemonic')
+const mockHardwareForMnemonic = async (_deviceType: 'trezor' | 'ledger'): Promise<ApiResult<null>> => {
+	throw new Error('walletSessionInitHardware must not be called for mnemonic')
 }
 
 const mnemonicAdapter: WalletAdapter & { getMnemonic(): string } = {
@@ -88,13 +74,13 @@ const mnemonicAdapter: WalletAdapter & { getMnemonic(): string } = {
 	signSighash: stubSignSighash,
 	getMnemonic: () => 'word1 word2 word3',
 }
-await initAdminWalletForAdapter(mnemonicAdapter, mockWatchOnlyForMnemonic, mockWalletSessionInitForMnemonic)
+await initAdminWalletForAdapter(mnemonicAdapter, mockHardwareForMnemonic, mockWalletSessionInitForMnemonic)
 assert.deepEqual(mnemonicCalledWith, { mnemonic: 'word1 word2 word3' }, 'mnemonic: walletSessionInit called')
 console.log('session-provider-vendor-branch: mnemonic calls walletSessionInit OK')
 
 // --- Behavior 3: mock vendor calls neither ---
 
-let watchOnlyForMock = false
+let hardwareForMock = false
 let sessionInitForMock = false
 const mockAdapter: WalletAdapter = {
 	vendor: 'mock',
@@ -106,7 +92,7 @@ const mockAdapter: WalletAdapter = {
 await initAdminWalletForAdapter(
 	mockAdapter,
 	async () => {
-		watchOnlyForMock = true
+		hardwareForMock = true
 		return { ok: true, data: null }
 	},
 	async () => {
@@ -114,6 +100,6 @@ await initAdminWalletForAdapter(
 		return { ok: true, data: null }
 	},
 )
-assert.equal(watchOnlyForMock, false, 'mock: walletSessionInitWatchOnly not called')
+assert.equal(hardwareForMock, false, 'mock: walletSessionInitHardware not called')
 assert.equal(sessionInitForMock, false, 'mock: walletSessionInit not called')
 console.log('session-provider-vendor-branch: mock vendor skips both inits OK')

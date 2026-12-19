@@ -7,7 +7,7 @@ import {
 	orchestratorAuthStart,
 	getOrchestratorBaseUrl,
 } from '@/api/orchestrator-auth'
-import { walletSessionInit, walletSessionInitWatchOnly } from '@/api/admin-wallet'
+import { walletSessionInit, walletSessionInitHardware } from '@/api/admin-wallet'
 import { payoutSignOut } from '@/api/payout-admin'
 import { SessionContext, type SigningStepInfo } from '@/contexts/session-context'
 import { initAdminWalletForAdapter } from '@/contexts/session-provider-vendor-branch'
@@ -104,7 +104,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 	/** Normal flow: admin wallet init + orchestrator auth (1 hardware-wallet signature). */
 	const connectOrchestratorSession = useCallback(async () => {
 		try {
-			const adminWalletInit = await initAdminWalletForAdapter(adapter, walletSessionInitWatchOnly, walletSessionInit)
+			const adminWalletInit = await initAdminWalletForAdapter(adapter, walletSessionInitHardware, walletSessionInit)
 			if (!adminWalletInit.ok) {
 				throw new Error(
 					adminWalletInit.error ?? 'Admin Wallet session could not be started — reconnect your wallet and try again',
@@ -147,7 +147,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 				setSigningStep({ challengeMessage, step: 1, totalSteps: 1 })
 				return adapter.signSighash(challengeMessage)
 			})
-			const adminWalletInit = await initAdminWalletForAdapter(adapter, walletSessionInitWatchOnly, walletSessionInit)
+			const adminWalletInit = await initAdminWalletForAdapter(adapter, walletSessionInitHardware, walletSessionInit)
 			if (!adminWalletInit.ok) {
 				throw new Error(
 					adminWalletInit.error ?? 'Admin Wallet session could not be started — reconnect your wallet and try again',

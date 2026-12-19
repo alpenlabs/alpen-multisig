@@ -20,9 +20,11 @@ const calls: Array<{ cmd: string; args: unknown }> = []
 	},
 }
 
-const { walletSessionInitWatchOnly, walletSessionInit, getAdminWalletCanSign } = await import('./admin-wallet.ts')
+const { walletSessionInitWatchOnly, walletSessionInitHardware, walletSessionInit, getAdminWalletCanSign } =
+	await import('./admin-wallet.ts')
 
 assert.equal(typeof walletSessionInitWatchOnly, 'function')
+assert.equal(typeof walletSessionInitHardware, 'function')
 assert.equal(typeof getAdminWalletCanSign, 'function')
 
 // Watch-only init must wrap the payload in { input } so Tauri can bind the `input` param.
@@ -35,6 +37,12 @@ assert.deepEqual(
 	'watch-only init payload must be wrapped in { input }',
 )
 
+// Hardware identity is selected and read natively; no renderer xpub or fingerprint crosses IPC.
+await walletSessionInitHardware('ledger')
+const hardwareCall = calls[calls.length - 1]
+assert.equal(hardwareCall.cmd, 'wallet_session_init_hardware')
+assert.deepEqual(hardwareCall.args, { deviceType: 'ledger' }, 'hardware init accepts only the device family')
+
 // Consistency with the mnemonic path (which already wraps in { input }).
 await walletSessionInit({ mnemonic: 'abandon about' })
 const mnemonicCall = calls[calls.length - 1]
@@ -45,4 +53,4 @@ assert.deepEqual(
 )
 
 console.log('admin-wallet-watch-only: init payloads wrapped in { input } OK')
-console.log('admin-wallet-watch-only: walletSessionInitWatchOnly / getAdminWalletCanSign exported OK')
+console.log('admin-wallet-watch-only: watch-only, hardware, and capability bridges exported OK')

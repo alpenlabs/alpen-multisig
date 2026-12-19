@@ -10,7 +10,7 @@ import {
 	type Proposal,
 } from '@/api/proposals'
 
-import { getAdminWalletCanSign, walletSessionInit, walletSessionInitWatchOnly } from '@/api/admin-wallet'
+import { getAdminWalletCanSign, walletSessionInit, walletSessionInitHardware } from '@/api/admin-wallet'
 import { adminWalletCapabilitySchema } from '@/api/ipc-schemas'
 import { initAdminWalletForAdapter } from '@/contexts/session-provider-vendor-branch'
 import type { WalletAdapter } from '@/wallet/types'
@@ -277,7 +277,7 @@ export function useBroadcastProposal(
 			return
 		}
 		if (adapter !== undefined) {
-			const sessionInit = await initAdminWalletForAdapter(adapter, walletSessionInitWatchOnly, walletSessionInit)
+			const sessionInit = await initAdminWalletForAdapter(adapter, walletSessionInitHardware, walletSessionInit)
 			if (!sessionInit.ok) {
 				setError(
 					deriveBroadcastError(
