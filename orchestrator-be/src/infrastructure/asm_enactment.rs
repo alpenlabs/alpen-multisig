@@ -5,6 +5,7 @@
 
 use strata_asm_admin_threshold_sig::{P2wpkhAddress, ThresholdConfigUpdate};
 use strata_asm_admin_types::Role;
+use strata_asm_proto_bridge_state::operator::OperatorTable;
 use strata_asm_txs_admin::actions::{MultisigAction, UpdateAction};
 use strata_predicate::PredicateKey;
 
@@ -87,15 +88,9 @@ pub(crate) async fn is_proposal_enacted_on_asm(
         }
         MultisigAction::Update(UpdateAction::OperatorSet(update)) => {
             let bridge = asm_rpc::decode_bridge_state(&anchor).map_err(AppError::BadRequest)?;
-            let current_keys: Vec<String> = bridge
-                .operators()
-                .operators()
-                .iter()
-                .map(|e| hex::encode(e.musig2_pk().x_only_public_key().0.serialize()))
-                .collect();
             let (add_members, remove_members) = update.clone().into_inner();
             Ok(operator_set_post_conditions_met(
-                &current_keys,
+                bridge.operators(),
                 &add_members,
                 &remove_members,
             ))
@@ -419,36 +414,34 @@ fn multisig_update_post_conditions_met(
             .any(|signer| canonical_signers.contains(signer))
 }
 
-/// Checks whether the current operator set satisfies the post-conditions of an operator set
+/// Checks whether the live operator table satisfies the post-conditions of an operator set
 /// update action.
 ///
-/// - Add-only or mixed add+remove: all added keys must be present in the current set.
-/// - Remove-only: heuristic — if removing index N, the original set had at least N+1 operators.
-///   After removal, if the current count is <= N, at least one removal happened. This works
-///   when removing from the end but may miss enactments that remove from the middle.
-///   TODO: store the original operator set (or hash) in proposal metadata for reliable detection.
-/// - No-op (neither add nor remove): treated as already enacted (vacuous).
+/// Upstream never deletes an operator entry: `OperatorTable::apply_membership_changes` clears a
+/// removed operator's bit in the current N/N membership and gives an added key a fresh index
+/// marked active. The entry list only ever grows, so both terms are read from the current
+/// membership, not from the list of every operator ever registered:
+///
+/// - every added key belongs to an operator that is active now;
+/// - no removed index is active now.
+///
+/// An update that adds nothing and removes nothing is vacuously enacted.
 fn operator_set_post_conditions_met(
-    current_keys: &[String],
+    operators: &OperatorTable,
     add_members: &[strata_crypto::EvenPublicKey],
     remove_members: &[u32],
 ) -> bool {
-    match (add_members.is_empty(), remove_members.is_empty()) {
-        // Add-only or mixed add+remove: check all added keys are present in the current set.
-        (false, _) => add_members.iter().all(|pk| {
-            let key_hex = hex::encode(pk.x_only_public_key().0.serialize());
-            current_keys
-                .iter()
-                .any(|k| k.eq_ignore_ascii_case(&key_hex))
-        }),
-        // Remove-only: heuristic based on the max removed index.
-        (true, false) => {
-            let max_remove_index = remove_members.iter().max().copied().unwrap_or(0);
-            current_keys.len() as u32 <= max_remove_index
-        }
-        // No-op (neither add nor remove): treat as already enacted (vacuous).
-        (true, true) => true,
-    }
+    let added_are_active = add_members.iter().all(|key| {
+        operators
+            .operators()
+            .iter()
+            .any(|entry| entry.musig2_pk() == key && operators.is_in_current_multisig(entry.idx()))
+    });
+    let removed_are_inactive = remove_members
+        .iter()
+        .all(|&idx| !operators.is_in_current_multisig(idx));
+
+    added_are_active && removed_are_inactive
 }
 
 // In-process ASM enactment mock — compiled only under `cfg(test)` or `dev-mocks`.
@@ -492,10 +485,6 @@ mod tests {
         let pubkey = secret.public_key(&secp);
         let (x_only, _parity) = pubkey.x_only_public_key();
         strata_crypto::EvenPublicKey::from(x_only)
-    }
-
-    fn even_key_hex_from_scalar(n: u64) -> String {
-        hex::encode(even_pubkey_from_scalar(n).x_only_public_key().0.serialize())
     }
 
     /// A `snapshot_of` for exactly two roles — the simplest lookup that still lets a test say
@@ -549,44 +538,74 @@ mod tests {
         ));
     }
 
+    /// The live operator table the ASM would hold after bootstrapping with keys `1..=count`.
+    fn operator_table(count: u64) -> OperatorTable {
+        let keys: Vec<_> = (1..=count).map(even_pubkey_from_scalar).collect();
+        OperatorTable::from_operator_list(&keys)
+    }
+
     #[test]
     fn operator_set_add_only_enacted_when_keys_present() {
-        let pk = even_pubkey_from_scalar(1);
-        let current = vec![even_key_hex_from_scalar(1), even_key_hex_from_scalar(2)];
-        assert!(operator_set_post_conditions_met(&current, &[pk], &[]));
+        let mut table = operator_table(2);
+        let added = even_pubkey_from_scalar(3);
+        assert!(!operator_set_post_conditions_met(&table, &[added], &[]));
+        table.apply_membership_changes(&[added], &[]);
+        assert!(operator_set_post_conditions_met(&table, &[added], &[]));
     }
 
     #[test]
     fn operator_set_add_only_not_enacted_when_keys_missing() {
+        let table = operator_table(2);
         let pk = even_pubkey_from_scalar(3);
-        let current = vec![even_key_hex_from_scalar(1), even_key_hex_from_scalar(2)];
-        assert!(!operator_set_post_conditions_met(&current, &[pk], &[]));
+        assert!(!operator_set_post_conditions_met(&table, &[pk], &[]));
+    }
+
+    /// Upstream deactivates a removed operator and keeps its entry, so the table never shrinks.
+    /// The removal must be read from the current membership, wherever the index sits.
+    #[test]
+    fn operator_set_remove_only_enacted_once_the_operator_is_deactivated() {
+        for removed in [0, 1, 2] {
+            let mut table = operator_table(3);
+            assert!(!operator_set_post_conditions_met(&table, &[], &[removed]));
+            table.apply_membership_changes(&[], &[removed]);
+            assert_eq!(
+                table.operators().len(),
+                3,
+                "upstream keeps the removed entry"
+            );
+            assert!(
+                operator_set_post_conditions_met(&table, &[], &[removed]),
+                "removal of operator {removed} was applied upstream"
+            );
+        }
     }
 
     #[test]
-    fn operator_set_remove_only_enacted_when_count_shrunk() {
-        // Removing index 2 means original had at least 3 operators.
-        // After removal, if current count is <= 2, enactment is detected.
-        let current = vec![even_key_hex_from_scalar(1), even_key_hex_from_scalar(2)];
-        assert!(operator_set_post_conditions_met(&current, &[], &[2]));
+    fn operator_set_mixed_update_needs_both_the_add_and_the_removal() {
+        let mut table = operator_table(3);
+        let added = even_pubkey_from_scalar(4);
+        table.apply_membership_changes(&[added], &[]);
+        // The key is in, but operator 1 is still active: the update has not been applied.
+        assert!(!operator_set_post_conditions_met(&table, &[added], &[1]));
+        table.apply_membership_changes(&[], &[1]);
+        assert!(operator_set_post_conditions_met(&table, &[added], &[1]));
     }
 
+    /// Re-adding the key of a removed operator is a no-op upstream (duplicates are skipped), so
+    /// the key's presence in the table alone does not show the update applied.
     #[test]
-    fn operator_set_remove_only_not_enacted_when_count_unchanged() {
-        // Removing index 2 means original had at least 3 operators.
-        // If current count is still 3, removal hasn't happened yet.
-        let current = vec![
-            even_key_hex_from_scalar(1),
-            even_key_hex_from_scalar(2),
-            even_key_hex_from_scalar(3),
-        ];
-        assert!(!operator_set_post_conditions_met(&current, &[], &[2]));
+    fn operator_set_add_of_an_inactive_key_is_not_enacted() {
+        let mut table = operator_table(3);
+        table.apply_membership_changes(&[], &[1]);
+        let readded = even_pubkey_from_scalar(2);
+        table.apply_membership_changes(&[readded], &[]);
+        assert!(!operator_set_post_conditions_met(&table, &[readded], &[]));
     }
 
     #[test]
     fn operator_set_no_op_is_vacuously_enacted() {
-        let current = vec![even_key_hex_from_scalar(1)];
-        assert!(operator_set_post_conditions_met(&current, &[], &[]));
+        let table = operator_table(1);
+        assert!(operator_set_post_conditions_met(&table, &[], &[]));
     }
 
     /// The seqno term is what makes the answer per proposal: `safe_harbor().is_activated()` is
