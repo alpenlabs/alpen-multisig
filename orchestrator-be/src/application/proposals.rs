@@ -427,6 +427,35 @@ pub(crate) async fn expire_if_overdue(
     .ok_or(AppError::NotFound)
 }
 
+/// Refuse a signature or an approval once the proposal's window has closed.
+///
+/// Expiry is applied lazily, on read, so a proposal past its window can still be stored as
+/// `pending` when a write reaches it. Persist the `Expired` transition that read would have made
+/// and answer a conflict, so a proposal cannot collect signatures or be approved late.
+///
+/// A missing proposal or one of another authority is left to the write itself, which answers
+/// with its own status for those.
+pub(crate) async fn refuse_if_expired(
+    repo: &dyn ProposalRepository,
+    authority: Authority,
+    action_id: &ActionId,
+    expiry_days: u64,
+) -> Result<(), AppError> {
+    let Some(proposal) = repo.find_by_action_id(action_id).await? else {
+        return Ok(());
+    };
+    if proposal.authority != authority {
+        return Ok(());
+    }
+    let proposal = expire_if_overdue(repo, proposal, expiry_days).await?;
+    if proposal.status == ProposalStatus::Expired {
+        return Err(AppError::Conflict(
+            "proposal has expired; it can no longer be signed or approved".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Broadcast coordination (metadata only — on-chain execution is desktop-owned)
 // ---------------------------------------------------------------------------

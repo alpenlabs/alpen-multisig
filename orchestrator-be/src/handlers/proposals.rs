@@ -312,6 +312,15 @@ pub async fn approve_action(
     Path(action_id): Path<String>,
     Json(body): Json<ApproveActionRequest>,
 ) -> Result<Json<ProposalResponse>> {
+    let action_id = ActionId(action_id);
+    proposals::refuse_if_expired(
+        state.repo.as_ref(),
+        auth.authority,
+        &action_id,
+        state.proposal_expiry_days,
+    )
+    .await?;
+
     let sig = ProposalSignature {
         signer_pubkey: body.signer_pubkey,
         signature_hex: body.signature_hex,
@@ -325,7 +334,7 @@ pub async fn approve_action(
             authority: auth.authority,
             signer_pubkey: &auth.signer_pubkey,
         },
-        &ActionId(action_id),
+        &action_id,
         &sig,
     )
     .await?;
@@ -353,6 +362,15 @@ pub async fn patch_proposal(
         )));
     }
 
+    let action_id = ActionId(action_id);
+    proposals::refuse_if_expired(
+        state.repo.as_ref(),
+        auth.authority,
+        &action_id,
+        state.proposal_expiry_days,
+    )
+    .await?;
+
     let proposal = proposals::transition_to_approved(
         state.repo.as_ref(),
         proposals::SessionContext {
@@ -360,7 +378,7 @@ pub async fn patch_proposal(
             signer_pubkey: &auth.signer_pubkey,
         },
         &state.asm_rpc_url,
-        &ActionId(action_id),
+        &action_id,
     )
     .await?;
 
