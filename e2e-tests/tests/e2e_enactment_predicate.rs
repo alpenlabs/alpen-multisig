@@ -15,8 +15,6 @@ use bitcoin::secp256k1::Secp256k1;
 use bitcoin::Amount;
 use bitcoind_async_client::traits::Reader;
 use rand::rngs::OsRng;
-use ssz::Decode;
-use strata_asm_txs_admin::actions::MultisigAction;
 
 use desktop_app::domain::action::{Action, MultisigUpdate};
 use desktop_app::domain::authority::Authority;
@@ -120,17 +118,29 @@ async fn run_enactment_predicate(fixture: &SignerUpdateEnactedFixture) -> anyhow
 
     let secp = Secp256k1::new();
     let envelope_keypair = UntweakedKeypair::new(&secp, &mut OsRng);
-    let (commit_address, reveal_script, taproot_spend_info) =
-        anyhow_string(broadcast_tx::derive_commit_address(
-            &envelope_keypair,
-            &payload_bytes,
-            bitcoin::Network::Regtest,
-        ))?;
+    let change_keypair = UntweakedKeypair::new(&secp, &mut OsRng);
+    let change_pubkey = bitcoin::CompressedPublicKey::from_private_key(
+        &secp,
+        &bitcoin::PrivateKey::new(change_keypair.secret_key(), bitcoin::Network::Regtest),
+    )
+    .expect("valid compressed public key");
+    let change_spk =
+        bitcoin::Address::p2wpkh(&change_pubkey, bitcoin::Network::Regtest).script_pubkey();
+    let reveal = anyhow_string(broadcast_tx::Reveal::new(
+        &envelope_keypair,
+        &payload_bytes,
+        bitcoin::Network::Regtest,
+        &action_hex,
+        harness.asm_params.magic,
+        change_spk,
+    ))?;
+    let rate = desktop_app::domain::fee_rate::FeeRate::new(2_000, 1_000)?;
+    let amount = anyhow_string(reveal.commit_amount(rate))?;
 
     let commit_txid_str = harness
         .bitcoind
         .client
-        .send_to_address(&commit_address, Amount::from_sat(10_000))?
+        .send_to_address(&reveal.commit_address, Amount::from_sat(amount))?
         .0;
     let commit_txid: bitcoin::Txid = commit_txid_str.parse()?;
     let commit_tx = harness
@@ -140,26 +150,7 @@ async fn run_enactment_predicate(fixture: &SignerUpdateEnactedFixture) -> anyhow
         .0;
     let _ = harness.mine_block(None).await?;
 
-    let action_strata = MultisigAction::from_ssz_bytes(&hex::decode(&action_hex)?)?;
-    let change_keypair = UntweakedKeypair::new(&secp, &mut OsRng);
-    let change_pubkey = bitcoin::CompressedPublicKey::from_private_key(
-        &secp,
-        &bitcoin::PrivateKey::new(change_keypair.secret_key(), bitcoin::Network::Regtest),
-    )
-    .expect("valid compressed public key");
-    let change_spk =
-        bitcoin::Address::p2wpkh(&change_pubkey, bitcoin::Network::Regtest).script_pubkey();
-    let reveal_tx = anyhow_string(broadcast_tx::build_reveal_tx(
-        &envelope_keypair,
-        &reveal_script,
-        &taproot_spend_info,
-        &commit_tx,
-        &commit_address.script_pubkey(),
-        &action_strata,
-        harness.asm_params.magic,
-        change_spk,
-        1_000,
-    ))?;
+    let reveal_tx = anyhow_string(reveal.sign(&envelope_keypair, &commit_tx))?;
 
     let reveal_block_hash = harness.submit_and_mine_tx(&reveal_tx).await?;
     let reveal_height = harness.client.get_block_height(&reveal_block_hash).await?;

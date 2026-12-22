@@ -11,6 +11,7 @@ import type { BroadcastConfirmGateInput } from '../broadcast-proposal.ts'
 
 /** Everything green: funded wallet, signing available, nothing in flight. */
 const enabled: BroadcastConfirmGateInput = {
+	previewCurrent: true,
 	isBroadcasting: false,
 	canSign: true,
 	targetQueued: true,
@@ -35,6 +36,7 @@ assert.equal(gate({ adminWalletInfo: { balanceSats: 1 } }), false, 'any non-zero
 // ── Disabled ─────────────────────────────────────────────────────────────────
 
 assert.equal(gate({ isBroadcasting: true }), true, 'no double submit while a broadcast is in flight')
+assert.equal(gate({ previewCurrent: false }), true, 'waiting for a new fee preview must block')
 assert.equal(gate({ canSign: false }), true, 'signing unavailable must block')
 assert.equal(gate({ targetQueued: false }), true, 'a cancel whose target left the ASM queue must block')
 assert.equal(gate({ adminWalletInfo: { balanceSats: 0 } }), true, 'an unfunded admin wallet cannot pay the commit')

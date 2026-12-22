@@ -52,7 +52,14 @@ export function CancelProposalBroadcastScreen() {
 		error,
 		prepare,
 		broadcast,
-	} = useCancelBroadcast(getOrchestratorBaseUrl(), actionId ?? '', feeRateSatPerKvb, signerKind, adapter)
+	} = useCancelBroadcast(
+		getOrchestratorBaseUrl(),
+		actionId ?? '',
+		feeRateSatPerKvb,
+		signerKind,
+		adapter,
+		cardProps.adminWalletInfo?.balanceSats,
+	)
 
 	async function handleBack() {
 		await disconnectSession()
@@ -129,6 +136,7 @@ export function CancelProposalBroadcastScreen() {
 						<BroadcastDetailsCard
 							{...cardProps}
 							bundle={bundle}
+							feeRateSatPerKvb={feeRateSatPerKvb}
 							proposal={proposal}
 							walletVendor={adapter.vendor}
 							onBroadcast={() => void broadcast()}
@@ -138,6 +146,7 @@ export function CancelProposalBroadcastScreen() {
 							feeSelector={
 								feeState.status === 'ready' ? (
 									<FeeRateSelector
+										preview={bundle}
 										presets={feeState.presets}
 										selection={feeState.selection}
 										onSelectPreset={feeState.setPreset}

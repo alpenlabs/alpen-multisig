@@ -44,13 +44,15 @@ for (const [name, source] of Object.entries(screens)) {
 	}
 }
 
-// The cancel flow reaches useBroadcastProposal through useCancelBroadcast, so the two extra
+// The cancel flow reaches useBroadcastProposal through useCancelBroadcast, so the extra
 // arguments have to be forwarded at both hops — without them the Admin Wallet session is never
 // re-bound and a hardware signer never gets its "Approve on device…" prompt.
 const cancelScreen = screens['cancel-proposal-broadcast-screen.tsx']
 assert.ok(
-	/useCancelBroadcast\(.*?signerKind,\s*adapter\)/s.test(cancelScreen),
-	'cancel screen must pass signerKind and adapter to useCancelBroadcast',
+	/useCancelBroadcast\(.*?signerKind,\s*adapter,\s*cardProps\.adminWalletInfo\?\.balanceSats,?\s*\)/s.test(
+		cancelScreen,
+	),
+	'cancel screen must pass signerKind, adapter and balance to useCancelBroadcast',
 )
 
 const cancelHook = readFileSync(
@@ -58,8 +60,8 @@ const cancelHook = readFileSync(
 	'utf8',
 )
 assert.ok(
-	/useBroadcastProposal\(.*?signerKind,\s*adapter\)/s.test(cancelHook),
-	'useCancelBroadcast must forward signerKind and adapter to useBroadcastProposal',
+	/useBroadcastProposal\(.*?signerKind,\s*adapter,\s*false,\s*balanceSats,?\s*\)/s.test(cancelHook),
+	'useCancelBroadcast must forward signerKind, adapter and balance to useBroadcastProposal',
 )
 
 console.log('broadcast screens: admin-wallet wiring parity OK')

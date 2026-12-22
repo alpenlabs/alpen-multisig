@@ -38,9 +38,6 @@ export type BroadcastErrorCode =
 	| 'insufficient_fee'
 	| 'mempool_rejected'
 	| 'double_spend'
-	| 'consensus_violation'
-	| 'invalid_reveal'
-	| 'orphan_commit'
 	| 'device_disconnected'
 	| 'hw_signing_failed'
 	| 'session_expired'
@@ -48,15 +45,13 @@ export type BroadcastErrorCode =
 	| 'broadcast_rejected'
 	| 'broadcast_uncertain'
 	| 'reveal_not_broadcast'
-	| 'bundle_in_flight'
 	| 'unknown_error'
 
 /**
- * `await-network`: the commit is, or may be, on the network (#516). Nothing to do but let the
- * proposal update once the network has seen it — a fresh send could fund a second commit.
+ * `await-network`: the commit is, or may be, on the network. Offer the signed transactions
+ * for manual submission without starting another send.
  */
-export type BroadcastRecovery =
-	'retry' | 'resubmit-reveal' | 'reconnect-device' | 're-auth' | 'manual-broadcast' | 'await-network'
+export type BroadcastRecovery = 'retry' | 'reconnect-device' | 're-auth' | 'manual-broadcast' | 'await-network'
 
 export type BroadcastError = {
 	code: BroadcastErrorCode
@@ -70,9 +65,6 @@ const CODE_RECOVERY_MAP: Record<string, BroadcastRecovery> = {
 	insufficient_fee: 'retry',
 	mempool_rejected: 'retry',
 	double_spend: 'retry',
-	consensus_violation: 'resubmit-reveal',
-	invalid_reveal: 'resubmit-reveal',
-	orphan_commit: 'resubmit-reveal',
 	device_disconnected: 'reconnect-device',
 	hw_signing_failed: 'reconnect-device',
 	session_expired: 're-auth',
@@ -81,8 +73,6 @@ const CODE_RECOVERY_MAP: Record<string, BroadcastRecovery> = {
 	broadcast_rejected: 'retry',
 	broadcast_uncertain: 'await-network',
 	reveal_not_broadcast: 'await-network',
-	// A manual send refused because the same bundle is still stored and may be live.
-	bundle_in_flight: 'await-network',
 	unknown_error: 'retry',
 }
 
@@ -176,6 +166,7 @@ export function isBroadcastInFlightPhase(phase: BroadcastPhase): boolean {
 }
 
 export type BroadcastConfirmGateInput = {
+	previewCurrent: boolean
 	isBroadcasting: boolean
 	canSign: boolean
 	/** Cancel flow only: `false` means the targeted action is no longer queued on the ASM. */
@@ -193,6 +184,7 @@ export type BroadcastConfirmGateInput = {
  */
 export function isBroadcastConfirmDisabled(input: BroadcastConfirmGateInput): boolean {
 	return (
+		!input.previewCurrent ||
 		input.isBroadcasting ||
 		!input.canSign ||
 		input.targetQueued === false ||

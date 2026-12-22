@@ -150,14 +150,6 @@ pub async fn complete_auth(
     Ok(view)
 }
 
-/// A client for the orchestrator of the current, unexpired session — for background work that
-/// has no request to take a base URL from (the settle loop, #516). `None` without a session.
-pub fn authenticated_client() -> Option<HttpOrchestratorClient> {
-    let mut lock = state().lock().ok()?;
-    lock.clear_expired();
-    lock.session.as_ref().map(StoredOrchestratorSession::client)
-}
-
 /// Build an authenticated client only when the renderer's configured URL is the exact canonical
 /// URL that issued the current session. The client always uses the stored URL, never caller data.
 pub fn authenticated_client_for(base_url: &str) -> Result<HttpOrchestratorClient, String> {

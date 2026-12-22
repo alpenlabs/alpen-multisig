@@ -100,23 +100,11 @@ export function formatAdminWalletError(err: AdminWalletError): ErrorView {
 				body: 'This transaction does not signal RBF, so it cannot be replaced with a higher-fee version.',
 				severity: 'info',
 			}
-		case 'CpfpOutputUnavailable':
-			return {
-				title: 'Cannot accelerate this commit',
-				body: `The reveal change output needed for the acceleration is not spendable. ${err.message}`,
-				severity: 'warning',
-			}
 		case 'FeeTooLow':
 		case 'FeeRateTooLow':
 			return {
 				title: 'Fee too low to bump',
 				body: `The new rate must exceed what the transaction already pays. ${err.message}`,
-				severity: 'warning',
-			}
-		case 'FeeRateTooHigh':
-			return {
-				title: 'Rate too high for this package',
-				body: `The child transaction would pay more than a node accepts. ${err.message}`,
 				severity: 'warning',
 			}
 		case 'InvalidFeeRate':
@@ -129,12 +117,6 @@ export function formatAdminWalletError(err: AdminWalletError): ErrorView {
 			return {
 				title: 'Insufficient funds',
 				body: 'The wallet balance cannot cover this transaction and its fee.',
-				severity: 'warning',
-			}
-		case 'CpfpFundingUnavailable':
-			return {
-				title: 'No coins available to accelerate',
-				body: `The balance shown includes coins this acceleration cannot spend. ${err.message}`,
 				severity: 'warning',
 			}
 		case 'BuildFailed':

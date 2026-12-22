@@ -54,6 +54,7 @@ export function BroadcastProposalScreen() {
 		signerKind,
 		adapter,
 		additionalPair,
+		cardProps.adminWalletInfo?.balanceSats,
 	)
 
 	// Read live from the node, exactly like the create and sign screens: the note states a fact
@@ -136,6 +137,7 @@ export function BroadcastProposalScreen() {
 						<BroadcastDetailsCard
 							{...cardProps}
 							bundle={bundle}
+							feeRateSatPerKvb={feeRateSatPerKvb}
 							proposal={proposal}
 							walletVendor={adapter.vendor}
 							onBroadcast={() => void broadcast()}
@@ -144,6 +146,7 @@ export function BroadcastProposalScreen() {
 							feeSelector={
 								feeState.status === 'ready' ? (
 									<FeeRateSelector
+										preview={bundle}
 										presets={feeState.presets}
 										selection={feeState.selection}
 										onSelectPreset={feeState.setPreset}

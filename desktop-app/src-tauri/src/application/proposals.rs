@@ -10,8 +10,6 @@
 //! Signing and action encoding happen before reaching this layer.
 
 use bitcoin::{Network, ScriptBuf};
-use ssz::Decode;
-use strata_asm_txs_admin::actions::MultisigAction;
 use strata_l1_txfmt::MagicBytes;
 
 use crate::application::commit_funding::CommitFunding;
@@ -20,16 +18,9 @@ use crate::application::orchestrator_client::{
     OrchestratorError, RegisterBroadcastAttemptRequest, ReportBroadcastProgressRequest,
     TransitionProposalRequest,
 };
-use crate::application::pending_reveals::PendingReveals;
-use crate::application::tx_broadcaster::{
-    broadcast_pair_with_fallback, broadcast_single_with_fallback, TxBroadcaster, TxOutcome,
-};
-use crate::application::tx_settle::{
-    look_up, AbsenceTracker, AbsenceWindow, Presence, TrackedTx, TxLookup, Verdict,
-};
+use crate::application::tx_broadcaster::{broadcast_pair_with_fallback, TxBroadcaster, TxOutcome};
 use crate::domain::proposal::{Proposal, Signature};
 use crate::infrastructure::asm_role_membership;
-use crate::infrastructure::bitcoin_rpc::BitcoinRpcClient;
 use crate::infrastructure::broadcast_tx;
 
 /// Errors that can occur during proposal operations.
@@ -37,6 +28,22 @@ use crate::infrastructure::broadcast_tx;
 pub enum ProposalError {
     #[error("Orchestrator error: {0}")]
     Orchestrator(#[from] OrchestratorError),
+}
+
+/// Signed bytes for manual submission. Never include these in coordinator reports.
+#[derive(Debug, Clone)]
+pub struct SignedTransactions {
+    pub commit_tx_hex: String,
+    pub reveal_tx_hex: String,
+}
+
+impl SignedTransactions {
+    fn new(commit: &bitcoin::Transaction, reveal: &bitcoin::Transaction) -> Self {
+        Self {
+            commit_tx_hex: broadcast_tx::tx_to_hex(commit),
+            reveal_tx_hex: broadcast_tx::tx_to_hex(reveal),
+        }
+    }
 }
 
 /// Errors that can occur during direct broadcast from Tauri.
@@ -56,58 +63,66 @@ pub enum BroadcastError {
         "the orchestrator is tracking a different commit and reveal, so this one was not registered"
     )]
     PairNotRegistered,
-    #[error("bitcoin RPC error: {0}")]
-    BitcoinRpc(String),
-    #[error("confirmation timeout for txid {txid}")]
-    Timeout { txid: String },
-    #[error("no pending reveal found for action_id: {action_id}")]
-    NoPendingReveal { action_id: String },
-    /// No broadcaster (Electrum + node) could even be reached: nothing was sent. Carries the
-    /// raw tx hexes for manual copy-and-broadcast as an escape hatch (spec §8.3 M3); the
-    /// commit's coins stay reserved for exactly that bundle (#516).
+    /// Both transactions were signed before registration failed.
+    #[error("{source}")]
+    RegistrationFailed {
+        source: Box<BroadcastError>,
+        transactions: SignedTransactions,
+    },
+    /// No broadcaster could be reached. The wallet checks for a manual broadcast.
     #[error("all broadcasters failed: {errors:?}")]
     AllBroadcastersFailed {
-        commit_tx_hex: String,
-        reveal_tx_hex: String,
+        transactions: SignedTransactions,
         errors: Vec<(String, String)>,
     },
     /// Every source that answered refused the commit and none may hold it (#516): its coins
     /// are free again and `failed` is reported, so the send can be retried from scratch.
     #[error("the commit was rejected: {errors:?}")]
-    BroadcastRejected { errors: Vec<(String, String)> },
+    BroadcastRejected {
+        transactions: SignedTransactions,
+        errors: Vec<(String, String)>,
+    },
     /// No broadcaster confirmed or refused the commit, and one may hold it (#516). Its coins
-    /// stay reserved, the signed reveal is kept, and `failed` is not reported: the bundle may be
+    /// stay reserved and `failed` is not reported: the bundle may be
     /// live, so a fresh send could fund a second commit.
     #[error("the commit {commit_txid} may have been broadcast: {errors:?}")]
     BroadcastUncertain {
+        transactions: SignedTransactions,
         commit_txid: String,
         errors: Vec<(String, String)>,
     },
     /// The commit is on the network but its reveal was not accepted (#516). The commit is
-    /// recorded in the wallet, the signed reveal kept for a resubmit, and `failed` is not
+    /// recorded in the wallet, and `failed` is not
     /// reported (the commit is live).
     #[error(
         "the commit {commit_txid} is on the network but its reveal {reveal_txid} was not accepted: {errors:?}"
     )]
     RevealNotBroadcast {
+        transactions: SignedTransactions,
         commit_txid: String,
         reveal_txid: String,
         errors: Vec<(String, String)>,
     },
-    /// A bundle for the same proposal is still stored, so its commit may be live (#516, #605): a
-    /// second send would fund a second commit and replace the stored one. Nothing was built.
-    #[error("a bundle for this proposal may already be on the network (commit {commit_txid})")]
-    BundleInFlight { commit_txid: String },
 }
 
-use crate::domain::fee_constants::{COMMIT_DUST_SATS, REVEAL_TX_VBYTES};
+impl BroadcastError {
+    pub fn signed_transactions(&self) -> Option<&SignedTransactions> {
+        match self {
+            Self::RegistrationFailed { transactions, .. }
+            | Self::AllBroadcastersFailed { transactions, .. }
+            | Self::BroadcastRejected { transactions, .. }
+            | Self::BroadcastUncertain { transactions, .. }
+            | Self::RevealNotBroadcast { transactions, .. } => Some(transactions),
+            Self::Orchestrator(_) | Self::Setup(_) | Self::PairNotRegistered => None,
+        }
+    }
+}
+
+use crate::application::commit_funding::build_pair;
 use crate::domain::fee_rate::FeeRate;
 use crate::infrastructure::admin_wallet::EnvelopeKeyCache;
-use crate::infrastructure::hw_wallet::hw_psbt_signer::HwDeviceType;
 
 /// Assemble commit/reveal artifacts for an approved proposal without submitting to the network.
-///
-/// Returns `(commit_address, commit_amount_sats, estimated_fee_sats)`.
 #[allow(clippy::too_many_arguments)]
 pub async fn prepare_broadcast_bundle(
     client: &dyn OrchestratorClient,
@@ -116,8 +131,9 @@ pub async fn prepare_broadcast_bundle(
     action_id: &str,
     fee_rate: FeeRate,
     envelope_cache: &EnvelopeKeyCache,
-    hw_device: Option<HwDeviceType>,
-) -> Result<(String, u64, u64), BroadcastError> {
+    magic_bytes: MagicBytes,
+    change_script: ScriptBuf,
+) -> Result<(bitcoin::Address, u64), BroadcastError> {
     let proposal = client.get_proposal(action_id).await?;
 
     if proposal.status != "approved" {
@@ -145,18 +161,20 @@ pub async fn prepare_broadcast_bundle(
     .map_err(BroadcastError::Setup)?;
 
     let envelope_keypair = envelope_cache.get_or_generate(&payload);
-    let (commit_address, _, _) =
-        broadcast_tx::derive_commit_address(&envelope_keypair, &payload, network)
-            .map_err(BroadcastError::Setup)?;
+    let reveal = broadcast_tx::Reveal::new(
+        &envelope_keypair,
+        &payload,
+        network,
+        &proposal.action_hex,
+        magic_bytes,
+        change_script,
+    )
+    .map_err(BroadcastError::Setup)?;
+    let amount = reveal
+        .commit_amount(fee_rate)
+        .map_err(BroadcastError::Setup)?;
 
-    let estimated_fee_sats = fee_rate.fee_sats(REVEAL_TX_VBYTES);
-    let commit_amount_sats = COMMIT_DUST_SATS + estimated_fee_sats;
-
-    Ok((
-        broadcast_tx::device_facing_commit_address(&commit_address, network, hw_device),
-        commit_amount_sats,
-        estimated_fee_sats,
-    ))
+    Ok((reveal.commit_address, amount))
 }
 
 /// Attempts per progress report around the broadcast (#516). Small and bounded: the report is
@@ -280,37 +298,22 @@ async fn register_with_retry(
     }
 }
 
-/// A bundle broadcast that did not fully land: the error to return, and whether the proposal
-/// may be reported `failed` — only when the commit is proven not to be live (#516).
-struct BundleFailure {
-    error: BroadcastError,
-    report_failed: bool,
-}
-
 /// Broadcasts the bundle (spec §8: Electrum first, node fallback; the first source that lands
-/// both wins) and settles the commit from the broadcasters' own answer (#516):
-///
-/// | commit outcome | coins | pending reveal | error | `failed` |
-/// |---|---|---|---|---|
-/// | accepted, reveal too | recorded (both) | kept | — | — |
-/// | accepted, reveal not | commit recorded | kept | `RevealNotBroadcast` | no |
-/// | rejected | released | removed | `BroadcastRejected` | yes |
-/// | not delivered anywhere | reserved | kept | `AllBroadcastersFailed` (hexes) | no |
-/// | ambiguous | reserved | kept | `BroadcastUncertain` | no |
+/// both wins) and settles the commit from the broadcasters' own answer (#516).
 async fn broadcast_bundle(
     broadcasters: &[std::sync::Arc<dyn TxBroadcaster>],
     commit_funding: &dyn CommitFunding,
-    pending: &PendingReveals,
-    pending_key: &str,
     commit_tx: &bitcoin::Transaction,
     reveal_tx: &bitcoin::Transaction,
-) -> Result<(), BundleFailure> {
-    let commit_hex = broadcast_tx::tx_to_hex(commit_tx);
-    let reveal_hex = broadcast_tx::tx_to_hex(reveal_tx);
-    let Err(failure) = broadcast_pair_with_fallback(broadcasters, &commit_hex, &reveal_hex).await
+) -> Result<(), BroadcastError> {
+    let transactions = SignedTransactions::new(commit_tx, reveal_tx);
+    let Err(failure) = broadcast_pair_with_fallback(
+        broadcasters,
+        &transactions.commit_tx_hex,
+        &transactions.reveal_tx_hex,
+    )
+    .await
     else {
-        // On the network: the wallet keeps both txs even if no sync sees them (#516). The
-        // reveal's change is what a CPFP bump spends.
         commit_funding.record_broadcast(commit_tx).await;
         commit_funding.record_broadcast(reveal_tx).await;
         return Ok(());
@@ -318,59 +321,45 @@ async fn broadcast_bundle(
 
     let commit_txid = commit_tx.compute_txid();
     let errors = failure.by_source();
-    let (error, report_failed) = match failure.outcome {
+    let error = match failure.outcome {
         TxOutcome::Accepted => {
             commit_funding.record_broadcast(commit_tx).await;
-            let error = BroadcastError::RevealNotBroadcast {
+
+            BroadcastError::RevealNotBroadcast {
+                transactions,
                 commit_txid: commit_txid.to_string(),
                 reveal_txid: reveal_tx.compute_txid().to_string(),
                 errors,
-            };
-            (error, false)
+            }
         }
         TxOutcome::Rejected => {
             commit_funding.release(commit_txid);
-            crate::infrastructure::pending_reveals_store::remove_and_persist(pending, pending_key);
-            (BroadcastError::BroadcastRejected { errors }, true)
+
+            BroadcastError::BroadcastRejected {
+                transactions,
+                errors,
+            }
         }
         TxOutcome::NotDelivered => {
-            let error = BroadcastError::AllBroadcastersFailed {
-                commit_tx_hex: commit_hex,
-                reveal_tx_hex: reveal_hex,
+            commit_funding.track_unsettled(commit_tx);
+
+            BroadcastError::AllBroadcastersFailed {
+                transactions,
                 errors,
-            };
-            (error, false)
+            }
         }
         TxOutcome::Ambiguous => {
-            let error = BroadcastError::BroadcastUncertain {
+            commit_funding.track_unsettled(commit_tx);
+
+            BroadcastError::BroadcastUncertain {
+                transactions,
                 commit_txid: commit_txid.to_string(),
                 errors,
-            };
-            (error, false)
+            }
         }
     };
-    Err(BundleFailure {
-        error,
-        report_failed,
-    })
-}
 
-/// Outcome of awaiting the reveal confirmation.
-///
-/// `Confirmed` means the reveal reached at least one confirmation and the orchestrator was
-/// promoted to `reveal_confirmed`. `PendingConfirmation` means the wait timed out before the
-/// bundle settled — the reveal may still be in the mempool and confirm later: no `failed` is
-/// reported and the `PendingReveals` entry is retained, so the settle loop carries on. `Dropped`
-/// means the bundle was absent from every source across the absence window and was settled as
-/// `failed` (#516).
-#[derive(Debug, PartialEq, Eq)]
-pub enum ConfirmOutcome {
-    /// Reveal reached >= 1 confirmation; orchestrator reported `reveal_confirmed`.
-    Confirmed,
-    /// Timed out unsettled; the bundle stays tracked (`reveal_broadcasted`).
-    PendingConfirmation,
-    /// The bundle left the network: coins released, `failed` reported.
-    Dropped,
+    Err(error)
 }
 
 /// How a send takes its place on the proposal (#605).
@@ -384,27 +373,7 @@ pub enum SendMode {
     AdditionalPair,
 }
 
-/// Pre-sign commit+reveal, store in PendingReveals, broadcast, and report up to
-/// `reveal_broadcasted`. Returns `(commit_txid, reveal_txid)` **without** waiting for any
-/// confirmation — the caller awaits confirmation separately (see [`await_reveal_confirmation`]).
-///
-/// Flow: claim → build_signed_commit → build_reveal_tx → drop keypair → insert pending →
-/// pre-register both txids (`commit_broadcasted`) → broadcasters (Electrum first, node
-/// fallback) → report reveal_broadcasted → return txids.
-///
-/// If the pre-registration fails, nothing is broadcast: the coins are released, the pending
-/// reveal dropped and `failed` reported (#516). A commit every answering source rejected also
-/// reports `failed`; a commit that may be live — accepted, ambiguous, or never delivered and
-/// handed over for a manual broadcast — does not (see `broadcast_bundle`). Once the bundle is on
-/// the network the call succeeds: a failing `reveal_broadcasted` report is retried, logged, and
-/// never reported as `failed` — that would reopen the claim while the bundle is live — and the
-/// txids are still returned, so the caller starts the confirmation watcher; the orchestrator
-/// already holds both txids and can promote the row on its own. The broadcast NEVER advances the chain:
-/// confirmation is driven by the dev faucet/harness on regtest and by real miners on
-/// testnet/mainnet. `get_raw_transaction` is NEVER called.
-///
-/// `mode` says how the send takes its place on the row (#605); the bundle itself — build, sign,
-/// store, broadcast, settle — is the same either way.
+/// Pre-sign and broadcast the pair, then return both transaction IDs.
 #[allow(clippy::too_many_arguments)]
 pub async fn submit_commit_then_reveal(
     client: &dyn OrchestratorClient,
@@ -416,25 +385,9 @@ pub async fn submit_commit_then_reveal(
     fee_rate: FeeRate,
     commit_funding: &dyn CommitFunding,
     reveal_change_spk: ScriptBuf,
-    pending: &PendingReveals,
     envelope_cache: &EnvelopeKeyCache,
     mode: SendMode,
 ) -> Result<(String, String), BroadcastError> {
-    // This desktop keeps one bundle per proposal, and a stored one may be live (#605): replacing
-    // it would stop the settle loop from resubmitting its reveal or settling its coins. Beside
-    // another signer's pair nothing else stops a second send from this desktop — another signer
-    // on it, or an orchestrator node that no longer sees the stored commit.
-    if mode == SendMode::AdditionalPair {
-        let stored = pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(action_id)
-            .map(|stored| stored.commit_txid.clone());
-        if let Some(commit_txid) = stored {
-            return Err(BroadcastError::BundleInFlight { commit_txid });
-        }
-    }
-
     // Beside another signer's pair, ask before the device signs anything (#605): a refusal then
     // costs no signature. The screen chose the mode from an older row; if nothing is in flight any
     // more, this send is an ordinary claim.
@@ -492,16 +445,6 @@ pub async fn submit_commit_then_reveal(
     )
     .map_err(BroadcastError::Setup)?;
 
-    // Reuse the ephemeral keypair derived for this exact payload during the preview, so the
-    // commit address the signer confirmed on device matches what we actually fund (issue #382).
-    let envelope_keypair = envelope_cache.get_or_generate(&payload);
-    let (commit_address, reveal_script, taproot_spend_info) =
-        broadcast_tx::derive_commit_address(&envelope_keypair, &payload, network)
-            .map_err(BroadcastError::Setup)?;
-
-    let reveal_fee_sats = fee_rate.fee_sats(REVEAL_TX_VBYTES);
-    let commit_amount_sats = COMMIT_DUST_SATS + reveal_fee_sats;
-
     // What the error path must undo (#516): a signed commit that never reached the broadcast
     // gives its reserved inputs back; a commit that may be live is never reported `failed`.
     let mut unbroadcast_commit: Option<bitcoin::Txid> = None;
@@ -514,59 +457,17 @@ pub async fn submit_commit_then_reveal(
     let mut built_pair: Option<(String, String)> = None;
 
     let broadcast_result: Result<(String, String), BroadcastError> = async {
-        // Step 1: Pre-sign commit tx.
-        let commit_tx = commit_funding
-            .build_signed_commit(
-                &commit_address.to_string(),
-                commit_amount_sats,
-                fee_rate.to_bdk(),
-            )
-            .await
-            .map_err(|e| BroadcastError::Setup(e.to_string()))?;
+        let envelope_keypair = envelope_cache.get_or_generate(&payload);
+        let reveal = broadcast_tx::Reveal::new(&envelope_keypair, &payload, network, &proposal.action_hex, magic_bytes, reveal_change_spk)
+            .map_err(BroadcastError::Setup)?;
+        let (commit_tx, reveal_tx) = build_pair(commit_funding, reveal, &envelope_keypair, fee_rate)
+            .await.map_err(BroadcastError::Setup)?;
+        envelope_cache.evict(&payload);
         unbroadcast_commit = Some(commit_tx.compute_txid());
 
-        // Step 2: Pre-sign reveal tx using the local commit tx (no get_raw_transaction).
-        let commit_address_script = commit_address.script_pubkey();
-
-        let action_bytes = hex::decode(&proposal.action_hex)
-            .map_err(|e| BroadcastError::Setup(format!("invalid action hex: {e}")))?;
-        let action = MultisigAction::from_ssz_bytes(&action_bytes)
-            .map_err(|e| BroadcastError::Setup(format!("invalid SSZ action: {e:?}")))?;
-
-        let reveal_tx = broadcast_tx::build_reveal_tx(
-            &envelope_keypair,
-            &reveal_script,
-            &taproot_spend_info,
-            &commit_tx,
-            &commit_address_script,
-            &action,
-            magic_bytes,
-            reveal_change_spk.clone(),
-            reveal_fee_sats,
-        )
-        .map_err(BroadcastError::Setup)?;
-
-        // Step 3: DROP ephemeral keypair — both txs are signed, key no longer needed.
-        let _ = envelope_keypair;
-        envelope_cache.evict(&payload);
-
-        // Step 4: Serialize both transactions.
         let commit_txid = commit_tx.compute_txid().to_string();
         let reveal_txid = reveal_tx.compute_txid().to_string();
-        let reveal_hex = broadcast_tx::tx_to_hex(&reveal_tx);
         built_pair = Some((commit_txid.clone(), reveal_txid.clone()));
-
-        // Step 5: Insert into PendingReveals BEFORE any broadcast.
-        crate::infrastructure::pending_reveals_store::insert_and_persist(
-            pending,
-            action_id.to_string(),
-            crate::application::pending_reveals::PendingReveal {
-                reveal_tx_hex: reveal_hex.clone(),
-                reveal_txid: reveal_txid.clone(),
-                commit_txid: commit_txid.clone(),
-                commit_tx_hex: Some(broadcast_tx::tx_to_hex(&commit_tx)),
-            },
-        );
 
         // Step 5b: Pre-register both txids with the orchestrator BEFORE any broadcast (#516).
         // Same status the claim set; the backend keeps the txids (COALESCE). A bundle the
@@ -589,7 +490,6 @@ pub async fn submit_commit_then_reveal(
             }
         };
         if let Err(e) = registered {
-            crate::infrastructure::pending_reveals_store::remove_and_persist(pending, action_id);
             // A row that tracks another pair is left to it. A claimed row is ours otherwise, and
             // `failed` reopens the claim. Beside another signer's pair, a refused registration
             // touches nothing; only one whose answer never came back may have landed, and is
@@ -598,9 +498,11 @@ pub async fn submit_commit_then_reveal(
                 SendMode::Claim => !matches!(e, BroadcastError::PairNotRegistered),
                 SendMode::AdditionalPair => matches!(e, BroadcastError::Orchestrator(_)),
             };
-            return Err(e);
+            return Err(BroadcastError::RegistrationFailed {
+                source: Box::new(e),
+                transactions: SignedTransactions::new(&commit_tx, &reveal_tx),
+            });
         }
-        report_failed = true;
 
         // Step 6: Broadcast — Electrum first, node fallback. From here the broadcasters' answer
         // settles the commit's reservation and whether `failed` may be reported (#516).
@@ -608,21 +510,15 @@ pub async fn submit_commit_then_reveal(
         if let Err(failure) = broadcast_bundle(
             broadcasters,
             commit_funding,
-            pending,
-            action_id,
             &commit_tx,
             &reveal_tx,
         )
         .await
         {
-            report_failed = failure.report_failed;
-            return Err(failure.error);
+            report_failed = matches!(failure, BroadcastError::BroadcastRejected { .. });
+            return Err(failure);
         }
 
-        // Step 7: Report reveal_broadcasted (no commit_confirmed). From here nothing fails the
-        // call: `failed` would reopen the claim while the bundle is live, and an error would
-        // skip the confirmation watcher. The txids are already registered (step 5b), so the
-        // orchestrator can reconcile the row even if this report never lands.
         if let Err(e) = report_with_retry(
             client,
             action_id,
@@ -679,425 +575,7 @@ pub async fn submit_commit_then_reveal(
     broadcast_result
 }
 
-/// What the settle rule needs to settle a stored bundle (#516).
-pub struct BundleSettleContext<'a> {
-    /// Every source that can say whether it holds a tx (Electrum, the node).
-    pub lookups: &'a [std::sync::Arc<dyn TxLookup>],
-    /// Used to resubmit a stored reveal.
-    pub broadcasters: &'a [std::sync::Arc<dyn TxBroadcaster>],
-    /// `None` when no orchestrator session is available: nothing is reported, and a bundle whose
-    /// outcome must be reported stays tracked until it can be.
-    pub orchestrator: Option<&'a dyn OrchestratorClient>,
-    /// The session wallet, to record found txs and release a dropped commit's coins.
-    pub funding: Option<&'a dyn CommitFunding>,
-    pub pending: &'a PendingReveals,
-}
-
-/// Where one stored bundle stands after a settle check (#516).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BundleSettlement {
-    /// The reveal is mined (or the orchestrator already closed the proposal): no longer tracked.
-    Confirmed,
-    /// On the network, reveal not mined yet — resubmitted if it was missing.
-    Live,
-    /// Gone from every source across the absence window: coins released, `failed` reported, no
-    /// longer tracked.
-    Dropped,
-    /// Not decided this check.
-    Open,
-    /// No such stored bundle.
-    NotTracked,
-}
-
-/// `broadcast_error` for a bundle the settle rule found gone (#516); the UI reads it to tell a
-/// dropped bundle from one that was never sent.
-pub const DROPPED_BROADCAST_ERROR: &str =
-    "dropped: the bundle is no longer in the mempool or the chain";
-
-/// The orchestrator row of a stored bundle, as far as the settle rule is concerned.
-enum BundleRow {
-    /// A `manual-<sighash>` bundle: no orchestrator row.
-    Manual,
-    /// The row still tracks this very bundle (same reveal txid).
-    Ours(Box<Proposal>),
-    /// The row moved on (another bundle, or none): only the coins are settled. That includes a
-    /// row confirmed on another signer's pair (#605): this bundle lost the race, but its reveal is
-    /// still resubmitted while its commit is live, since mining it is what returns the commit
-    /// output — the ASM refuses it on the sequence number, and it ends the tracking once mined.
-    NotOurs,
-    /// No orchestrator session, or it could not be read: nothing can be reported this check.
-    Unreachable,
-}
-
-async fn bundle_row(ctx: &BundleSettleContext<'_>, key: &str, reveal_txid: &str) -> BundleRow {
-    if key.starts_with("manual-") {
-        return BundleRow::Manual;
-    }
-    let Some(client) = ctx.orchestrator else {
-        return BundleRow::Unreachable;
-    };
-    match client.get_proposal(key).await {
-        Ok(row) if row.reveal_txid.as_deref() == Some(reveal_txid) => {
-            BundleRow::Ours(Box::new(row))
-        }
-        Ok(_) => BundleRow::NotOurs,
-        Err(e) => {
-            tracing::warn!(action_id = key, error = %e, "settle: proposal row unreadable");
-            BundleRow::Unreachable
-        }
-    }
-}
-
-/// The row has not caught up with a reveal that is on the network.
-fn reveal_is_behind(row: &Proposal) -> bool {
-    row.broadcast_status != "reveal_broadcasted" && row.broadcast_status != "reveal_confirmed"
-}
-
-fn decode_tx(hex_str: &str) -> Option<bitcoin::Transaction> {
-    let bytes = hex::decode(hex_str).ok()?;
-    bitcoin::consensus::deserialize(&bytes).ok()
-}
-
-/// Applies the settle rule (`tx_settle`) once to the bundle stored under `key` (#516):
-///
-/// | Reveal | Commit | Action |
-/// |---|---|---|
-/// | mined | — | record both; report `reveal_confirmed`; stop tracking |
-/// | found | — | record both; report `reveal_broadcasted` if the row is behind |
-/// | absent | found | record the commit; resubmit the stored reveal; report `reveal_broadcasted` |
-/// | not found | gone (absent across the window) | release the commit's coins; report `failed` ("dropped"); stop tracking |
-/// | anything else | | nothing |
-///
-/// Reports go only to a row that still carries this bundle's reveal txid, and only while the
-/// proposal is approved; a row that is closed (`reveal_confirmed`, or no longer approved) ends
-/// the tracking. A report that does not land keeps the bundle tracked, so the next check retries
-/// it — never given up silently.
-pub async fn settle_bundle(
-    ctx: &BundleSettleContext<'_>,
-    tracker: &mut AbsenceTracker,
-    key: &str,
-    now: std::time::Instant,
-) -> BundleSettlement {
-    let Some(stored) = ctx
-        .pending
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(key)
-        .cloned()
-    else {
-        return BundleSettlement::NotTracked;
-    };
-    let row = bundle_row(ctx, key, &stored.reveal_txid).await;
-    if let BundleRow::Ours(proposal) = &row {
-        if proposal.broadcast_status == "reveal_confirmed" || proposal.status != "approved" {
-            crate::infrastructure::pending_reveals_store::remove_and_persist(ctx.pending, key);
-            return BundleSettlement::Confirmed;
-        }
-    }
-    let ours = match &row {
-        BundleRow::Ours(proposal) => Some(proposal.as_ref()),
-        _ => None,
-    };
-    let commit_tx = stored.commit_tx_hex.as_deref().and_then(decode_tx);
-    let reveal_tx = decode_tx(&stored.reveal_tx_hex);
-    let (Ok(commit_txid), Ok(reveal_txid)) = (
-        stored.commit_txid.parse::<bitcoin::Txid>(),
-        stored.reveal_txid.parse::<bitcoin::Txid>(),
-    ) else {
-        tracing::error!(action_id = key, "settle: stored bundle has malformed txids");
-        return BundleSettlement::Open;
-    };
-    let report = |status: &'static str| report_bundle(ctx, key, &stored, status, None);
-    let record = |tx: Option<bitcoin::Transaction>| async move {
-        if let (Some(funding), Some(tx)) = (ctx.funding, tx) {
-            funding.record_broadcast(&tx).await;
-        }
-    };
-
-    let reveal = look_up(
-        ctx.lookups,
-        &TrackedTx {
-            txid: reveal_txid,
-            tx: reveal_tx.clone(),
-        },
-    )
-    .await;
-    if let Presence::Found { confirmed } = reveal {
-        tracker.forget(&commit_txid);
-        record(commit_tx).await;
-        record(reveal_tx).await;
-        if !confirmed {
-            if ours.is_some_and(reveal_is_behind) {
-                if let Err(e) = report("reveal_broadcasted").await {
-                    tracing::warn!(action_id = key, error = %e, "settle: reveal_broadcasted report failed; retried next check");
-                }
-            }
-            return BundleSettlement::Live;
-        }
-        if ours.is_some() {
-            // A 200 is not a confirmation (#605): beside other pairs the orchestrator records the
-            // report as `reveal_broadcasted` and confirms only once its own node sees a mined
-            // reveal. Keep the bundle until the returned row says `reveal_confirmed`.
-            match report("reveal_confirmed").await {
-                Ok(row) if row.broadcast_status == "reveal_confirmed" => {}
-                Ok(row) => {
-                    tracing::info!(action_id = key, broadcast_status = %row.broadcast_status, "settle: reveal mined but the orchestrator has not confirmed it yet; retried next check");
-                    return BundleSettlement::Live;
-                }
-                Err(e) => {
-                    tracing::warn!(action_id = key, error = %e, "settle: reveal_confirmed report failed; retried next check");
-                    return BundleSettlement::Live;
-                }
-            }
-        }
-        crate::infrastructure::pending_reveals_store::remove_and_persist(ctx.pending, key);
-        return BundleSettlement::Confirmed;
-    }
-
-    let commit = look_up(
-        ctx.lookups,
-        &TrackedTx {
-            txid: commit_txid,
-            tx: commit_tx.clone(),
-        },
-    )
-    .await;
-    match tracker.observe(commit_txid, commit, now) {
-        Verdict::Found { .. } => {
-            record(commit_tx).await;
-            if reveal != Presence::Absent {
-                return BundleSettlement::Live;
-            }
-            // The commit is live and every source answered that the reveal is not: send the
-            // stored reveal again (no key needed; "already known" is a success).
-            match resubmit_reveal(ctx.pending, ctx.broadcasters, key).await {
-                Ok(_) => {
-                    tracing::info!(action_id = key, "settle: missing reveal resubmitted");
-                    record(reveal_tx).await;
-                    if ours.is_some_and(reveal_is_behind) {
-                        if let Err(e) = report("reveal_broadcasted").await {
-                            tracing::warn!(action_id = key, error = %e, "settle: reveal_broadcasted report failed; retried next check");
-                        }
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(action_id = key, error = %e, "settle: reveal resubmit failed; retried next check");
-                }
-            }
-            BundleSettlement::Live
-        }
-        Verdict::Gone => {
-            // The commit is not, and will not be, on the network: its coins are free again.
-            if let Some(funding) = ctx.funding {
-                funding.release(commit_txid);
-            }
-            match &row {
-                BundleRow::Unreachable => {
-                    tracing::warn!(action_id = key, "settle: bundle dropped but the orchestrator is unreachable; `failed` is reported next check");
-                    return BundleSettlement::Open;
-                }
-                BundleRow::Ours(proposal) if proposal.broadcast_status != "failed" => {
-                    if let Err(e) = report_failed_with_retry(ctx, key, &stored).await {
-                        tracing::warn!(action_id = key, error = %e, "settle: `failed` report did not land; retried next check");
-                        return BundleSettlement::Open;
-                    }
-                }
-                _ => {}
-            }
-            tracing::warn!(action_id = key, commit_txid = %commit_txid, "settle: bundle dropped from the network");
-            tracker.forget(&commit_txid);
-            crate::infrastructure::pending_reveals_store::remove_and_persist(ctx.pending, key);
-            BundleSettlement::Dropped
-        }
-        Verdict::Open => BundleSettlement::Open,
-    }
-}
-
-/// Reports `status` for a stored bundle, with both its txids, and returns the row the
-/// orchestrator wrote back: what it recorded can differ from what was reported (#605).
-async fn report_bundle(
-    ctx: &BundleSettleContext<'_>,
-    key: &str,
-    stored: &crate::application::pending_reveals::PendingReveal,
-    status: &str,
-    broadcast_error: Option<&str>,
-) -> Result<Proposal, BroadcastError> {
-    let client = ctx
-        .orchestrator
-        .ok_or_else(|| BroadcastError::Setup("no orchestrator session".to_string()))?;
-    Ok(client
-        .report_broadcast_progress(
-            key,
-            ReportBroadcastProgressRequest {
-                broadcast_status: status.to_string(),
-                proposal_status: None,
-                commit_txid: Some(stored.commit_txid.clone()),
-                reveal_txid: Some(stored.reveal_txid.clone()),
-                broadcast_error: broadcast_error.map(str::to_string),
-            },
-        )
-        .await?)
-}
-
-/// Reports a dropped bundle as `failed`, retrying up to [`REPORT_ATTEMPTS`] times.
-async fn report_failed_with_retry(
-    ctx: &BundleSettleContext<'_>,
-    key: &str,
-    stored: &crate::application::pending_reveals::PendingReveal,
-) -> Result<(), BroadcastError> {
-    let mut attempt = 1;
-    loop {
-        let reported =
-            report_bundle(ctx, key, stored, "failed", Some(DROPPED_BROADCAST_ERROR)).await;
-        match reported {
-            Err(e) if attempt < REPORT_ATTEMPTS => {
-                tracing::warn!(action_id = key, attempt, error = %e, "`failed` report failed; retrying");
-                tokio::time::sleep(REPORT_RETRY_DELAY).await;
-                attempt += 1;
-            }
-            other => return other.map(|_| ()),
-        }
-    }
-}
-
-/// One settle pass over everything left open (#516): the session wallet's unsettled sends and fee
-/// bumps, then every stored bundle. Run by the desktop's settle loop.
-pub async fn settle_in_flight(
-    ctx: &BundleSettleContext<'_>,
-    wallet: Option<&crate::application::wallet_service::WalletService>,
-    tracker: &mut AbsenceTracker,
-    now: std::time::Instant,
-) {
-    if let Some(wallet) = wallet {
-        wallet.settle_unsettled(ctx.lookups, tracker, now).await;
-    }
-    let keys: Vec<String> = ctx
-        .pending
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .keys()
-        .cloned()
-        .collect();
-    for key in keys {
-        let settlement = settle_bundle(ctx, tracker, &key, now).await;
-        tracing::debug!(action_id = %key, ?settlement, "settle pass");
-    }
-}
-
-/// Watches a just-broadcast bundle until it settles, polling the settle rule every
-/// `confirm_poll_interval_ms` (#516):
-/// - reveal mined → `reveal_confirmed` reported, entry removed → [`ConfirmOutcome::Confirmed`];
-/// - bundle gone across `window` → coins released, `failed` reported → [`ConfirmOutcome::Dropped`];
-/// - a missing reveal whose commit is live is resubmitted on the way;
-/// - a source that does not answer is just another open check — never an error;
-/// - timeout → [`ConfirmOutcome::PendingConfirmation`]: nothing reported, entry retained, and the
-///   settle loop carries on. A slow block is never a failure.
-///
-/// Intended to run in the background after [`submit_commit_then_reveal`] returns.
-pub async fn await_reveal_confirmation(
-    ctx: &BundleSettleContext<'_>,
-    action_id: &str,
-    window: AbsenceWindow,
-    confirm_poll_interval_ms: u64,
-    confirm_timeout_ms: u64,
-) -> ConfirmOutcome {
-    let start = std::time::Instant::now();
-    let mut tracker = AbsenceTracker::new(window);
-    loop {
-        match settle_bundle(ctx, &mut tracker, action_id, std::time::Instant::now()).await {
-            BundleSettlement::Confirmed => return ConfirmOutcome::Confirmed,
-            BundleSettlement::Dropped => return ConfirmOutcome::Dropped,
-            // Settled by someone else (the settle loop, another watcher).
-            BundleSettlement::NotTracked => return ConfirmOutcome::PendingConfirmation,
-            BundleSettlement::Live | BundleSettlement::Open => {}
-        }
-        if start.elapsed().as_millis() as u64 >= confirm_timeout_ms {
-            return ConfirmOutcome::PendingConfirmation;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(confirm_poll_interval_ms)).await;
-    }
-}
-
-/// Synchronous submit + await-confirmation composition (retained for tests and any sequential
-/// caller). A confirmation timeout is **not** reported as `failed` — it leaves the proposal at
-/// `reveal_broadcasted`.
-#[allow(clippy::too_many_arguments)]
-pub async fn broadcast_commit_then_reveal(
-    client: &dyn OrchestratorClient,
-    broadcasters: &[std::sync::Arc<dyn TxBroadcaster>],
-    lookups: &[std::sync::Arc<dyn TxLookup>],
-    asm_rpc_url: &str,
-    magic_bytes: MagicBytes,
-    network: Network,
-    action_id: &str,
-    fee_rate: FeeRate,
-    confirm_poll_interval_ms: u64,
-    confirm_timeout_ms: u64,
-    commit_funding: &dyn CommitFunding,
-    reveal_change_spk: ScriptBuf,
-    pending: &PendingReveals,
-    envelope_cache: &EnvelopeKeyCache,
-) -> Result<(String, String), BroadcastError> {
-    let (commit_txid, reveal_txid) = submit_commit_then_reveal(
-        client,
-        broadcasters,
-        asm_rpc_url,
-        magic_bytes,
-        network,
-        action_id,
-        fee_rate,
-        commit_funding,
-        reveal_change_spk,
-        pending,
-        envelope_cache,
-        SendMode::Claim,
-    )
-    .await?;
-
-    let ctx = BundleSettleContext {
-        lookups,
-        broadcasters,
-        orchestrator: Some(client),
-        funding: Some(commit_funding),
-        pending,
-    };
-    await_reveal_confirmation(
-        &ctx,
-        action_id,
-        AbsenceWindow::from_env(),
-        confirm_poll_interval_ms,
-        confirm_timeout_ms,
-    )
-    .await;
-
-    Ok((commit_txid, reveal_txid))
-}
-
-/// Poll until the tx reaches >= 1 confirmation (`Ok(true)`) or the timeout elapses
-/// (`Ok(false)`). A genuine RPC error short-circuits to `Err(BitcoinRpc)`.
-async fn wait_for_confirmation(
-    btc_rpc: &dyn BitcoinRpcClient,
-    txid: &str,
-    poll_interval_ms: u64,
-    timeout_ms: u64,
-) -> Result<bool, BroadcastError> {
-    let start = std::time::Instant::now();
-    loop {
-        let confs = btc_rpc
-            .get_transaction_confirmations(txid)
-            .await
-            .map_err(BroadcastError::BitcoinRpc)?;
-        if confs >= 1 {
-            return Ok(true);
-        }
-        if start.elapsed().as_millis() as u64 >= timeout_ms {
-            return Ok(false);
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(poll_interval_ms)).await;
-    }
-}
-
-/// Assemble commit/reveal fee estimate for a manual proposal (no orchestrator fetch).
+/// Prepare the commit amount for a manual proposal (no orchestrator fetch).
 ///
 /// `authority` is the wire-format string (e.g. `"strata_admin"`).
 #[allow(clippy::too_many_arguments)]
@@ -1110,8 +588,9 @@ pub async fn prepare_broadcast_manual(
     signatures: &[Signature],
     fee_rate: FeeRate,
     envelope_cache: &EnvelopeKeyCache,
-    hw_device: Option<HwDeviceType>,
-) -> Result<(String, u64, u64), BroadcastError> {
+    magic_bytes: MagicBytes,
+    change_script: ScriptBuf,
+) -> Result<(bitcoin::Address, u64), BroadcastError> {
     let auth = crate::domain::authority::Authority::from_wire(authority)
         .map_err(|e| BroadcastError::Setup(e.to_string()))?;
     let canonical_keys = asm_role_membership::ordered_keys_for_authority(asm_rpc_url, auth)
@@ -1139,27 +618,26 @@ pub async fn prepare_broadcast_manual(
     .map_err(BroadcastError::Setup)?;
 
     let envelope_keypair = envelope_cache.get_or_generate(&payload);
-    let (commit_address, _, _) =
-        broadcast_tx::derive_commit_address(&envelope_keypair, &payload, network)
-            .map_err(BroadcastError::Setup)?;
+    let reveal = broadcast_tx::Reveal::new(
+        &envelope_keypair,
+        &payload,
+        network,
+        action_hex,
+        magic_bytes,
+        change_script,
+    )
+    .map_err(BroadcastError::Setup)?;
+    let amount = reveal
+        .commit_amount(fee_rate)
+        .map_err(BroadcastError::Setup)?;
 
-    let estimated_fee_sats = fee_rate.fee_sats(REVEAL_TX_VBYTES);
-    let commit_amount_sats = COMMIT_DUST_SATS + estimated_fee_sats;
-
-    Ok((
-        broadcast_tx::device_facing_commit_address(&commit_address, network, hw_device),
-        commit_amount_sats,
-        estimated_fee_sats,
-    ))
+    Ok((reveal.commit_address, amount))
 }
 
 /// Execute commit+reveal broadcast for a manual proposal (no orchestrator — no claim, no reporting).
-///
-/// Uses a derived key `"manual-<first-16-chars-of-sighash>"` as the PendingReveals key.
 #[allow(clippy::too_many_arguments)]
 pub async fn broadcast_manual(
     broadcasters: &[std::sync::Arc<dyn TxBroadcaster>],
-    btc_rpc: &dyn BitcoinRpcClient,
     asm_rpc_url: &str,
     magic_bytes: MagicBytes,
     network: Network,
@@ -1168,11 +646,8 @@ pub async fn broadcast_manual(
     authority: &str,
     signatures: &[Signature],
     fee_rate: FeeRate,
-    confirm_poll_interval_ms: u64,
-    confirm_timeout_ms: u64,
     commit_funding: &dyn CommitFunding,
     reveal_change_spk: ScriptBuf,
-    pending: &PendingReveals,
     envelope_cache: &EnvelopeKeyCache,
 ) -> Result<(String, String), BroadcastError> {
     let auth = crate::domain::authority::Authority::from_wire(authority)
@@ -1201,113 +676,27 @@ pub async fn broadcast_manual(
     )
     .map_err(BroadcastError::Setup)?;
 
-    // Reuse the preview's ephemeral keypair for this payload so the on-device commit address
-    // matches the app's "COMMIT TX PREVIEW" (issue #382).
     let envelope_keypair = envelope_cache.get_or_generate(&payload);
-    let (commit_address, reveal_script, taproot_spend_info) =
-        broadcast_tx::derive_commit_address(&envelope_keypair, &payload, network)
-            .map_err(BroadcastError::Setup)?;
-
-    let reveal_fee_sats = fee_rate.fee_sats(REVEAL_TX_VBYTES);
-    let commit_amount_sats = COMMIT_DUST_SATS + reveal_fee_sats;
-
-    // Use sighash hex prefix as the PendingReveals key (no orchestrator action_id).
-    let sighash_hex = hex::encode(sighash);
-    let pending_key = format!("manual-{}", &sighash_hex[..sighash_hex.len().min(16)]);
-
-    // A stored bundle for this proposal may be live (#516): never replace it with a second one.
-    let in_flight = pending
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&pending_key)
-        .map(|stored| stored.commit_txid.clone());
-    if let Some(commit_txid) = in_flight {
-        return Err(BroadcastError::BundleInFlight { commit_txid });
-    }
-
-    // A signed commit that never reaches the broadcast gives its reserved inputs back (#516).
-    let mut unbroadcast_commit: Option<bitcoin::Txid> = None;
-
-    let broadcast_result: Result<(String, String), BroadcastError> = async {
-        let commit_tx = commit_funding
-            .build_signed_commit(
-                &commit_address.to_string(),
-                commit_amount_sats,
-                fee_rate.to_bdk(),
-            )
-            .await
-            .map_err(|e| BroadcastError::Setup(e.to_string()))?;
-        unbroadcast_commit = Some(commit_tx.compute_txid());
-
-        let commit_address_script = commit_address.script_pubkey();
-
-        let action_bytes = hex::decode(action_hex)
-            .map_err(|e| BroadcastError::Setup(format!("invalid action hex: {e}")))?;
-        let action = MultisigAction::from_ssz_bytes(&action_bytes)
-            .map_err(|e| BroadcastError::Setup(format!("invalid SSZ action: {e:?}")))?;
-
-        let reveal_tx = broadcast_tx::build_reveal_tx(
-            &envelope_keypair,
-            &reveal_script,
-            &taproot_spend_info,
-            &commit_tx,
-            &commit_address_script,
-            &action,
-            magic_bytes,
-            reveal_change_spk.clone(),
-            reveal_fee_sats,
-        )
-        .map_err(BroadcastError::Setup)?;
-
-        let _ = envelope_keypair;
-        envelope_cache.evict(&payload);
-
-        let commit_txid = commit_tx.compute_txid().to_string();
-        let reveal_txid = reveal_tx.compute_txid().to_string();
-        let reveal_hex = broadcast_tx::tx_to_hex(&reveal_tx);
-
-        crate::infrastructure::pending_reveals_store::insert_and_persist(
-            pending,
-            pending_key.clone(),
-            crate::application::pending_reveals::PendingReveal {
-                reveal_tx_hex: reveal_hex.clone(),
-                reveal_txid: reveal_txid.clone(),
-                commit_txid: commit_txid.clone(),
-                commit_tx_hex: Some(broadcast_tx::tx_to_hex(&commit_tx)),
-            },
-        );
-
-        unbroadcast_commit = None;
-        broadcast_bundle(
-            broadcasters,
-            commit_funding,
-            pending,
-            &pending_key,
-            &commit_tx,
-            &reveal_tx,
-        )
+    let reveal = broadcast_tx::Reveal::new(
+        &envelope_keypair,
+        &payload,
+        network,
+        action_hex,
+        magic_bytes,
+        reveal_change_spk,
+    )
+    .map_err(BroadcastError::Setup)?;
+    let (commit_tx, reveal_tx) = build_pair(commit_funding, reveal, &envelope_keypair, fee_rate)
         .await
-        .map_err(|failure| failure.error)?;
+        .map_err(BroadcastError::Setup)?;
+    envelope_cache.evict(&payload);
 
-        wait_for_confirmation(
-            btc_rpc,
-            &reveal_txid,
-            confirm_poll_interval_ms,
-            confirm_timeout_ms,
-        )
-        .await?;
+    broadcast_bundle(broadcasters, commit_funding, &commit_tx, &reveal_tx).await?;
 
-        crate::infrastructure::pending_reveals_store::remove_and_persist(pending, &pending_key);
-
-        Ok((commit_txid, reveal_txid))
-    }
-    .await;
-
-    if let (Err(_), Some(txid)) = (&broadcast_result, unbroadcast_commit) {
-        commit_funding.release(txid);
-    }
-
-    broadcast_result
+    Ok((
+        commit_tx.compute_txid().to_string(),
+        reveal_tx.compute_txid().to_string(),
+    ))
 }
 
 /// Create a new action and store the creator's signature.
@@ -1439,52 +828,6 @@ pub async fn list_proposals(
 ) -> Result<Vec<Proposal>, ProposalError> {
     let proposals = client.list_proposals(status).await?;
     Ok(proposals)
-}
-
-/// Prepare commit/reveal fee estimate locally (desktop-owned Bitcoin RPC).
-#[allow(clippy::too_many_arguments)]
-pub async fn prepare_broadcast_local(
-    client: &dyn OrchestratorClient,
-    asm_rpc_url: &str,
-    network: Network,
-    action_id: &str,
-    fee_rate: FeeRate,
-    envelope_cache: &EnvelopeKeyCache,
-    hw_device: Option<HwDeviceType>,
-) -> Result<(String, u64, u64), BroadcastError> {
-    prepare_broadcast_bundle(
-        client,
-        asm_rpc_url,
-        network,
-        action_id,
-        fee_rate,
-        envelope_cache,
-        hw_device,
-    )
-    .await
-}
-
-/// Re-broadcast a stored reveal transaction for a given action_id (Electrum first, node
-/// fallback). Idempotent: "already known" is a success. Returns the reveal txid.
-///
-/// Does NOT remove the entry — removal happens once the bundle settles.
-pub async fn resubmit_reveal(
-    pending: &PendingReveals,
-    broadcasters: &[std::sync::Arc<dyn TxBroadcaster>],
-    action_id: &str,
-) -> Result<String, BroadcastError> {
-    let stored = pending
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(action_id)
-        .cloned()
-        .ok_or_else(|| BroadcastError::NoPendingReveal {
-            action_id: action_id.to_string(),
-        })?;
-    broadcast_single_with_fallback(broadcasters, &stored.reveal_tx_hex)
-        .await
-        .map_err(|failure| BroadcastError::BitcoinRpc(failure.message()))?;
-    Ok(stored.reveal_txid)
 }
 
 /// The orchestrator's refusal when nothing is in flight to send another pair beside (#605). Before
@@ -2354,11 +1697,13 @@ mod tests {
     impl crate::application::commit_funding::CommitFunding for SpyCommitFunding {
         async fn build_signed_commit(
             &self,
-            commit_address: &str,
-            _amount_sats: u64,
-            _fee_rate: bdk_wallet::bitcoin::FeeRate,
-        ) -> Result<bitcoin::Transaction, crate::application::commit_funding::CommitFundingError>
-        {
+            commit_address: &bitcoin::Address,
+            amount_sats: u64,
+            fee_rate: FeeRate,
+        ) -> Result<
+            (bitcoin::Transaction, u64),
+            crate::application::commit_funding::CommitFundingError,
+        > {
             *self.build_signed_commit_called.lock().unwrap() = true;
             *self.captured_commit_address.lock().unwrap() = Some(commit_address.to_string());
             if self.signer_rejects {
@@ -2368,35 +1713,31 @@ mod tests {
                     ),
                 );
             }
-            use bitcoin::{
-                absolute::LockTime, transaction::Version, Address, Transaction, TxIn, TxOut,
-            };
-            use std::str::FromStr;
-            // Parse the commit address to get the correct script_pubkey so build_reveal_tx can find the vout.
-            let addr = Address::from_str(commit_address)
-                .expect("valid commit address")
-                .assume_checked();
+            use bitcoin::{absolute::LockTime, transaction::Version, Transaction, TxIn, TxOut};
             let script_pubkey = if self.pays_elsewhere {
                 ScriptBuf::new_op_return([0u8; 4])
             } else {
-                addr.script_pubkey()
+                commit_address.script_pubkey()
             };
             let tx = Transaction {
                 version: Version::TWO,
                 lock_time: LockTime::ZERO,
                 input: vec![TxIn::default()],
                 output: vec![TxOut {
-                    value: bitcoin::Amount::from_sat(10_000),
+                    value: bitcoin::Amount::from_sat(amount_sats),
                     script_pubkey,
                 }],
             };
             *self.built_txid.lock().unwrap() = Some(tx.compute_txid());
-            Ok(tx)
+            let fee = fee_rate.fee_sats(tx.vsize() as u64).unwrap();
+            Ok((tx, fee))
         }
 
         fn release(&self, commit_txid: bitcoin::Txid) {
             self.released.lock().unwrap().push(commit_txid);
         }
+
+        fn track_unsettled(&self, _commit: &bitcoin::Transaction) {}
 
         async fn record_broadcast(&self, tx: &bitcoin::Transaction) {
             self.recorded.lock().unwrap().push(tx.compute_txid());
@@ -2406,8 +1747,6 @@ mod tests {
     /// MockBitcoinRpcClient: configurable submit_package result and call counters.
     struct MockBtcRpc {
         submit_package_result: Result<(), crate::infrastructure::bitcoin_rpc::RpcError>,
-        /// Answer of every `sendrawtransaction` when set (default: accepted).
-        send_error: Option<crate::infrastructure::bitcoin_rpc::RpcError>,
         send_raw_transaction_call_count: Mutex<u32>,
         get_raw_transaction_call_count: Mutex<u32>,
         /// Confirmations returned by `get_transaction_confirmations` (default 1).
@@ -2418,7 +1757,6 @@ mod tests {
         fn new(_commit_txid: &str) -> Self {
             Self {
                 submit_package_result: Ok(()),
-                send_error: None,
                 send_raw_transaction_call_count: Mutex::new(0),
                 get_raw_transaction_call_count: Mutex::new(0),
                 confirmations: 1,
@@ -2430,7 +1768,6 @@ mod tests {
                 submit_package_result: Err(crate::infrastructure::bitcoin_rpc::RpcError::answered(
                     None, err,
                 )),
-                send_error: None,
                 send_raw_transaction_call_count: Mutex::new(0),
                 get_raw_transaction_call_count: Mutex::new(0),
                 confirmations: 1,
@@ -2453,10 +1790,7 @@ mod tests {
             _: &str,
         ) -> Result<String, crate::infrastructure::bitcoin_rpc::RpcError> {
             *self.send_raw_transaction_call_count.lock().unwrap() += 1;
-            match &self.send_error {
-                Some(e) => Err(e.clone()),
-                None => Ok("reveal-txid-mock".to_string()),
-            }
+            Ok("reveal-txid-mock".to_string())
         }
 
         async fn get_transaction_confirmations(&self, _txid: &str) -> Result<u32, String> {
@@ -2812,23 +2146,19 @@ mod tests {
         let mock_client = MockOrchestratorClientLargeAction::new();
         let magic_bytes = MagicBytes::new([0x62, 0x74, 0x00, 0x00]);
         let reveal_change_spk = ScriptBuf::new();
-        let pending = crate::application::pending_reveals::new();
 
-        let _result = broadcast_commit_then_reveal(
+        let _result = submit_commit_then_reveal(
             &mock_client,
             &ok_broadcasters(),
-            &mined_lookups(),
             "mock://asm-membership",
             magic_bytes,
             Network::Regtest,
             "action-1",
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
-            10,
-            5000,
             &spy,
             reveal_change_spk,
-            &pending,
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
+            SendMode::Claim,
         )
         .await;
 
@@ -2852,24 +2182,20 @@ mod tests {
         let mock_rpc = Arc::new(MockBtcRpc::new("ignored")); // submit_package returns Ok(())
         let mock_client = MockOrchestratorClientLargeAction::new();
         let magic_bytes = MagicBytes::new([0x62, 0x74, 0x00, 0x00]);
-        let pending = crate::application::pending_reveals::new();
         let broadcasters = node_broadcasters(Arc::clone(&mock_rpc));
 
-        let result = broadcast_commit_then_reveal(
+        let result = submit_commit_then_reveal(
             &mock_client,
             &broadcasters,
-            &mined_lookups(),
             "mock://asm-membership",
             magic_bytes,
             Network::Regtest,
             "action-submit-package",
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
-            10,
-            5000,
             &spy,
             ScriptBuf::new(),
-            &pending,
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
+            SendMode::Claim,
         )
         .await;
 
@@ -2890,25 +2216,21 @@ mod tests {
         let mock_rpc = Arc::new(MockBtcRpc::with_submit_package_error("Method not found"));
         let mock_client = MockOrchestratorClientLargeAction::new();
         let magic_bytes = MagicBytes::new([0x62, 0x74, 0x00, 0x00]);
-        let pending = crate::application::pending_reveals::new();
         // NodeBroadcaster will use the MockBtcRpc — submit_package fails → sequential fallback
         let broadcasters = node_broadcasters(Arc::clone(&mock_rpc));
 
-        let result = broadcast_commit_then_reveal(
+        let result = submit_commit_then_reveal(
             &mock_client,
             &broadcasters,
-            &mined_lookups(),
             "mock://asm-membership",
             magic_bytes,
             Network::Regtest,
             "action-fallback",
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
-            10,
-            5000,
             &spy,
             ScriptBuf::new(),
-            &pending,
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
+            SendMode::Claim,
         )
         .await;
 
@@ -2917,46 +2239,6 @@ mod tests {
             mock_rpc.send_raw_transaction_call_count(),
             2,
             "send_raw_transaction must be called exactly twice (commit then reveal) in sequential fallback"
-        );
-    }
-
-    #[tokio::test]
-    async fn pending_reveal_inserted_before_broadcast_and_removed_after_confirm() {
-        use bitcoin::{Network, ScriptBuf};
-        use strata_l1_txfmt::MagicBytes;
-
-        let spy = SpyCommitFunding::new("ignored");
-        let mock_client = MockOrchestratorClientLargeAction::new();
-        let magic_bytes = MagicBytes::new([0x62, 0x74, 0x00, 0x00]);
-        let pending = crate::application::pending_reveals::new();
-
-        let result = broadcast_commit_then_reveal(
-            &mock_client,
-            &ok_broadcasters(),
-            &mined_lookups(),
-            "mock://asm-membership",
-            magic_bytes,
-            Network::Regtest,
-            "action-pending-lifecycle",
-            crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
-            10,
-            5000,
-            &spy,
-            ScriptBuf::new(),
-            &pending,
-            &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
-        )
-        .await;
-
-        assert!(result.is_ok(), "broadcast should succeed: {result:?}");
-        // After reveal_confirmed, the entry must be removed.
-        assert!(
-            pending
-                .lock()
-                .unwrap()
-                .get("action-pending-lifecycle")
-                .is_none(),
-            "PendingReveals entry must be removed after reveal_confirmed"
         );
     }
 
@@ -2976,23 +2258,19 @@ mod tests {
         let spy = SpyCommitFunding::new("ignored");
         let mock_client = MockOrchestratorClientLargeAction::new();
         let magic_bytes = MagicBytes::new([0x62, 0x74, 0x00, 0x00]);
-        let pending = crate::application::pending_reveals::new();
 
-        let result = broadcast_commit_then_reveal(
+        let result = submit_commit_then_reveal(
             &mock_client,
             &ok_broadcasters(),
-            &mined_lookups(),
             "mock://asm-membership",
             magic_bytes,
             Network::Regtest,
             "action-reporting",
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
-            10,
-            5000,
             &spy,
             ScriptBuf::new(),
-            &pending,
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
+            SendMode::Claim,
         )
         .await;
 
@@ -3005,7 +2283,7 @@ mod tests {
     // ─── submit / await split tests ──────────────────────────────────────────
 
     /// `submit_commit_then_reveal` returns after reporting `reveal_broadcasted` and never
-    /// waits for or reports a confirmation. The PendingReveals entry must remain.
+    /// waits for or reports a confirmation.
     #[tokio::test]
     async fn submit_returns_at_reveal_broadcasted_without_confirming() {
         use bitcoin::{Network, ScriptBuf};
@@ -3014,7 +2292,6 @@ mod tests {
         let spy = SpyCommitFunding::new("ignored");
         let mock_client = MockOrchestratorClientLargeAction::new();
         let magic_bytes = MagicBytes::new([0x62, 0x74, 0x00, 0x00]);
-        let pending = crate::application::pending_reveals::new();
 
         let result = submit_commit_then_reveal(
             &mock_client,
@@ -3026,7 +2303,6 @@ mod tests {
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
             &spy,
             ScriptBuf::new(),
-            &pending,
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
             SendMode::Claim,
         )
@@ -3041,10 +2317,6 @@ mod tests {
                 .any(|s| s == "reveal_confirmed" || s == "failed"),
             "submit must not report reveal_confirmed or failed: {statuses:?}"
         );
-        assert!(
-            pending.lock().unwrap().get("action-submit-only").is_some(),
-            "PendingReveals entry must be present after submit (awaiting confirmation)"
-        );
     }
 
     /// #605: beside another signer's pair in flight, the send registers its own pair instead of
@@ -3056,7 +2328,6 @@ mod tests {
 
         let spy = SpyCommitFunding::new("ignored");
         let mock_client = MockOrchestratorClientLargeAction::new();
-        let pending = crate::application::pending_reveals::new();
 
         let (commit_txid, reveal_txid) = submit_commit_then_reveal(
             &mock_client,
@@ -3068,7 +2339,6 @@ mod tests {
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
             &spy,
             ScriptBuf::new(),
-            &pending,
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
             SendMode::AdditionalPair,
         )
@@ -3084,7 +2354,6 @@ mod tests {
         assert_eq!(registered[0].commit_txid, commit_txid);
         assert_eq!(registered[0].reveal_txid, reveal_txid);
         assert_eq!(mock_client.reported_statuses(), vec!["reveal_broadcasted"]);
-        assert!(pending.lock().unwrap().get("action-additional").is_some());
     }
 
     /// #605: a registration the orchestrator kept but whose response was lost is retried with the
@@ -3099,7 +2368,6 @@ mod tests {
             lost_registrations: Mutex::new(1),
             ..MockOrchestratorClientLargeAction::default()
         };
-        let pending = crate::application::pending_reveals::new();
 
         let (commit_txid, reveal_txid) = submit_commit_then_reveal(
             &mock_client,
@@ -3111,7 +2379,6 @@ mod tests {
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
             &spy,
             ScriptBuf::new(),
-            &pending,
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
             SendMode::AdditionalPair,
         )
@@ -3134,7 +2401,7 @@ mod tests {
     }
 
     /// #605: a refused registration leaves the row to the signer whose pair it tracks — nothing is
-    /// broadcast, nothing stored, and no `failed` overwrites their pair.
+    /// broadcast, and no `failed` overwrites their pair.
     #[tokio::test]
     async fn a_refused_additional_pair_reports_nothing() {
         use bitcoin::{Network, ScriptBuf};
@@ -3147,7 +2414,6 @@ mod tests {
             ),
             ..MockOrchestratorClientLargeAction::default()
         };
-        let pending = crate::application::pending_reveals::new();
 
         let err = submit_commit_then_reveal(
             &mock_client,
@@ -3159,7 +2425,6 @@ mod tests {
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
             &spy,
             ScriptBuf::new(),
-            &pending,
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
             SendMode::AdditionalPair,
         )
@@ -3167,14 +2432,14 @@ mod tests {
         .unwrap_err();
 
         assert!(
-            matches!(&err, BroadcastError::Setup(m) if m == "You already sent a commit and reveal for this proposal."),
+            matches!(&err, BroadcastError::RegistrationFailed { source, .. }
+                if matches!(source.as_ref(), BroadcastError::Setup(message) if message == "You already sent a commit and reveal for this proposal.")),
             "{err:?}"
         );
         assert!(
             mock_client.reported_statuses().is_empty(),
             "no report on a row that is not ours"
         );
-        assert!(pending.lock().unwrap().get("action-refused").is_none());
     }
 
     /// #605: the pre-check refuses before anything is signed: no commit is built, nothing is
@@ -3191,7 +2456,6 @@ mod tests {
             ),
             ..MockOrchestratorClientLargeAction::default()
         };
-        let pending = crate::application::pending_reveals::new();
 
         let err = submit_commit_then_reveal(
             &mock_client,
@@ -3203,7 +2467,6 @@ mod tests {
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
             &spy,
             ScriptBuf::new(),
-            &pending,
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
             SendMode::AdditionalPair,
         )
@@ -3220,60 +2483,6 @@ mod tests {
         assert!(!*mock_client.claimed.lock().unwrap());
     }
 
-    /// #605: this desktop still stores a bundle for the proposal. Another pair from it would
-    /// replace that bundle, which may be live, so nothing is asked, built or signed.
-    #[tokio::test]
-    async fn an_additional_pair_never_replaces_a_stored_bundle() {
-        use bitcoin::{Network, ScriptBuf};
-        use strata_l1_txfmt::MagicBytes;
-
-        let spy = SpyCommitFunding::new("ignored");
-        let mock_client = MockOrchestratorClientLargeAction::default();
-        let pending = crate::application::pending_reveals::new();
-        let stored = crate::application::pending_reveals::PendingReveal {
-            reveal_tx_hex: "00".to_string(),
-            reveal_txid: "reveal-live".to_string(),
-            commit_txid: "commit-live".to_string(),
-            commit_tx_hex: None,
-        };
-        pending
-            .lock()
-            .unwrap()
-            .insert("action-stored".to_string(), stored);
-
-        let err = submit_commit_then_reveal(
-            &mock_client,
-            &ok_broadcasters(),
-            "mock://asm-membership",
-            MagicBytes::new([0x62, 0x74, 0x00, 0x00]),
-            Network::Regtest,
-            "action-stored",
-            crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
-            &spy,
-            ScriptBuf::new(),
-            &pending,
-            &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
-            SendMode::AdditionalPair,
-        )
-        .await
-        .unwrap_err();
-
-        assert!(
-            matches!(&err, BroadcastError::BundleInFlight { commit_txid } if commit_txid == "commit-live"),
-            "{err:?}"
-        );
-        assert!(!*mock_client.checked.lock().unwrap());
-        assert!(spy.released().is_empty(), "no commit was built");
-        assert_eq!(
-            pending
-                .lock()
-                .unwrap()
-                .get("action-stored")
-                .map(|p| p.reveal_txid.clone()),
-            Some("reveal-live".to_string())
-        );
-    }
-
     /// #605: the screen offered another pair, but the pair in flight is gone by the time the
     /// signer sends. The send claims the row instead of signing a pair the orchestrator refuses.
     #[tokio::test]
@@ -3288,7 +2497,6 @@ mod tests {
             ),
             ..MockOrchestratorClientLargeAction::default()
         };
-        let pending = crate::application::pending_reveals::new();
 
         submit_commit_then_reveal(
             &mock_client,
@@ -3300,7 +2508,6 @@ mod tests {
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
             &spy,
             ScriptBuf::new(),
-            &pending,
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
             SendMode::AdditionalPair,
         )
@@ -3327,7 +2534,6 @@ mod tests {
             lost_registrations: Mutex::new(REPORT_ATTEMPTS),
             ..MockOrchestratorClientLargeAction::default()
         };
-        let pending = crate::application::pending_reveals::new();
 
         let err = submit_commit_then_reveal(
             &mock_client,
@@ -3339,14 +2545,16 @@ mod tests {
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
             &spy,
             ScriptBuf::new(),
-            &pending,
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
             SendMode::AdditionalPair,
         )
         .await
         .unwrap_err();
 
-        assert!(matches!(err, BroadcastError::Orchestrator(_)), "{err:?}");
+        assert!(
+            matches!(&err, BroadcastError::RegistrationFailed { source, .. } if matches!(source.as_ref(), BroadcastError::Orchestrator(_))),
+            "{err:?}"
+        );
         let registered = mock_client.registered.lock().unwrap().clone();
         let reports = mock_client.reports();
         assert_eq!(mock_client.reported_statuses(), vec!["failed"]);
@@ -3355,7 +2563,6 @@ mod tests {
             Some(registered[0].reveal_txid.as_str())
         );
         assert!(spy.recorded().is_empty(), "nothing was broadcast");
-        assert!(pending.lock().unwrap().get("action-unanswered").is_none());
     }
 
     /// #605: a registration that got no answer and did not land leaves the row on another pair, or
@@ -3371,7 +2578,6 @@ mod tests {
             lost_registrations: Mutex::new(REPORT_ATTEMPTS),
             ..MockOrchestratorClientLargeAction::default()
         };
-        let pending = crate::application::pending_reveals::new();
 
         let err = submit_commit_then_reveal(
             &mock_client,
@@ -3383,14 +2589,16 @@ mod tests {
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
             &spy,
             ScriptBuf::new(),
-            &pending,
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
             SendMode::AdditionalPair,
         )
         .await
         .unwrap_err();
 
-        assert!(matches!(err, BroadcastError::Orchestrator(_)), "{err:?}");
+        assert!(
+            matches!(&err, BroadcastError::RegistrationFailed { source, .. } if matches!(source.as_ref(), BroadcastError::Orchestrator(_))),
+            "{err:?}"
+        );
         assert!(mock_client.reported_statuses().is_empty());
     }
 
@@ -3407,7 +2615,6 @@ mod tests {
             tracked_reveal: Some("cc"),
             ..MockOrchestratorClientLargeAction::default()
         };
-        let pending = crate::application::pending_reveals::new();
 
         let err = submit_commit_then_reveal(
             &mock_client,
@@ -3419,14 +2626,16 @@ mod tests {
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
             &spy,
             ScriptBuf::new(),
-            &pending,
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
             SendMode::Claim,
         )
         .await
         .unwrap_err();
 
-        assert!(matches!(err, BroadcastError::PairNotRegistered), "{err:?}");
+        assert!(
+            matches!(&err, BroadcastError::RegistrationFailed { source, .. } if matches!(source.as_ref(), BroadcastError::PairNotRegistered)),
+            "{err:?}"
+        );
         assert_eq!(
             mock_client.reported_statuses(),
             vec!["commit_broadcasted"],
@@ -3437,7 +2646,6 @@ mod tests {
             "the commit was not recorded as broadcast"
         );
         assert_eq!(spy.released().len(), 1, "the reserved coins are released");
-        assert!(pending.lock().unwrap().get("action-ignored").is_none());
     }
 
     /// REGRESSION (issue #382): the commit address shown in the broadcast preview must equal
@@ -3458,21 +2666,26 @@ mod tests {
         let fee_rate = crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000);
 
         // 1. Preview — what the UI shows as "COMMIT TX PREVIEW" (device-facing HRP).
-        let (preview_address, _, _) = prepare_broadcast_bundle(
+        let (address, _) = prepare_broadcast_bundle(
             &mock_client,
             "mock://asm-membership",
             Network::Regtest,
             "action-match",
             fee_rate,
             &cache,
-            Some(HwDeviceType::Trezor),
+            MagicBytes::new(*b"ALPN"),
+            ScriptBuf::new(),
         )
         .await
         .expect("preview ok");
+        let preview_address = broadcast_tx::device_facing_commit_address(
+            &address,
+            Network::Regtest,
+            Some(HwDeviceType::Trezor),
+        );
 
         // 2. Broadcast — the spy captures the real regtest address actually funded/signed.
         let spy = SpyCommitFunding::new("ignored");
-        let pending = crate::application::pending_reveals::new();
         submit_commit_then_reveal(
             &mock_client,
             &ok_broadcasters(),
@@ -3483,7 +2696,6 @@ mod tests {
             fee_rate,
             &spy,
             ScriptBuf::new(),
-            &pending,
             &cache,
             SendMode::Claim,
         )
@@ -3510,11 +2722,9 @@ mod tests {
         );
     }
 
-    /// Submits through a single `broadcaster`, with `pending` as the reveal store.
     async fn submit_through(
         client: &MockOrchestratorClientLargeAction,
         spy: &SpyCommitFunding,
-        pending: &PendingReveals,
         broadcaster: MockBroadcaster,
     ) -> Result<(String, String), BroadcastError> {
         let chain: Vec<std::sync::Arc<dyn crate::application::tx_broadcaster::TxBroadcaster>> =
@@ -3529,7 +2739,6 @@ mod tests {
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
             spy,
             ScriptBuf::new(),
-            pending,
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
             SendMode::Claim,
         )
@@ -3542,12 +2751,10 @@ mod tests {
         reported_failed: bool,
         released: bool,
         recorded_commit: bool,
-        pending_kept: bool,
     }
 
     /// #516: the commit's outcome drives the proposal. Only an explicit rejection releases the
-    /// coins, drops the signed reveal and reports `failed`; a commit that may be live keeps
-    /// all three, and each case returns an error the UI can tell apart.
+    /// coins and reports `failed`.
     #[tokio::test]
     async fn failed_bundle_is_settled_by_the_commit_outcome() {
         use crate::application::tx_broadcaster::FailureKind;
@@ -3556,7 +2763,6 @@ mod tests {
             reported_failed: false,
             released: false,
             recorded_commit,
-            pending_kept: true,
         };
         type ErrorCheck = fn(&BroadcastError) -> bool;
         let cases: Vec<(MockBroadcaster, ErrorCheck, Aftermath)> = vec![
@@ -3567,15 +2773,11 @@ mod tests {
                     reported_failed: true,
                     released: true,
                     recorded_commit: false,
-                    pending_kept: false,
                 },
             ),
             (
                 MockBroadcaster::unreachable("node"),
-                |e| {
-                    matches!(e, BroadcastError::AllBroadcastersFailed { commit_tx_hex, reveal_tx_hex, .. }
-                        if !commit_tx_hex.is_empty() && !reveal_tx_hex.is_empty())
-                },
+                |error| matches!(error, BroadcastError::AllBroadcastersFailed { .. }),
                 kept(false),
             ),
             (
@@ -3592,33 +2794,134 @@ mod tests {
                 |e| matches!(e, BroadcastError::RevealNotBroadcast { .. }),
                 kept(true),
             ),
+            (
+                MockBroadcaster::landing_commit_then(
+                    "node",
+                    FailureKind::Ambiguous,
+                    "connection dropped after sending the reveal",
+                ),
+                |error| matches!(error, BroadcastError::RevealNotBroadcast { .. }),
+                kept(true),
+            ),
         ];
+
         for (broadcaster, expected_error, expected) in cases {
             let spy = SpyCommitFunding::new("ignored");
             let client = MockOrchestratorClientLargeAction::new();
-            let pending = crate::application::pending_reveals::new();
 
-            let error = submit_through(&client, &spy, &pending, broadcaster)
+            let error = submit_through(&client, &spy, broadcaster)
                 .await
                 .unwrap_err();
 
             assert!(expected_error(&error), "got: {error:?}");
+            let transactions = error.signed_transactions().unwrap();
+            let commit: bitcoin::Transaction =
+                bitcoin::consensus::encode::deserialize_hex(&transactions.commit_tx_hex).unwrap();
+            let reveal: bitcoin::Transaction =
+                bitcoin::consensus::encode::deserialize_hex(&transactions.reveal_tx_hex).unwrap();
+            assert_eq!(commit.compute_txid(), spy.built_txid());
+            assert_eq!(reveal.input[0].previous_output.txid, commit.compute_txid());
             let aftermath = Aftermath {
                 reported_failed: client.reported_statuses().iter().any(|s| s == "failed"),
                 released: spy.released() == vec![spy.built_txid()],
                 recorded_commit: spy.recorded() == vec![spy.built_txid()],
-                pending_kept: pending.lock().unwrap().contains_key("action-outcome"),
             };
             assert_eq!(aftermath, expected, "{error:?}");
         }
     }
 
-    /// #516: the manual path has no orchestrator but the same rule — a rejected commit frees
-    /// its coins and drops its `manual-<sighash>` reveal, so nothing offers to send it again.
     #[tokio::test]
-    async fn manual_rejected_commit_releases_its_coins_and_drops_the_reveal() {
+    async fn absent_commit_returns_its_coin_after_an_unclear_or_undelivered_broadcast() {
+        use crate::application::commit_funding::{AdminWalletCommitFunding, PairPreview};
+        use crate::application::psbt_signer::MnemonicPsbtSigner;
+        use crate::application::tx_settle::{
+            tests::StubLookup, AbsenceTracker, AbsenceWindow, Lookup, TxLookup,
+        };
+        use crate::application::wallet_service::WalletService;
+        use crate::infrastructure::admin_wallet::load_admin_wallet;
+        use bdk_wallet::chain::BlockId;
+        use bdk_wallet::test_utils::{insert_checkpoint, receive_output_in_latest_block};
+        use bitcoin::{hashes::Hash, key::UntweakedKeypair, Amount, BlockHash};
+        use std::time::{Duration, Instant};
+
+        const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        const COIN: u64 = 100_000;
+        let rate = FeeRate::new(1_000, 1_000).unwrap();
+        let mut wallet = load_admin_wallet(MNEMONIC, Network::Regtest).unwrap();
+        insert_checkpoint(
+            &mut wallet,
+            BlockId {
+                height: 1_000,
+                hash: BlockHash::all_zeros(),
+            },
+        );
+        receive_output_in_latest_block(&mut wallet, Amount::from_sat(COIN));
+        let service = Arc::new(WalletService::with_signer(
+            wallet,
+            Arc::new(MnemonicPsbtSigner::new()),
+            Default::default(),
+        ));
+        let keypair = UntweakedKeypair::new(SECP256K1, &mut bitcoin::key::rand::thread_rng());
+        let lookups: Vec<Arc<dyn TxLookup>> = vec![Arc::new(StubLookup::always(Lookup::NotFound))];
+        let mut tracker = AbsenceTracker::new(AbsenceWindow::DEFAULT);
+
+        for broadcaster in [
+            MockBroadcaster::ambiguous("node"),
+            MockBroadcaster::unreachable("node"),
+        ] {
+            let reveal = broadcast_tx::Reveal::new(
+                &keypair,
+                &[0x61; 128],
+                Network::Regtest,
+                &action_codec::encode_hex(&Action::Defcon1).unwrap(),
+                MagicBytes::new(*b"ALPN"),
+                service.preview_change_script().await,
+            )
+            .unwrap();
+            let amount = reveal.commit_amount(rate).unwrap();
+            let address = &reveal.commit_address;
+            let fee = service
+                .preview_commit_fee(address, amount, rate)
+                .await
+                .unwrap();
+            let funding = AdminWalletCommitFunding {
+                wallet_service: Arc::clone(&service),
+                preview: PairPreview::new(address, amount, Some(fee), rate, Network::Regtest, None)
+                    .unwrap(),
+                device: None,
+            };
+            let (commit, _) = service
+                .build_and_sign_tx(address.clone(), amount, rate, fee)
+                .await
+                .unwrap();
+            let signed = reveal.sign(&keypair, &commit).unwrap();
+            assert!(
+                broadcast_bundle(&[Arc::new(broadcaster)], &funding, &commit, &signed)
+                    .await
+                    .is_err()
+            );
+            assert!(service.has_unsettled());
+            assert_eq!(service.get_balance().await.unwrap().reserved_sats, COIN);
+            let start = Instant::now();
+
+            for seconds in [0, 300, 600] {
+                service
+                    .settle_unsettled(&lookups, &mut tracker, start + Duration::from_secs(seconds))
+                    .await;
+            }
+
+            assert!(!service.has_unsettled());
+            let balance = service.get_balance().await.unwrap();
+            assert_eq!(balance.reserved_sats, 0);
+            assert_eq!(balance.confirmed_sats, COIN);
+        }
+    }
+
+    /// #516: the manual path has no orchestrator but the same rule — a rejected commit frees
+    /// its coins.
+    #[tokio::test]
+    async fn manual_rejected_commit_releases_its_coins() {
         let spy = SpyCommitFunding::new("ignored");
-        let pending = crate::application::pending_reveals::new();
         let chain: Vec<std::sync::Arc<dyn crate::application::tx_broadcaster::TxBroadcaster>> =
             vec![std::sync::Arc::new(MockBroadcaster::failing(
                 "node",
@@ -3627,7 +2930,6 @@ mod tests {
 
         let result = broadcast_manual(
             &chain,
-            &MockBtcRpc::new("ignored"),
             "mock://asm-membership",
             strata_l1_txfmt::MagicBytes::new([0x62, 0x74, 0x00, 0x00]),
             bitcoin::Network::Regtest,
@@ -3636,11 +2938,8 @@ mod tests {
             "strata_admin",
             &[],
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
-            10,
-            5_000,
             &spy,
             ScriptBuf::new(),
-            &pending,
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
         )
         .await;
@@ -3650,65 +2949,6 @@ mod tests {
             "got: {result:?}"
         );
         assert_eq!(spy.released(), vec![spy.built_txid()]);
-        assert!(pending.lock().unwrap().is_empty(), "the reveal is dropped");
-    }
-
-    /// #516: a `manual-<sighash>` reveal still stored means that bundle's commit may be live —
-    /// kept after an ambiguous or undelivered broadcast, or still waiting for its reveal. A second
-    /// manual send of the same proposal would fund a second commit, so it is refused before
-    /// anything is built, and the stored bundle is left as it was.
-    #[tokio::test]
-    async fn manual_send_is_refused_while_the_same_bundle_may_be_live() {
-        use crate::application::pending_reveals::PendingReveal;
-
-        let spy = SpyCommitFunding::new("ignored");
-        let pending = crate::application::pending_reveals::new();
-        let action_hex = large_demo_action_hex();
-        let sighash =
-            hex::encode(broadcast_tx::compute_sighash(1, &action_hex, Network::Regtest).unwrap());
-        let key = format!("manual-{}", &sighash[..16]);
-        let stored = PendingReveal {
-            reveal_tx_hex: "aa".to_string(),
-            reveal_txid: "reveal-live".to_string(),
-            commit_txid: "commit-live".to_string(),
-            commit_tx_hex: None,
-        };
-        pending.lock().unwrap().insert(key.clone(), stored);
-
-        let result = broadcast_manual(
-            &ok_broadcasters(),
-            &MockBtcRpc::new("ignored"),
-            "mock://asm-membership",
-            strata_l1_txfmt::MagicBytes::new([0x62, 0x74, 0x00, 0x00]),
-            bitcoin::Network::Regtest,
-            &action_hex,
-            1,
-            "strata_admin",
-            &[],
-            crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
-            10,
-            5_000,
-            &spy,
-            ScriptBuf::new(),
-            &pending,
-            &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
-        )
-        .await;
-
-        assert!(
-            matches!(&result, Err(BroadcastError::BundleInFlight { commit_txid }) if commit_txid == "commit-live"),
-            "got: {result:?}"
-        );
-        assert!(!spy.was_called(), "nothing is built or signed");
-        assert_eq!(
-            pending
-                .lock()
-                .unwrap()
-                .get(&key)
-                .map(|p| p.reveal_txid.clone()),
-            Some("reveal-live".to_string()),
-            "the stored bundle is untouched"
-        );
     }
 
     async fn submit_with(
@@ -3726,7 +2966,6 @@ mod tests {
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
             funding,
             ScriptBuf::new(),
-            &crate::application::pending_reveals::new(),
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
             SendMode::Claim,
         )
@@ -3734,10 +2973,7 @@ mod tests {
     }
 
     /// #516: once the bundle is on the network, reporting `failed` would reopen the claim
-    /// while the bundle is live, and failing the call would skip the confirmation watcher —
-    /// the only thing left that reports `reveal_confirmed`. A failing `reveal_broadcasted`
-    /// report is retried, logged, and the call still succeeds; the orchestrator already holds
-    /// both txids from the pre-registration, so it can reconcile the row on its own.
+    /// while the pair is live. Both transaction IDs are already registered.
     #[tokio::test]
     async fn reveal_report_failure_after_broadcast_never_fails_the_send() {
         let spy = SpyCommitFunding::new("ignored");
@@ -3805,7 +3041,6 @@ mod tests {
         client: &MockOrchestratorClientLargeAction,
         events: &std::sync::Arc<Mutex<Vec<String>>>,
         spy: &SpyCommitFunding,
-        pending: &PendingReveals,
     ) -> Result<(String, String), BroadcastError> {
         let probe: Vec<std::sync::Arc<dyn crate::application::tx_broadcaster::TxBroadcaster>> =
             vec![std::sync::Arc::new(ProbeBroadcaster {
@@ -3821,7 +3056,6 @@ mod tests {
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
             spy,
             ScriptBuf::new(),
-            pending,
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
             SendMode::Claim,
         )
@@ -3839,14 +3073,9 @@ mod tests {
         };
         let spy = SpyCommitFunding::new("ignored");
 
-        submit_through_probe(
-            &client,
-            &events,
-            &spy,
-            &crate::application::pending_reveals::new(),
-        )
-        .await
-        .expect("submit ok");
+        submit_through_probe(&client, &events, &spy)
+            .await
+            .expect("submit ok");
 
         assert_eq!(
             events.lock().unwrap().clone(),
@@ -3861,7 +3090,7 @@ mod tests {
     }
 
     /// #516: if the orchestrator never takes the txids, nothing is broadcast — a bundle it
-    /// cannot track would be unrecoverable. The coins are released, the pending reveal dropped,
+    /// cannot track would be unrecoverable. The coins are released,
     /// and `failed` reported (best effort) so the claim reopens.
     #[tokio::test]
     async fn pre_registration_failure_aborts_before_any_broadcast() {
@@ -3871,12 +3100,11 @@ mod tests {
             ..MockOrchestratorClientLargeAction::with_failing_reports()
         };
         let spy = SpyCommitFunding::new("ignored");
-        let pending = crate::application::pending_reveals::new();
 
-        let result = submit_through_probe(&client, &events, &spy, &pending).await;
+        let result = submit_through_probe(&client, &events, &spy).await;
 
         assert!(
-            matches!(result, Err(BroadcastError::Orchestrator(_))),
+            matches!(&result, Err(BroadcastError::RegistrationFailed { source, .. }) if matches!(source.as_ref(), BroadcastError::Orchestrator(_))),
             "{result:?}"
         );
         assert!(
@@ -3895,10 +3123,6 @@ mod tests {
         assert_eq!(failed.commit_txid, registration.commit_txid);
         assert_eq!(failed.reveal_txid, registration.reveal_txid);
         assert_eq!(spy.released(), vec![spy.built_txid()]);
-        assert!(
-            pending.lock().unwrap().get("action-pre-register").is_none(),
-            "the pending reveal of a bundle that was never sent is dropped"
-        );
     }
 
     /// Before the broadcast nothing is on the network: a signer error still reports `failed`
@@ -3938,11 +3162,9 @@ mod tests {
     #[tokio::test]
     async fn manual_setup_error_after_the_commit_is_signed_releases_its_inputs() {
         let spy = SpyCommitFunding::paying_elsewhere();
-        let rpc = MockBtcRpc::new("ignored");
 
         let result = broadcast_manual(
             &ok_broadcasters(),
-            &rpc,
             "mock://asm-membership",
             strata_l1_txfmt::MagicBytes::new([0x62, 0x74, 0x00, 0x00]),
             bitcoin::Network::Regtest,
@@ -3951,11 +3173,8 @@ mod tests {
             "strata_admin",
             &[],
             crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
-            10,
-            5_000,
             &spy,
             ScriptBuf::new(),
-            &crate::application::pending_reveals::new(),
             &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
         )
         .await;
@@ -3966,580 +3185,6 @@ mod tests {
         );
         assert_eq!(spy.released(), vec![spy.built_txid()]);
         assert!(spy.recorded().is_empty(), "nothing was broadcast");
-    }
-
-    // ─── settle rule (#516) ─────────────────────────────────────────────────
-
-    use crate::application::tx_settle::tests::StubLookup;
-    use crate::application::tx_settle::Lookup;
-
-    const MINED: Lookup = Lookup::Found { confirmed: true };
-    const IN_MEMPOOL: Lookup = Lookup::Found { confirmed: false };
-
-    fn stub_lookups(answer: Lookup) -> Vec<std::sync::Arc<dyn TxLookup>> {
-        vec![std::sync::Arc::new(StubLookup::always(answer))]
-    }
-
-    /// Every source holds both txs, mined.
-    fn mined_lookups() -> Vec<std::sync::Arc<dyn TxLookup>> {
-        stub_lookups(MINED)
-    }
-
-    /// Every source holds both txs, unconfirmed.
-    fn mempool_lookups() -> Vec<std::sync::Arc<dyn TxLookup>> {
-        stub_lookups(IN_MEMPOOL)
-    }
-
-    /// A signed-looking commit and the reveal that spends it, stored as `PendingReveals` holds
-    /// them. Returns `(stored, commit_txid, reveal_txid)`.
-    fn stored_bundle() -> (
-        crate::application::pending_reveals::PendingReveal,
-        bitcoin::Txid,
-        bitcoin::Txid,
-    ) {
-        use bitcoin::{
-            absolute::LockTime, transaction::Version, OutPoint, Transaction, TxIn, TxOut,
-        };
-        let output = |sats| TxOut {
-            value: bitcoin::Amount::from_sat(sats),
-            script_pubkey: ScriptBuf::from_bytes(vec![0x51, 0x20, 0x07]),
-        };
-        let commit = Transaction {
-            version: Version::TWO,
-            lock_time: LockTime::ZERO,
-            input: vec![TxIn::default()],
-            output: vec![output(10_000)],
-        };
-        let reveal = Transaction {
-            version: Version::TWO,
-            lock_time: LockTime::ZERO,
-            input: vec![TxIn {
-                previous_output: OutPoint::new(commit.compute_txid(), 0),
-                ..TxIn::default()
-            }],
-            output: vec![output(9_000)],
-        };
-        let stored = crate::application::pending_reveals::PendingReveal {
-            reveal_tx_hex: broadcast_tx::tx_to_hex(&reveal),
-            reveal_txid: reveal.compute_txid().to_string(),
-            commit_txid: commit.compute_txid().to_string(),
-            commit_tx_hex: Some(broadcast_tx::tx_to_hex(&commit)),
-        };
-        (stored, commit.compute_txid(), reveal.compute_txid())
-    }
-
-    /// What the orchestrator knows about the stored bundle in a settle case.
-    #[derive(Clone, Copy, Debug)]
-    enum RowFixture {
-        /// The row carries this bundle's reveal txid, at this broadcast status.
-        Ours(&'static str),
-        /// The row carries another bundle (a retry by another signer).
-        NotOurs,
-        /// The row confirmed on another signer's reveal (#605).
-        WonByAnother,
-        /// No orchestrator session.
-        Unreachable,
-    }
-
-    /// One settle case: each source's answer for `(reveal, commit)`, the minutes of the checks,
-    /// the orchestrator row, and what the last check must leave behind.
-    struct SettleCase {
-        sources: Vec<(Lookup, Lookup)>,
-        minutes: Vec<u64>,
-        row: RowFixture,
-        settlement: BundleSettlement,
-        reported: Vec<&'static str>,
-        resubmitted: bool,
-        released: bool,
-        recorded: usize,
-        tracked: bool,
-    }
-
-    /// #516: the settle rule, bundle state by bundle state.
-    #[tokio::test]
-    async fn settle_rule_decides_each_stored_bundle() {
-        use Lookup::{NotFound, Unanswered};
-        let ours = RowFixture::Ours;
-        let case = |sources, minutes, row, settlement, reported: Vec<&'static str>| SettleCase {
-            sources,
-            minutes,
-            row,
-            settlement,
-            reported,
-            resubmitted: false,
-            released: false,
-            recorded: 0,
-            tracked: true,
-        };
-        let cases = vec![
-            // Reveal mined: reported and no longer tracked.
-            SettleCase {
-                recorded: 2,
-                tracked: false,
-                ..case(
-                    vec![(MINED, MINED)],
-                    vec![0],
-                    ours("reveal_broadcasted"),
-                    BundleSettlement::Confirmed,
-                    vec!["reveal_confirmed"],
-                )
-            },
-            // Reveal in the mempool: a row still behind catches up; one that is not is left alone.
-            SettleCase {
-                recorded: 2,
-                ..case(
-                    vec![(IN_MEMPOOL, IN_MEMPOOL)],
-                    vec![0],
-                    ours("commit_broadcasted"),
-                    BundleSettlement::Live,
-                    vec!["reveal_broadcasted"],
-                )
-            },
-            SettleCase {
-                recorded: 2,
-                ..case(
-                    vec![(IN_MEMPOOL, IN_MEMPOOL)],
-                    vec![0],
-                    ours("reveal_broadcasted"),
-                    BundleSettlement::Live,
-                    vec![],
-                )
-            },
-            // A mistaken `failed` whose bundle is live is set right.
-            SettleCase {
-                recorded: 2,
-                ..case(
-                    vec![(IN_MEMPOOL, IN_MEMPOOL)],
-                    vec![0],
-                    ours("failed"),
-                    BundleSettlement::Live,
-                    vec!["reveal_broadcasted"],
-                )
-            },
-            // Commit live, reveal absent everywhere: the stored reveal is sent again.
-            SettleCase {
-                resubmitted: true,
-                recorded: 2,
-                ..case(
-                    vec![(NotFound, IN_MEMPOOL)],
-                    vec![0],
-                    ours("commit_broadcasted"),
-                    BundleSettlement::Live,
-                    vec!["reveal_broadcasted"],
-                )
-            },
-            // ...but not on a guess: one source that did not answer about the reveal is enough to wait.
-            SettleCase {
-                recorded: 1,
-                ..case(
-                    vec![(NotFound, IN_MEMPOOL), (Unanswered, Unanswered)],
-                    vec![0],
-                    ours("commit_broadcasted"),
-                    BundleSettlement::Live,
-                    vec![],
-                )
-            },
-            // Absent everywhere across the whole window: dropped.
-            SettleCase {
-                released: true,
-                tracked: false,
-                ..case(
-                    vec![(NotFound, NotFound)],
-                    vec![0, 5, 10],
-                    ours("reveal_broadcasted"),
-                    BundleSettlement::Dropped,
-                    vec!["failed"],
-                )
-            },
-            // Not yet the whole window.
-            case(
-                vec![(NotFound, NotFound)],
-                vec![0, 5],
-                ours("reveal_broadcasted"),
-                BundleSettlement::Open,
-                vec![],
-            ),
-            // A source that never answers keeps it open, however long.
-            case(
-                vec![(NotFound, NotFound), (Unanswered, Unanswered)],
-                vec![0, 5, 10, 15],
-                ours("reveal_broadcasted"),
-                BundleSettlement::Open,
-                vec![],
-            ),
-            // A row that moved on to another bundle: coins settled, nothing reported.
-            SettleCase {
-                released: true,
-                tracked: false,
-                ..case(
-                    vec![(NotFound, NotFound)],
-                    vec![0, 5, 10],
-                    RowFixture::NotOurs,
-                    BundleSettlement::Dropped,
-                    vec![],
-                )
-            },
-            // Another signer's reveal was mined first (#605): ours is still watched, so its reveal
-            // can return the commit output, but nothing is reported against the other pair.
-            SettleCase {
-                recorded: 2,
-                ..case(
-                    vec![(IN_MEMPOOL, IN_MEMPOOL)],
-                    vec![0],
-                    RowFixture::WonByAnother,
-                    BundleSettlement::Live,
-                    vec![],
-                )
-            },
-            SettleCase {
-                resubmitted: true,
-                recorded: 2,
-                ..case(
-                    vec![(NotFound, IN_MEMPOOL)],
-                    vec![0],
-                    RowFixture::WonByAnother,
-                    BundleSettlement::Live,
-                    vec![],
-                )
-            },
-            // No orchestrator: the coins come back, but the bundle stays tracked until `failed` lands.
-            SettleCase {
-                released: true,
-                ..case(
-                    vec![(NotFound, NotFound)],
-                    vec![0, 5, 10],
-                    RowFixture::Unreachable,
-                    BundleSettlement::Open,
-                    vec![],
-                )
-            },
-        ];
-
-        for c in cases {
-            let (stored, commit_txid, reveal_txid) = stored_bundle();
-            let pending = crate::application::pending_reveals::new();
-            pending
-                .lock()
-                .unwrap()
-                .insert("action-settle".to_string(), stored.clone());
-            let lookups: Vec<std::sync::Arc<dyn TxLookup>> = c
-                .sources
-                .iter()
-                .map(|(reveal, commit)| {
-                    let stub = StubLookup::always(Lookup::Unanswered);
-                    stub.answer(reveal_txid, *reveal);
-                    stub.answer(commit_txid, *commit);
-                    std::sync::Arc::new(stub) as std::sync::Arc<dyn TxLookup>
-                })
-                .collect();
-            let broadcaster = std::sync::Arc::new(MockBroadcaster::ok("node"));
-            let broadcasters: Vec<std::sync::Arc<dyn TxBroadcaster>> = vec![broadcaster.clone()];
-            let client = MockOrchestratorClientLargeAction {
-                row: Some(match c.row {
-                    RowFixture::Ours(status) => (status, stored.reveal_txid.clone()),
-                    RowFixture::WonByAnother => ("reveal_confirmed", "another-bundle".to_string()),
-                    _ => ("reveal_broadcasted", "another-bundle".to_string()),
-                }),
-                ..MockOrchestratorClientLargeAction::default()
-            };
-            let spy = SpyCommitFunding::new("ignored");
-            let ctx = BundleSettleContext {
-                lookups: &lookups,
-                broadcasters: &broadcasters,
-                orchestrator: match c.row {
-                    RowFixture::Unreachable => None,
-                    _ => Some(&client),
-                },
-                funding: Some(&spy),
-                pending: &pending,
-            };
-            let mut tracker = AbsenceTracker::new(AbsenceWindow::DEFAULT);
-            let start = std::time::Instant::now();
-
-            let mut settlement = BundleSettlement::NotTracked;
-            for minute in &c.minutes {
-                let at = start + std::time::Duration::from_secs(60 * minute);
-                settlement = settle_bundle(&ctx, &mut tracker, "action-settle", at).await;
-            }
-
-            let label = format!("{:?} / {:?} at {:?}", c.sources, c.row, c.minutes);
-            assert_eq!(settlement, c.settlement, "{label}");
-            assert_eq!(client.reported_statuses(), c.reported, "{label}");
-            if c.reported == vec!["failed"] {
-                let report = &client.reports()[0];
-                assert_eq!(
-                    report.broadcast_error.as_deref(),
-                    Some(DROPPED_BROADCAST_ERROR)
-                );
-                assert_eq!(
-                    report.reveal_txid.as_deref(),
-                    Some(stored.reveal_txid.as_str())
-                );
-            }
-            assert_eq!(
-                broadcaster.sent_single() == vec![stored.reveal_tx_hex.clone()],
-                c.resubmitted,
-                "{label}"
-            );
-            assert_eq!(spy.released() == vec![commit_txid], c.released, "{label}");
-            assert_eq!(spy.recorded().len(), c.recorded, "{label}");
-            assert_eq!(
-                pending.lock().unwrap().contains_key("action-settle"),
-                c.tracked,
-                "{label}"
-            );
-        }
-    }
-
-    /// #605: beside other pairs the orchestrator answers a `reveal_confirmed` report with a row
-    /// still at `reveal_broadcasted` until its own node sees the block. That 200 is not a
-    /// confirmation: the bundle stays tracked and the next check reports again.
-    #[tokio::test]
-    async fn a_confirmation_the_orchestrator_did_not_write_keeps_the_bundle() {
-        let (stored, _, _) = stored_bundle();
-        let pending = crate::application::pending_reveals::new();
-        pending
-            .lock()
-            .unwrap()
-            .insert("action-unconfirmed".to_string(), stored.clone());
-        let lookups = mined_lookups();
-        let row = Some(("reveal_broadcasted", stored.reveal_txid.clone()));
-        let behind = MockOrchestratorClientLargeAction {
-            row: row.clone(),
-            written_status: Some("reveal_broadcasted"),
-            ..MockOrchestratorClientLargeAction::default()
-        };
-        let caught_up = MockOrchestratorClientLargeAction {
-            row,
-            ..MockOrchestratorClientLargeAction::default()
-        };
-        let spy = SpyCommitFunding::new("ignored");
-        let mut tracker = AbsenceTracker::new(AbsenceWindow::DEFAULT);
-        let now = std::time::Instant::now();
-        let broadcasters = ok_broadcasters();
-        let ctx_behind = BundleSettleContext {
-            lookups: &lookups,
-            broadcasters: &broadcasters,
-            orchestrator: Some(&behind),
-            funding: Some(&spy),
-            pending: &pending,
-        };
-        let ctx_caught_up = BundleSettleContext {
-            orchestrator: Some(&caught_up),
-            ..ctx_behind
-        };
-
-        let settled = settle_bundle(&ctx_behind, &mut tracker, "action-unconfirmed", now).await;
-        assert_eq!(settled, BundleSettlement::Live);
-        assert!(pending.lock().unwrap().contains_key("action-unconfirmed"));
-
-        let settled = settle_bundle(&ctx_caught_up, &mut tracker, "action-unconfirmed", now).await;
-        assert_eq!(settled, BundleSettlement::Confirmed);
-        assert_eq!(caught_up.reported_statuses(), vec!["reveal_confirmed"]);
-        assert!(!pending.lock().unwrap().contains_key("action-unconfirmed"));
-    }
-
-    /// #516: a dropped bundle's `failed` report that does not land is never given up: the bundle
-    /// stays tracked, and the next check reports it again.
-    #[tokio::test]
-    async fn dropped_bundle_failed_report_is_retried_on_the_next_check() {
-        let (stored, _, _) = stored_bundle();
-        let pending = crate::application::pending_reveals::new();
-        pending
-            .lock()
-            .unwrap()
-            .insert("action-retry".to_string(), stored.clone());
-        let lookups = stub_lookups(Lookup::NotFound);
-        let row = Some(("reveal_broadcasted", stored.reveal_txid.clone()));
-        let down = MockOrchestratorClientLargeAction {
-            row: row.clone(),
-            ..MockOrchestratorClientLargeAction::with_failing_report_of(&["failed"])
-        };
-        let up = MockOrchestratorClientLargeAction {
-            row,
-            ..MockOrchestratorClientLargeAction::default()
-        };
-        let spy = SpyCommitFunding::new("ignored");
-        let mut tracker = AbsenceTracker::new(AbsenceWindow::DEFAULT);
-        let start = std::time::Instant::now();
-        let minutes = |m: u64| start + std::time::Duration::from_secs(60 * m);
-        let broadcasters = ok_broadcasters();
-        let ctx_down = BundleSettleContext {
-            lookups: &lookups,
-            broadcasters: &broadcasters,
-            orchestrator: Some(&down),
-            funding: Some(&spy),
-            pending: &pending,
-        };
-        let ctx_up = BundleSettleContext {
-            orchestrator: Some(&up),
-            ..ctx_down
-        };
-
-        for m in [0, 5, 10] {
-            let settled = settle_bundle(&ctx_down, &mut tracker, "action-retry", minutes(m)).await;
-            assert_eq!(settled, BundleSettlement::Open);
-        }
-        assert_eq!(
-            down.reported_statuses(),
-            vec!["failed"; REPORT_ATTEMPTS as usize],
-            "retried within the check"
-        );
-        assert!(pending.lock().unwrap().contains_key("action-retry"));
-
-        let settled = settle_bundle(&ctx_up, &mut tracker, "action-retry", minutes(11)).await;
-        assert_eq!(settled, BundleSettlement::Dropped);
-        assert_eq!(up.reported_statuses(), vec!["failed"]);
-        assert!(pending.lock().unwrap().is_empty());
-    }
-
-    /// #516: the watcher started after a broadcast applies the same rule until the bundle
-    /// settles or the timeout hands over to the settle loop. A source that does not answer is
-    /// never an error, and a timeout never reports `failed`.
-    #[tokio::test]
-    async fn reveal_watcher_stops_when_the_bundle_settles() {
-        let short_window = AbsenceWindow {
-            checks: 1,
-            span: std::time::Duration::ZERO,
-        };
-        let cases = [
-            (
-                MINED,
-                ConfirmOutcome::Confirmed,
-                vec!["reveal_confirmed"],
-                false,
-            ),
-            (
-                IN_MEMPOOL,
-                ConfirmOutcome::PendingConfirmation,
-                vec![],
-                true,
-            ),
-            (
-                Lookup::Unanswered,
-                ConfirmOutcome::PendingConfirmation,
-                vec![],
-                true,
-            ),
-            (
-                Lookup::NotFound,
-                ConfirmOutcome::Dropped,
-                vec!["failed"],
-                false,
-            ),
-        ];
-        for (answer, expected, reported, tracked) in cases {
-            let (stored, _, _) = stored_bundle();
-            let pending = crate::application::pending_reveals::new();
-            pending
-                .lock()
-                .unwrap()
-                .insert("action-watch".to_string(), stored.clone());
-            let lookups = stub_lookups(answer);
-            let broadcasters = ok_broadcasters();
-            let client = MockOrchestratorClientLargeAction {
-                row: Some(("reveal_broadcasted", stored.reveal_txid.clone())),
-                ..MockOrchestratorClientLargeAction::default()
-            };
-            let spy = SpyCommitFunding::new("ignored");
-            let ctx = BundleSettleContext {
-                lookups: &lookups,
-                broadcasters: &broadcasters,
-                orchestrator: Some(&client),
-                funding: Some(&spy),
-                pending: &pending,
-            };
-
-            let outcome = await_reveal_confirmation(&ctx, "action-watch", short_window, 1, 5).await;
-
-            assert_eq!(outcome, expected, "{answer:?}");
-            assert_eq!(client.reported_statuses(), reported, "{answer:?}");
-            assert_eq!(
-                pending.lock().unwrap().contains_key("action-watch"),
-                tracked,
-                "{answer:?}"
-            );
-        }
-    }
-
-    /// The retained sequential wrapper must NOT report `failed` when confirmation times out.
-    #[tokio::test]
-    async fn broadcast_wrapper_timeout_does_not_report_failed() {
-        use bitcoin::{Network, ScriptBuf};
-        use strata_l1_txfmt::MagicBytes;
-
-        let spy = SpyCommitFunding::new("ignored");
-        let mock_client = MockOrchestratorClientLargeAction::new();
-        let magic_bytes = MagicBytes::new([0x62, 0x74, 0x00, 0x00]);
-        let pending = crate::application::pending_reveals::new();
-
-        let result = broadcast_commit_then_reveal(
-            &mock_client,
-            &ok_broadcasters(),
-            &mempool_lookups(),
-            "mock://asm-membership",
-            magic_bytes,
-            Network::Regtest,
-            "action-wrapper-timeout",
-            crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000),
-            1,
-            5,
-            &spy,
-            ScriptBuf::new(),
-            &pending,
-            &crate::infrastructure::admin_wallet::EnvelopeKeyCache::default(),
-        )
-        .await;
-
-        assert!(
-            result.is_ok(),
-            "wrapper should succeed (pending, not failed): {result:?}"
-        );
-        assert!(
-            !mock_client
-                .reported_statuses()
-                .iter()
-                .any(|s| s == "failed"),
-            "confirmation timeout must not report failed"
-        );
-    }
-
-    // ─── resubmit_reveal tests ───────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn resubmit_reveal_returns_no_pending_reveal_when_absent() {
-        let pending = crate::application::pending_reveals::new();
-        let result = resubmit_reveal(&pending, &ok_broadcasters(), "action-missing").await;
-        assert!(matches!(
-            result,
-            Err(BroadcastError::NoPendingReveal { .. })
-        ));
-    }
-
-    /// #516: resubmitting a stored reveal needs no key and is idempotent — a node that already
-    /// holds it ("already in mempool", -27) is a success, and the stored reveal's txid is returned.
-    #[tokio::test]
-    async fn resubmit_reveal_sends_the_stored_hex_and_already_known_is_success() {
-        let (stored, _, reveal_txid) = stored_bundle();
-        let pending = crate::application::pending_reveals::new();
-        pending
-            .lock()
-            .unwrap()
-            .insert("action-1".to_string(), stored.clone());
-        let rpc = Arc::new(MockBtcRpc {
-            send_error: Some(crate::infrastructure::bitcoin_rpc::RpcError::answered(
-                Some(-27),
-                "txn-already-in-mempool",
-            )),
-            ..MockBtcRpc::new("ignored")
-        });
-
-        let resubmitted = resubmit_reveal(&pending, &node_broadcasters(rpc.clone()), "action-1")
-            .await
-            .expect("already known is a success");
-
-        assert_eq!(resubmitted, reveal_txid.to_string());
-        assert_eq!(rpc.send_raw_transaction_call_count(), 1);
     }
 
     #[tokio::test]

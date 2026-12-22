@@ -24,8 +24,7 @@ type UseCancelBroadcastReturn = {
 	result: BroadcastResult | null
 	proposal: Proposal | null
 	error: BroadcastError | null
-	canResubmit: boolean
-	prepare: () => Promise<void>
+	prepare: () => void
 	broadcast: () => Promise<void>
 }
 
@@ -38,12 +37,21 @@ export function useCancelBroadcast(
 	signerKind: SignerKind = 'mnemonic',
 	/** Required to (re)bind the Admin Wallet session and check the hardware binding before sending. */
 	adapter?: WalletAdapter,
+	balanceSats?: number,
 ): UseCancelBroadcastReturn {
 	const { proposal: targetProposal, isLoading, error: targetError } = useProposalDetail(baseUrl, targetActionId)
 
 	const cancelActionId = targetProposal?.cancelProposal?.actionId ?? null
 
-	const broadcastState = useBroadcastProposal(baseUrl, cancelActionId ?? '', feeRateSatPerKvb, signerKind, adapter)
+	const broadcastState = useBroadcastProposal(
+		baseUrl,
+		cancelActionId ?? '',
+		feeRateSatPerKvb,
+		signerKind,
+		adapter,
+		false,
+		balanceSats,
+	)
 
 	const [isCheckingTargetQueued, setIsCheckingTargetQueued] = useState(false)
 	const [targetQueued, setTargetQueued] = useState<boolean | null>(null)

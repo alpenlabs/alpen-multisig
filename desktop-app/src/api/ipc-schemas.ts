@@ -341,7 +341,5 @@ export const feeRatesSchema = z.object({
 	maxSatPerKvb: z.number(),
 	source: z.enum(['node', 'electrum', 'cached', 'fallback']),
 	estimatedAtMs: z.number(),
-	revealVbytes: z.number(),
-	commitVbytesEstimate: z.number(),
 	commitDustSats: z.number(),
 })
