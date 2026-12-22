@@ -101,6 +101,7 @@ name = "alpen-multisig-e2e-tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "asm-admin-core",
  "axum",
  "bitcoin",
  "bitcoind-async-client",
@@ -126,7 +127,6 @@ dependencies = [
  "strata-asm-proto-admin-txs",
  "strata-asm-proto-bridge",
  "strata-asm-proto-checkpoint",
- "strata-asm-proto-txs-test-utils",
  "strata-asm-spec",
  "strata-asm-worker",
  "strata-bridge-connectors",

@@ -1,7 +1,6 @@
 pub mod action_codec;
 pub mod admin_id_certificate;
 pub mod admin_wallet;
-pub mod asm_enactment;
 pub mod asm_status_rpc;
 pub mod bitcoin_rpc;
 pub mod broadcast_env;
