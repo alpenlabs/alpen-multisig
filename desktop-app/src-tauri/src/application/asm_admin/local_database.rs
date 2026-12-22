@@ -134,6 +134,16 @@ impl<'a> Refresh<'a> {
         file
     }
 
+    /// Compare checked copies of the same bundle by signer, regardless of signature bytes.
+    pub fn covers(&self, coordinator: &Bundle, held: &Bundle) -> bool {
+        held.created_at() <= coordinator.created_at()
+            && held.current_signatures(self.authority).all(|(key, _)| {
+                coordinator
+                    .current_signatures(self.authority)
+                    .any(|(other, _)| key == other)
+            })
+    }
+
     pub fn check_number(&self, number: u64) -> Result<(), String> {
         check_seq_no(self.state, self.role, number).map_err(|error| error.to_string())
     }
@@ -168,13 +178,14 @@ impl LocalDatabase {
     ) -> Result<String, String> {
         let id = incoming.id().to_string();
         let previous = self.held.get(&id);
-        let bundle = if let Some(held) = previous {
+        let (bundle, queued) = if let Some(held) = previous {
             let mut merged = held.bundle.clone();
             merged.merge(&incoming).map_err(|error| error.to_string())?;
+            let queued = local || !read.covers(&incoming, &merged);
 
-            merged
+            (merged, queued)
         } else {
-            incoming
+            (incoming, local)
         };
         let observation = observe(
             previous.map(|held| &held.observation),
@@ -185,7 +196,7 @@ impl LocalDatabase {
         .map_err(|error| error.to_string())?;
 
         if let Some(held) = self.held.get_mut(&id) {
-            held.queued |= local || held.bundle != bundle;
+            held.queued = queued;
             held.bundle = bundle;
             held.observation = observation;
         } else {
@@ -194,7 +205,7 @@ impl LocalDatabase {
                 Held {
                     bundle,
                     observation,
-                    queued: true,
+                    queued,
                     own_sends: vec![],
                 },
             );

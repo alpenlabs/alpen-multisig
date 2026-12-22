@@ -56,7 +56,7 @@ impl LocalDatabase {
         Ok(())
     }
 
-    /// A refusal or acknowledgment only consumes the work actually sent.
+    /// A final refusal only consumes the work actually sent.
     fn finish_upload(&mut self, sent: &Bundle) {
         if let Some(held) = self.held.get_mut(&sent.id().to_string()) {
             if &held.bundle == sent {
@@ -78,26 +78,15 @@ impl LocalDatabase {
             return Err("The coordinator answered with a different bundle".into());
         }
 
-        let complete = sent.current_signatures(read.authority).all(|(key, _)| {
-            answer
-                .current_signatures(read.authority)
-                .any(|(other, _)| key == other)
-        });
-        // An answer may add signatures itself. Only a local change since the
-        // request was prepared needs another upload after a complete answer.
-        let unchanged = self.get(&sent.id().to_string())?.bundle == *sent;
+        // Check the response against what was sent. Merge compares it with
+        // what we hold now, including any signatures added during the upload.
+        let complete = read.covers(&answer, sent);
         let id = self.merge(read, answer, false)?;
 
         if !complete {
             return Err(format!(
-                "The coordinator did not acknowledge every signer of {id}"
+                "The coordinator did not acknowledge the creation time and all signers of {id}"
             ));
-        }
-
-        if unchanged {
-            if let Some(held) = self.held.get_mut(&id) {
-                held.queued = false;
-            }
         }
 
         Ok(())

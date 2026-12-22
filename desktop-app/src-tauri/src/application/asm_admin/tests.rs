@@ -453,18 +453,88 @@ fn a_new_signature_during_upload_stays_queued_and_departed_signers_are_not_sent(
 }
 
 #[tokio::test]
-async fn a_new_session_queues_all_held_bundles_of_only_its_role() {
+async fn a_new_signature_uploads_once_even_if_the_signer_later_leaves() {
+    let mut facts = AsmState::from_anchor(&genesis()).unwrap();
+    let read = refresh(&facts, 1);
+    let mut database = LocalDatabase::default();
+    let uploads = Arc::new(AtomicUsize::new(0));
+    let calls = uploads.clone();
+    let stored = Arc::new(std::sync::Mutex::new(file(1, &[1])));
+    let listed = stored.clone();
+    let url = serve(Router::new().route(
+        BUNDLES,
+        get(move || async move { Json(vec![listed.lock().unwrap().clone()]) }).post(
+            move |Json(upload): Json<BundleFile>| async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                *stored.lock().unwrap() = upload.clone();
+
+                Json(upload)
+            },
+        ),
+    ))
+    .await;
+    let client = HttpOrchestratorClient::new(url).with_bearer_token("token".into());
+    database.synchronize(&read, &client).await;
+    let id = database.held.keys().next().unwrap().clone();
+    assert_eq!(uploads.load(Ordering::SeqCst), 0);
+    database
+        .sign(&refresh(&facts, 2), &id, signature(2, 1, ACTION))
+        .unwrap();
+    database.synchronize(&read, &client).await;
+    assert_eq!(uploads.load(Ordering::SeqCst), 1);
+    assert!(!database.get(&id).unwrap().queued);
+    database.synchronize(&read, &client).await;
+    facts.authorities.get_mut(&ROLE).unwrap().signers.pop();
+    let read = refresh(&facts, 1);
+
+    for _ in 0..2 {
+        let sync = database.synchronize(&read, &client).await;
+        assert!(sync.sync_error.is_none() && sync.refused.is_empty());
+        assert_eq!(uploads.load(Ordering::SeqCst), 1);
+    }
+
+    assert_eq!(
+        database.get(&id).unwrap().bundle.to_file().signatures.len(),
+        2
+    );
+}
+
+#[test]
+fn an_older_copy_with_every_signature_still_needs_an_upload() {
+    let facts = AsmState::from_anchor(&genesis()).unwrap();
+    let read = refresh(&facts, 1);
+    let mut database = LocalDatabase::default();
+    let mut copy = file(1, &[1]);
+    let current = read.check(copy.clone()).unwrap().bundle;
+    let id = database.merge(&read, current.clone(), false).unwrap();
+    assert!(!database.get(&id).unwrap().queued);
+    copy.created_at_unix_seconds -= 1;
+    database
+        .merge(&read, read.check(copy.clone()).unwrap().bundle, false)
+        .unwrap();
+    assert!(database.get(&id).unwrap().queued);
+    assert!(database.reply(&read, &current, &copy.to_json()).is_err());
+    assert!(database.get(&id).unwrap().queued);
+    database
+        .reply(&read, &current, &current.to_file().to_json())
+        .unwrap();
+    assert!(!database.get(&id).unwrap().queued);
+}
+
+#[tokio::test]
+async fn sign_in_uploads_only_missing_bundles_of_its_role() {
     use crate::application::orchestrator_client::CompleteOrchestratorAuthRequest;
 
     let uploads = Arc::new(AtomicUsize::new(0));
     let calls = uploads.clone();
+    let history = vec![file(3, &[1]), file(4, &[2]), file(5, &[1, 2])];
     let url = serve(Router::new()
         .route("/", post(|| async { Json(json!({"result":{"cur_state":genesis()}})) }))
         .route("/api/v1/auth/verify", post(|| async {
             Json(json!({"token":"test","authority":"security_council","signer_pubkey":key(3).to_string(),"expires_at_unix_ms":u64::MAX}))
         }))
         .route("/api/v1/auth/logout", post(|| async { StatusCode::OK }))
-        .route(BUNDLES, get(|| async { "[]" }).post(move |text: String| {
+        .route(BUNDLES, get(move || async move { Json(history) }).post(move |text: String| {
             calls.fetch_add(1, Ordering::SeqCst);
             async move { text }
         }))).await;
@@ -481,6 +551,16 @@ async fn a_new_session_queues_all_held_bundles_of_only_its_role() {
     .await
     .unwrap();
     assert!(orchestrator_auth::authenticated_client_for(&url, "strata_admin").is_err());
+    let poll = || application.overview(COUNCIL, Some(&url));
+
+    for _ in 0..2 {
+        application.signed_in(COUNCIL).await;
+        let overview = poll().await.unwrap();
+        assert!(overview.sync.sync_error.is_none() && overview.sync.refused.is_empty());
+        assert_eq!(overview.bundles.len(), 3);
+        assert_eq!(uploads.load(Ordering::SeqCst), 0);
+    }
+
     application
         .create(COUNCIL, 1, ACTION.into(), signature(1, 1, ACTION))
         .await
@@ -489,7 +569,6 @@ async fn a_new_session_queues_all_held_bundles_of_only_its_role() {
         .import_bundle(COUNCIL, &file(2, &[]).to_json())
         .await
         .unwrap();
-    let poll = || application.overview(COUNCIL, Some(&url));
     assert!(poll().await.unwrap().sync.sync_error.is_none());
     assert_eq!(uploads.load(Ordering::SeqCst), 2);
     application.signed_in(Authority::StrataAdmin).await;
@@ -503,5 +582,5 @@ async fn a_new_session_queues_all_held_bundles_of_only_its_role() {
     orchestrator_auth::logout().await.unwrap();
     let local = poll().await.unwrap();
     assert_eq!(local.sync.sync_error.unwrap().code, "signed_out");
-    assert_eq!(local.bundles.len(), 2);
+    assert_eq!(local.bundles.len(), 5);
 }
