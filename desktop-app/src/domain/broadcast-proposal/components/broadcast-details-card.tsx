@@ -15,6 +15,7 @@ import type { WalletVendor } from '@/wallet/types'
 
 type Props = {
 	bundle: PrepareBroadcastResult
+	feeRateSatPerKvb: number | null
 	proposal: Proposal | null
 	onBroadcast: () => void
 	isBroadcasting: boolean
@@ -35,7 +36,7 @@ type Props = {
 	syncError: AdminWalletError | null | undefined
 	/** Signer connected in this session — drives the device-specific broadcast prompt. */
 	walletVendor: WalletVendor
-	/** Fee selection UI (presets + custom input), rendered above the estimated fee. */
+	/** Fee selection UI (presets + custom input), rendered above the fee breakdown. */
 	feeSelector?: ReactNode
 }
 
@@ -76,6 +77,7 @@ function LastSyncLabel({ lastSyncedAt }: { lastSyncedAt: string }) {
 }
 
 export function BroadcastDetailsCard({
+	feeRateSatPerKvb,
 	bundle,
 	proposal,
 	onBroadcast,
@@ -90,6 +92,7 @@ export function BroadcastDetailsCard({
 	feeSelector,
 	walletVendor,
 }: Props) {
+	const previewCurrent = bundle.feeRateSatPerKvb === feeRateSatPerKvb
 	const collectedSignatures = proposal?.signatures.length ?? 0
 	const requiredSignatures = proposal?.requiredSignatures ?? 0
 	// The commit preview is rendered the way the connected device will show it, which off
@@ -153,8 +156,14 @@ export function BroadcastDetailsCard({
 						</p>
 					)}
 					<p className="mt-2 text-body-sm text-[#6b7280]">
-						{satsToBtc(bundle.commitAmountSats)} BTC{' '}
-						<span className="text-label text-[#9ca3af]">({bundle.commitAmountSats.toLocaleString()} sats)</span>
+						{previewCurrent ? (
+							<>
+								{satsToBtc(bundle.commitAmountSats)} BTC{' '}
+								<span className="text-label text-[#9ca3af]">({bundle.commitAmountSats.toLocaleString()} sats)</span>
+							</>
+						) : (
+							'Updating…'
+						)}
 					</p>
 				</div>
 
@@ -172,11 +181,11 @@ export function BroadcastDetailsCard({
 					</div>
 				)}
 
-				{feeSelector === undefined && (
+				{feeSelector === undefined && bundle.commitFeeSats !== null && (
 					<div className="flex items-center justify-between rounded-lg border border-[#e5e7eb] bg-[#f9fafb] px-3 py-2.5">
-						<span className="text-mono-sm font-semibold uppercase tracking-wider text-[#9ca3af]">Estimated fee</span>
+						<span className="text-mono-sm font-semibold uppercase tracking-wider text-[#9ca3af]">Total fee</span>
 						<span className="text-body-sm font-medium text-[#111827]">
-							{bundle.estimatedFeeSats.toLocaleString()} sats
+							{(bundle.commitFeeSats + bundle.revealFeeSats).toLocaleString()} sats
 						</span>
 					</div>
 				)}
@@ -242,7 +251,13 @@ export function BroadcastDetailsCard({
 				<button
 					type="button"
 					data-testid="e2e-broadcast-confirm"
-					disabled={isBroadcastConfirmDisabled({ isBroadcasting, canSign, targetQueued, adminWalletInfo })}
+					disabled={isBroadcastConfirmDisabled({
+						previewCurrent: previewCurrent && bundle.commitFeeSats !== null,
+						isBroadcasting,
+						canSign,
+						targetQueued,
+						adminWalletInfo,
+					})}
 					onClick={onBroadcast}
 					className="w-full rounded-xl border border-[#111827] bg-[#111827] px-4 py-2.5 text-body font-medium text-white transition hover:bg-black disabled:cursor-not-allowed disabled:opacity-60"
 				>

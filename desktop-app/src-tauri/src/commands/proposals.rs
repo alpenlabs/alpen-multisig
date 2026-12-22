@@ -1,4 +1,4 @@
-use desktop_app::application::commit_funding::AdminWalletCommitFunding;
+use desktop_app::application::commit_funding::{AdminWalletCommitFunding, PairPreview};
 use desktop_app::application::orchestrator_auth;
 use desktop_app::application::orchestrator_client::{
     OrchestratorClient, OrchestratorError, ReportBroadcastProgressRequest,
@@ -156,6 +156,7 @@ pub async fn proposals_create_cancel(
 pub struct BroadcastInput {
     pub base_url: String,
     pub action_id: String,
+    pub preview: Option<PairPreview>,
     pub fee_rate_sat_per_kvb: u64,
     /// Send this signer's own pair beside another signer's pair in flight, instead of claiming
     /// the row (#605).
@@ -167,9 +168,8 @@ pub struct BroadcastInput {
 #[serde(rename_all = "camelCase")]
 pub struct PrepareBroadcastDto {
     pub action_id: String,
-    pub commit_address: String,
-    pub commit_amount_sats: u64,
-    pub estimated_fee_sats: u64,
+    #[serde(flatten)]
+    pub preview: PairPreview,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -733,24 +733,30 @@ pub async fn proposals_prepare_broadcast(
     let fee_rate = FeeRate::new(input.fee_rate_sat_per_kvb, FALLBACK_MIN_RELAY_SAT_PER_KVB)
         .map_err(|e| e.to_string())?;
 
-    let (commit_address, commit_amount_sats, estimated_fee_sats) =
-        proposals::prepare_broadcast_local(
-            &client,
-            &env.asm_rpc_url,
-            env.network,
-            &input.action_id,
-            fee_rate,
-            &envelope_cache,
-            env.hw_device,
-        )
-        .await
-        .map_err(map_broadcast_error)?;
+    let wallet = wallet_session
+        .current_or_fallback()
+        .map_err(serialize_wallet_error)?;
+    let (address, amount) = proposals::prepare_broadcast_bundle(
+        &client,
+        &env.asm_rpc_url,
+        env.network,
+        &input.action_id,
+        fee_rate,
+        &envelope_cache,
+        env.magic_bytes,
+        wallet.preview_change_script().await,
+    )
+    .await
+    .map_err(map_broadcast_error)?;
+
+    wallet.sync().await.map_err(serialize_wallet_error)?;
+    let fee = wallet.preview_commit_fee(&address, amount, fee_rate).await;
+    let preview = PairPreview::new(&address, amount, fee, fee_rate, env.network, env.hw_device)
+        .map_err(|error| error.to_string())?;
 
     Ok(PrepareBroadcastDto {
         action_id: input.action_id,
-        commit_address,
-        commit_amount_sats,
-        estimated_fee_sats,
+        preview,
     })
 }
 
@@ -776,7 +782,13 @@ pub async fn proposals_broadcast(
         HttpBitcoinRpcClient::new(&env.btc_rpc_url, &env.btc_rpc_user, &env.btc_rpc_pass),
     );
     let broadcasters = broadcaster_chain(cfg.electrum_url(), std::sync::Arc::clone(&btc_rpc));
-    let commit_funding = AdminWalletCommitFunding::new(std::sync::Arc::clone(&wallet_service));
+    let commit_funding = AdminWalletCommitFunding {
+        wallet_service: std::sync::Arc::clone(&wallet_service),
+        preview: input
+            .preview
+            .ok_or("Review the transaction fees before sending")?,
+        device: env.hw_device,
+    };
     let reveal_change_address = wallet_service
         .reveal_change_address()
         .await
@@ -835,6 +847,7 @@ pub struct BroadcastManualInput {
     pub seq_no: u64,
     pub authority: String,
     pub signatures: Vec<BroadcastManualSignature>,
+    pub preview: Option<PairPreview>,
     pub fee_rate_sat_per_kvb: u64,
 }
 
@@ -872,29 +885,35 @@ pub async fn proposals_prepare_broadcast_manual(
         })
         .collect();
 
-    let (commit_address, commit_amount_sats, estimated_fee_sats) =
-        proposals::prepare_broadcast_manual(
-            &env.asm_rpc_url,
-            env.network,
-            &input.action_hex,
-            input.seq_no,
-            &input.authority,
-            &signatures,
-            fee_rate,
-            &envelope_cache,
-            env.hw_device,
-        )
-        .await
-        .map_err(map_broadcast_error)?;
+    let wallet = wallet_session
+        .current_or_fallback()
+        .map_err(serialize_wallet_error)?;
+    let (address, amount) = proposals::prepare_broadcast_manual(
+        &env.asm_rpc_url,
+        env.network,
+        &input.action_hex,
+        input.seq_no,
+        &input.authority,
+        &signatures,
+        fee_rate,
+        &envelope_cache,
+        env.magic_bytes,
+        wallet.preview_change_script().await,
+    )
+    .await
+    .map_err(map_broadcast_error)?;
+
+    wallet.sync().await.map_err(serialize_wallet_error)?;
+    let fee = wallet.preview_commit_fee(&address, amount, fee_rate).await;
+    let preview = PairPreview::new(&address, amount, fee, fee_rate, env.network, env.hw_device)
+        .map_err(|error| error.to_string())?;
 
     Ok(PrepareBroadcastDto {
         action_id: format!(
             "manual-{}",
             &input.action_hex[..input.action_hex.len().min(16)]
         ),
-        commit_address,
-        commit_amount_sats,
-        estimated_fee_sats,
+        preview,
     })
 }
 
@@ -919,7 +938,13 @@ pub async fn proposals_broadcast_manual(
         HttpBitcoinRpcClient::new(&env.btc_rpc_url, &env.btc_rpc_user, &env.btc_rpc_pass),
     );
     let broadcasters = broadcaster_chain(cfg.electrum_url(), std::sync::Arc::clone(&btc_rpc));
-    let commit_funding = AdminWalletCommitFunding::new(std::sync::Arc::clone(&wallet_service));
+    let commit_funding = AdminWalletCommitFunding {
+        wallet_service: std::sync::Arc::clone(&wallet_service),
+        preview: input
+            .preview
+            .ok_or("Review the transaction fees before sending")?,
+        device: env.hw_device,
+    };
     let reveal_change_address = wallet_service
         .reveal_change_address()
         .await

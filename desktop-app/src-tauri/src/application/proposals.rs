@@ -10,8 +10,6 @@
 //! Signing and action encoding happen before reaching this layer.
 
 use bitcoin::{Network, ScriptBuf};
-use ssz::Decode;
-use strata_asm_txs_admin::actions::MultisigAction;
 use strata_l1_txfmt::MagicBytes;
 
 use crate::application::commit_funding::CommitFunding;
@@ -83,14 +81,11 @@ pub enum BroadcastError {
     },
 }
 
-use crate::domain::fee_constants::{COMMIT_DUST_SATS, REVEAL_TX_VBYTES};
+use crate::application::commit_funding::build_pair;
 use crate::domain::fee_rate::FeeRate;
 use crate::infrastructure::admin_wallet::EnvelopeKeyCache;
-use crate::infrastructure::hw_wallet::hw_psbt_signer::HwDeviceType;
 
 /// Assemble commit/reveal artifacts for an approved proposal without submitting to the network.
-///
-/// Returns `(commit_address, commit_amount_sats, estimated_fee_sats)`.
 #[allow(clippy::too_many_arguments)]
 pub async fn prepare_broadcast_bundle(
     client: &dyn OrchestratorClient,
@@ -99,8 +94,9 @@ pub async fn prepare_broadcast_bundle(
     action_id: &str,
     fee_rate: FeeRate,
     envelope_cache: &EnvelopeKeyCache,
-    hw_device: Option<HwDeviceType>,
-) -> Result<(String, u64, u64), BroadcastError> {
+    magic_bytes: MagicBytes,
+    change_script: ScriptBuf,
+) -> Result<(bitcoin::Address, u64), BroadcastError> {
     let proposal = client.get_proposal(action_id).await?;
 
     if proposal.status != "approved" {
@@ -128,18 +124,20 @@ pub async fn prepare_broadcast_bundle(
     .map_err(BroadcastError::Setup)?;
 
     let envelope_keypair = envelope_cache.get_or_generate(&payload);
-    let (commit_address, _, _) =
-        broadcast_tx::derive_commit_address(&envelope_keypair, &payload, network)
-            .map_err(BroadcastError::Setup)?;
+    let reveal = broadcast_tx::Reveal::new(
+        &envelope_keypair,
+        &payload,
+        network,
+        &proposal.action_hex,
+        magic_bytes,
+        change_script,
+    )
+    .map_err(BroadcastError::Setup)?;
+    let amount = reveal
+        .commit_amount(fee_rate)
+        .map_err(BroadcastError::Setup)?;
 
-    let estimated_fee_sats = fee_rate.fee_sats(REVEAL_TX_VBYTES);
-    let commit_amount_sats = COMMIT_DUST_SATS + estimated_fee_sats;
-
-    Ok((
-        broadcast_tx::device_facing_commit_address(&commit_address, network, hw_device),
-        commit_amount_sats,
-        estimated_fee_sats,
-    ))
+    Ok((reveal.commit_address, amount))
 }
 
 /// Attempts per progress report around the broadcast (#516). Small and bounded: the report is
@@ -408,16 +406,6 @@ pub async fn submit_commit_then_reveal(
     )
     .map_err(BroadcastError::Setup)?;
 
-    // Reuse the ephemeral keypair derived for this exact payload during the preview, so the
-    // commit address the signer confirmed on device matches what we actually fund (issue #382).
-    let envelope_keypair = envelope_cache.get_or_generate(&payload);
-    let (commit_address, reveal_script, taproot_spend_info) =
-        broadcast_tx::derive_commit_address(&envelope_keypair, &payload, network)
-            .map_err(BroadcastError::Setup)?;
-
-    let reveal_fee_sats = fee_rate.fee_sats(REVEAL_TX_VBYTES);
-    let commit_amount_sats = COMMIT_DUST_SATS + reveal_fee_sats;
-
     // What the error path must undo (#516): a signed commit that never reached the broadcast
     // gives its reserved inputs back; a commit that may be live is never reported `failed`.
     let mut unbroadcast_commit: Option<bitcoin::Txid> = None;
@@ -430,43 +418,14 @@ pub async fn submit_commit_then_reveal(
     let mut built_pair: Option<(String, String)> = None;
 
     let broadcast_result: Result<(String, String), BroadcastError> = async {
-        // Step 1: Pre-sign commit tx.
-        let commit_tx = commit_funding
-            .build_signed_commit(
-                &commit_address.to_string(),
-                commit_amount_sats,
-                fee_rate.to_bdk(),
-            )
-            .await
-            .map_err(|e| BroadcastError::Setup(e.to_string()))?;
+        let envelope_keypair = envelope_cache.get_or_generate(&payload);
+        let reveal = broadcast_tx::Reveal::new(&envelope_keypair, &payload, network, &proposal.action_hex, magic_bytes, reveal_change_spk)
+            .map_err(BroadcastError::Setup)?;
+        let (commit_tx, reveal_tx) = build_pair(commit_funding, reveal, &envelope_keypair, fee_rate)
+            .await.map_err(BroadcastError::Setup)?;
+        envelope_cache.evict(&payload);
         unbroadcast_commit = Some(commit_tx.compute_txid());
 
-        // Step 2: Pre-sign reveal tx using the local commit tx (no get_raw_transaction).
-        let commit_address_script = commit_address.script_pubkey();
-
-        let action_bytes = hex::decode(&proposal.action_hex)
-            .map_err(|e| BroadcastError::Setup(format!("invalid action hex: {e}")))?;
-        let action = MultisigAction::from_ssz_bytes(&action_bytes)
-            .map_err(|e| BroadcastError::Setup(format!("invalid SSZ action: {e:?}")))?;
-
-        let reveal_tx = broadcast_tx::build_reveal_tx(
-            &envelope_keypair,
-            &reveal_script,
-            &taproot_spend_info,
-            &commit_tx,
-            &commit_address_script,
-            &action,
-            magic_bytes,
-            reveal_change_spk.clone(),
-            reveal_fee_sats,
-        )
-        .map_err(BroadcastError::Setup)?;
-
-        // Step 3: DROP ephemeral keypair — both txs are signed, key no longer needed.
-        let _ = envelope_keypair;
-        envelope_cache.evict(&payload);
-
-        // Step 4: Serialize both transactions.
         let commit_txid = commit_tx.compute_txid().to_string();
         let reveal_txid = reveal_tx.compute_txid().to_string();
         built_pair = Some((commit_txid.clone(), reveal_txid.clone()));
@@ -575,7 +534,7 @@ pub async fn submit_commit_then_reveal(
     broadcast_result
 }
 
-/// Assemble commit/reveal fee estimate for a manual proposal (no orchestrator fetch).
+/// Prepare the commit amount for a manual proposal (no orchestrator fetch).
 ///
 /// `authority` is the wire-format string (e.g. `"strata_admin"`).
 #[allow(clippy::too_many_arguments)]
@@ -588,8 +547,9 @@ pub async fn prepare_broadcast_manual(
     signatures: &[Signature],
     fee_rate: FeeRate,
     envelope_cache: &EnvelopeKeyCache,
-    hw_device: Option<HwDeviceType>,
-) -> Result<(String, u64, u64), BroadcastError> {
+    magic_bytes: MagicBytes,
+    change_script: ScriptBuf,
+) -> Result<(bitcoin::Address, u64), BroadcastError> {
     let auth = crate::domain::authority::Authority::from_wire(authority)
         .map_err(|e| BroadcastError::Setup(e.to_string()))?;
     let canonical_keys = asm_role_membership::ordered_keys_for_authority(asm_rpc_url, auth)
@@ -617,18 +577,20 @@ pub async fn prepare_broadcast_manual(
     .map_err(BroadcastError::Setup)?;
 
     let envelope_keypair = envelope_cache.get_or_generate(&payload);
-    let (commit_address, _, _) =
-        broadcast_tx::derive_commit_address(&envelope_keypair, &payload, network)
-            .map_err(BroadcastError::Setup)?;
+    let reveal = broadcast_tx::Reveal::new(
+        &envelope_keypair,
+        &payload,
+        network,
+        action_hex,
+        magic_bytes,
+        change_script,
+    )
+    .map_err(BroadcastError::Setup)?;
+    let amount = reveal
+        .commit_amount(fee_rate)
+        .map_err(BroadcastError::Setup)?;
 
-    let estimated_fee_sats = fee_rate.fee_sats(REVEAL_TX_VBYTES);
-    let commit_amount_sats = COMMIT_DUST_SATS + estimated_fee_sats;
-
-    Ok((
-        broadcast_tx::device_facing_commit_address(&commit_address, network, hw_device),
-        commit_amount_sats,
-        estimated_fee_sats,
-    ))
+    Ok((reveal.commit_address, amount))
 }
 
 /// Execute commit+reveal broadcast for a manual proposal (no orchestrator — no claim, no reporting).
@@ -673,70 +635,29 @@ pub async fn broadcast_manual(
     )
     .map_err(BroadcastError::Setup)?;
 
-    // Reuse the preview's ephemeral keypair for this payload so the on-device commit address
-    // matches the app's "COMMIT TX PREVIEW" (issue #382).
     let envelope_keypair = envelope_cache.get_or_generate(&payload);
-    let (commit_address, reveal_script, taproot_spend_info) =
-        broadcast_tx::derive_commit_address(&envelope_keypair, &payload, network)
-            .map_err(BroadcastError::Setup)?;
-
-    let reveal_fee_sats = fee_rate.fee_sats(REVEAL_TX_VBYTES);
-    let commit_amount_sats = COMMIT_DUST_SATS + reveal_fee_sats;
-
-    // A signed commit that never reaches the broadcast gives its reserved inputs back (#516).
-    let mut unbroadcast_commit: Option<bitcoin::Txid> = None;
-
-    let broadcast_result: Result<(String, String), BroadcastError> = async {
-        let commit_tx = commit_funding
-            .build_signed_commit(
-                &commit_address.to_string(),
-                commit_amount_sats,
-                fee_rate.to_bdk(),
-            )
-            .await
-            .map_err(|e| BroadcastError::Setup(e.to_string()))?;
-        unbroadcast_commit = Some(commit_tx.compute_txid());
-
-        let commit_address_script = commit_address.script_pubkey();
-
-        let action_bytes = hex::decode(action_hex)
-            .map_err(|e| BroadcastError::Setup(format!("invalid action hex: {e}")))?;
-        let action = MultisigAction::from_ssz_bytes(&action_bytes)
-            .map_err(|e| BroadcastError::Setup(format!("invalid SSZ action: {e:?}")))?;
-
-        let reveal_tx = broadcast_tx::build_reveal_tx(
-            &envelope_keypair,
-            &reveal_script,
-            &taproot_spend_info,
-            &commit_tx,
-            &commit_address_script,
-            &action,
-            magic_bytes,
-            reveal_change_spk.clone(),
-            reveal_fee_sats,
-        )
+    let reveal = broadcast_tx::Reveal::new(
+        &envelope_keypair,
+        &payload,
+        network,
+        action_hex,
+        magic_bytes,
+        reveal_change_spk,
+    )
+    .map_err(BroadcastError::Setup)?;
+    let (commit_tx, reveal_tx) = build_pair(commit_funding, reveal, &envelope_keypair, fee_rate)
+        .await
         .map_err(BroadcastError::Setup)?;
+    envelope_cache.evict(&payload);
 
-        let _ = envelope_keypair;
-        envelope_cache.evict(&payload);
+    broadcast_bundle(broadcasters, commit_funding, &commit_tx, &reveal_tx)
+        .await
+        .map_err(|failure| failure.error)?;
 
-        let commit_txid = commit_tx.compute_txid().to_string();
-        let reveal_txid = reveal_tx.compute_txid().to_string();
-
-        unbroadcast_commit = None;
-        broadcast_bundle(broadcasters, commit_funding, &commit_tx, &reveal_tx)
-            .await
-            .map_err(|failure| failure.error)?;
-
-        Ok((commit_txid, reveal_txid))
-    }
-    .await;
-
-    if let (Err(_), Some(txid)) = (&broadcast_result, unbroadcast_commit) {
-        commit_funding.release(txid);
-    }
-
-    broadcast_result
+    Ok((
+        commit_tx.compute_txid().to_string(),
+        reveal_tx.compute_txid().to_string(),
+    ))
 }
 
 /// Create a new action and store the creator's signature.
@@ -868,29 +789,6 @@ pub async fn list_proposals(
 ) -> Result<Vec<Proposal>, ProposalError> {
     let proposals = client.list_proposals(status).await?;
     Ok(proposals)
-}
-
-/// Prepare commit/reveal fee estimate locally (desktop-owned Bitcoin RPC).
-#[allow(clippy::too_many_arguments)]
-pub async fn prepare_broadcast_local(
-    client: &dyn OrchestratorClient,
-    asm_rpc_url: &str,
-    network: Network,
-    action_id: &str,
-    fee_rate: FeeRate,
-    envelope_cache: &EnvelopeKeyCache,
-    hw_device: Option<HwDeviceType>,
-) -> Result<(String, u64, u64), BroadcastError> {
-    prepare_broadcast_bundle(
-        client,
-        asm_rpc_url,
-        network,
-        action_id,
-        fee_rate,
-        envelope_cache,
-        hw_device,
-    )
-    .await
 }
 
 /// The orchestrator's refusal when nothing is in flight to send another pair beside (#605). Before
@@ -1760,11 +1658,13 @@ mod tests {
     impl crate::application::commit_funding::CommitFunding for SpyCommitFunding {
         async fn build_signed_commit(
             &self,
-            commit_address: &str,
-            _amount_sats: u64,
-            _fee_rate: bdk_wallet::bitcoin::FeeRate,
-        ) -> Result<bitcoin::Transaction, crate::application::commit_funding::CommitFundingError>
-        {
+            commit_address: &bitcoin::Address,
+            amount_sats: u64,
+            fee_rate: FeeRate,
+        ) -> Result<
+            (bitcoin::Transaction, u64),
+            crate::application::commit_funding::CommitFundingError,
+        > {
             *self.build_signed_commit_called.lock().unwrap() = true;
             *self.captured_commit_address.lock().unwrap() = Some(commit_address.to_string());
             if self.signer_rejects {
@@ -1774,30 +1674,24 @@ mod tests {
                     ),
                 );
             }
-            use bitcoin::{
-                absolute::LockTime, transaction::Version, Address, Transaction, TxIn, TxOut,
-            };
-            use std::str::FromStr;
-            // Parse the commit address to get the correct script_pubkey so build_reveal_tx can find the vout.
-            let addr = Address::from_str(commit_address)
-                .expect("valid commit address")
-                .assume_checked();
+            use bitcoin::{absolute::LockTime, transaction::Version, Transaction, TxIn, TxOut};
             let script_pubkey = if self.pays_elsewhere {
                 ScriptBuf::new_op_return([0u8; 4])
             } else {
-                addr.script_pubkey()
+                commit_address.script_pubkey()
             };
             let tx = Transaction {
                 version: Version::TWO,
                 lock_time: LockTime::ZERO,
                 input: vec![TxIn::default()],
                 output: vec![TxOut {
-                    value: bitcoin::Amount::from_sat(10_000),
+                    value: bitcoin::Amount::from_sat(amount_sats),
                     script_pubkey,
                 }],
             };
             *self.built_txid.lock().unwrap() = Some(tx.compute_txid());
-            Ok(tx)
+            let fee = fee_rate.fee_sats(tx.vsize() as u64).unwrap();
+            Ok((tx, fee))
         }
 
         fn release(&self, commit_txid: bitcoin::Txid) {
@@ -2721,17 +2615,23 @@ mod tests {
         let fee_rate = crate::domain::fee_rate::FeeRate::from_raw_clamped(1_000);
 
         // 1. Preview — what the UI shows as "COMMIT TX PREVIEW" (device-facing HRP).
-        let (preview_address, _, _) = prepare_broadcast_bundle(
+        let (address, _) = prepare_broadcast_bundle(
             &mock_client,
             "mock://asm-membership",
             Network::Regtest,
             "action-match",
             fee_rate,
             &cache,
-            Some(HwDeviceType::Trezor),
+            MagicBytes::new(*b"ALPN"),
+            ScriptBuf::new(),
         )
         .await
         .expect("preview ok");
+        let preview_address = broadcast_tx::device_facing_commit_address(
+            &address,
+            Network::Regtest,
+            Some(HwDeviceType::Trezor),
+        );
 
         // 2. Broadcast — the spy captures the real regtest address actually funded/signed.
         let spy = SpyCommitFunding::new("ignored");

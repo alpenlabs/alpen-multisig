@@ -2,6 +2,7 @@ use crate::application::psbt_signer::PsbtSigner;
 use crate::application::tx_broadcaster::{
     broadcast_single_with_fallback, AllSourcesFailed, TxBroadcaster, TxOutcome,
 };
+use crate::domain::fee_rate::FeeRate;
 use crate::infrastructure::admin_wallet::AdminWalletError;
 use crate::infrastructure::hw_wallet::hw_psbt_signer::HwPsbtSigner;
 use crate::infrastructure::node_config_store::{connect_electrum, NodeConfig};
@@ -287,6 +288,82 @@ pub fn error_code(e: &AdminWalletError) -> String {
         AdminWalletError::ReadOnly => "ReadOnly".into(),
         AdminWalletError::SignerNotAllowedOnNetwork => "SignerNotAllowedOnNetwork".into(),
     }
+}
+
+/// Both Admin Wallet descriptors spend by Taproot key path with SIGHASH_DEFAULT.
+/// Select largest first so a preview and a send over the same coins agree. BDK
+/// would otherwise add sub-dust change to the fee. Only accept an exact spend
+/// or a spend with enough left for a standard change output.
+fn commit_plan(
+    wallet: &bdk_wallet::Wallet,
+    reserved: Vec<bitcoin::OutPoint>,
+    recipient: &bitcoin::Address,
+    amount_sats: u64,
+    rate: FeeRate,
+) -> Option<(Vec<bitcoin::OutPoint>, u64)> {
+    use bdk_wallet::chain::ChainPosition;
+    use bitcoin::transaction::{predict_weight, InputWeightPrediction};
+
+    let tip = wallet.latest_checkpoint().height();
+    let mut coins = wallet
+        .list_unspent()
+        .filter(|coin| !reserved.contains(&coin.outpoint))
+        .filter(|coin| {
+            let Some(transaction) = wallet.tx_graph().get_tx(coin.outpoint.txid) else {
+                return false;
+            };
+
+            if !transaction.is_coinbase() {
+                return true;
+            }
+
+            let ChainPosition::Confirmed { anchor, .. } = coin.chain_position else {
+                return false;
+            };
+
+            bitcoin::constants::COINBASE_MATURITY - 1 <= tip.saturating_sub(anchor.block_id.height)
+        })
+        .collect::<Vec<_>>();
+    coins.sort_unstable_by_key(|coin| (std::cmp::Reverse(coin.txout.value), coin.outpoint));
+
+    let recipient_size = recipient.script_pubkey().len();
+    let change = wallet
+        .peek_address(Keychain::Internal, 0)
+        .address
+        .script_pubkey();
+    let mut selected = Vec::new();
+    let mut total = 0_u64;
+
+    for coin in coins {
+        total = total.checked_add(coin.txout.value.to_sat())?;
+        selected.push(coin.outpoint);
+        let Some(available) = total.checked_sub(amount_sats) else {
+            continue;
+        };
+        let fee_for = |outputs: &[usize]| {
+            let inputs = selected
+                .iter()
+                .map(|_| InputWeightPrediction::P2TR_KEY_DEFAULT_SIGHASH);
+            let weight = predict_weight(inputs, outputs.iter().copied());
+
+            rate.fee_sats(weight.to_vbytes_ceil()).ok()
+        };
+
+        if available == fee_for(&[recipient_size])? {
+            return Some((selected, available));
+        }
+
+        let fee = fee_for(&[recipient_size, change.len()])?;
+
+        if available
+            .checked_sub(fee)
+            .is_some_and(|remaining| change.minimal_non_dust().to_sat() <= remaining)
+        {
+            return Some((selected, fee));
+        }
+    }
+
+    None
 }
 
 impl WalletService {
@@ -682,30 +759,97 @@ impl WalletService {
         }
     }
 
+    /// All internal addresses are P2TR. Preview without advancing the keychain.
+    pub async fn preview_change_script(&self) -> bitcoin::ScriptBuf {
+        self.wallet
+            .lock()
+            .await
+            .peek_address(Keychain::Internal, 0)
+            .address
+            .script_pubkey()
+    }
+
+    pub async fn preview_commit_fee(
+        &self,
+        address: &bitcoin::Address,
+        amount_sats: u64,
+        rate: FeeRate,
+    ) -> Option<u64> {
+        let wallet = self.wallet.lock().await;
+        let (_, fee) = commit_plan(
+            &wallet,
+            self.reserved_outpoints(),
+            address,
+            amount_sats,
+            rate,
+        )?;
+
+        Some(fee)
+    }
+
     pub(crate) async fn build_and_sign_tx(
         &self,
-        commit_addr: bdk_wallet::bitcoin::Address,
+        address: bitcoin::Address,
         amount_sats: u64,
-        fee_rate: bdk_wallet::bitcoin::FeeRate,
-    ) -> Result<bdk_wallet::bitcoin::Transaction, AdminWalletError> {
+        rate: FeeRate,
+        preview_fee: u64,
+    ) -> Result<(bitcoin::Transaction, u64), AdminWalletError> {
         let psbt = {
             let mut wallet = self.wallet.lock().await;
-            let mut tx_builder = wallet.build_tx();
-            tx_builder.add_recipient(
-                commit_addr.script_pubkey(),
-                bdk_wallet::bitcoin::Amount::from_sat(amount_sats),
-            );
-            tx_builder.set_exact_sequence(bitcoin::Sequence::ENABLE_LOCKTIME_NO_RBF);
-            tx_builder.fee_rate(fee_rate);
-            tx_builder.unspendable(self.reserved_outpoints());
-            let psbt = tx_builder
+            let (inputs, fee) = commit_plan(
+                &wallet,
+                self.reserved_outpoints(),
+                &address,
+                amount_sats,
+                rate,
+            )
+            .ok_or_else(|| {
+                AdminWalletError::WalletCreation(
+                    "Insufficient funds for a commit with the requested fee and no dust change"
+                        .into(),
+                )
+            })?;
+
+            if fee != preview_fee {
+                return Err(AdminWalletError::WalletCreation(
+                    "Commit fee changed. Review the new preview before sending.".into(),
+                ));
+            }
+
+            let mut builder = wallet.build_tx();
+            builder
+                .add_utxos(&inputs)
+                .map_err(|error| AdminWalletError::WalletCreation(error.to_string()))?
+                .manually_selected_only()
+                .set_exact_sequence(bitcoin::Sequence::ENABLE_LOCKTIME_NO_RBF)
+                .add_recipient(
+                    address.script_pubkey(),
+                    bitcoin::Amount::from_sat(amount_sats),
+                )
+                .fee_absolute(bitcoin::Amount::from_sat(fee));
+            let psbt = builder
                 .finish()
-                .map_err(|e| AdminWalletError::WalletCreation(e.to_string()))?;
+                .map_err(|error| AdminWalletError::WalletCreation(error.to_string()))?;
             self.reserve_inputs(&psbt.unsigned_tx);
+
             psbt
         };
 
-        self.sign_reserved_psbt(psbt).await
+        let signed = self.sign_reserved_psbt(psbt).await?;
+        let wallet = self.wallet.lock().await;
+        let paid = wallet.calculate_fee(&signed).map_err(|error| {
+            self.release_reservation(signed.compute_txid());
+            AdminWalletError::WalletCreation(error.to_string())
+        })?;
+
+        if paid.to_sat() != preview_fee {
+            self.release_reservation(signed.compute_txid());
+            return Err(AdminWalletError::WalletCreation(
+                "Signed commit fee differs from preview".into(),
+            ));
+        }
+
+        Ok((signed, paid.to_sat()))
     }
 
     /// Signs a PSBT whose inputs were reserved by [`Self::reserve_inputs`], releasing the
@@ -929,8 +1073,9 @@ impl WalletService {
         &self,
         commit_address: &str,
         amount_sats: u64,
-        fee_rate: bdk_wallet::bitcoin::FeeRate,
-    ) -> Result<bdk_wallet::bitcoin::Transaction, AdminWalletError> {
+        fee_rate: FeeRate,
+        preview_fee: u64,
+    ) -> Result<(bitcoin::Transaction, u64), AdminWalletError> {
         // 0. ReadOnly guard — must run before any RPC contact
         let signer = self.signer.as_ref().ok_or(AdminWalletError::ReadOnly)?;
         eprintln!(
@@ -954,7 +1099,7 @@ impl WalletService {
             .require_network(self.network)
             .map_err(|e| AdminWalletError::WalletCreation(e.to_string()))?;
 
-        self.build_and_sign_tx(commit_addr, amount_sats, fee_rate)
+        self.build_and_sign_tx(commit_addr, amount_sats, fee_rate, preview_fee)
             .await
     }
 
@@ -1307,8 +1452,8 @@ mod tests {
             .build_signed_commit(
                 "bcrt1q6rz28mcfaxtmd6v789l9rrlrusdprr9pqe0xpa",
                 1000,
-                bdk_wallet::bitcoin::FeeRate::from_sat_per_vb(1)
-                    .unwrap_or(bdk_wallet::bitcoin::FeeRate::BROADCAST_MIN),
+                FeeRate::new(1_000, 1).unwrap(),
+                100,
             )
             .await;
 
@@ -1333,8 +1478,8 @@ mod tests {
             .build_signed_commit(
                 "bcrt1q6rz28mcfaxtmd6v789l9rrlrusdprr9pqe0xpa",
                 1000,
-                bdk_wallet::bitcoin::FeeRate::from_sat_per_vb(1)
-                    .unwrap_or(bdk_wallet::bitcoin::FeeRate::BROADCAST_MIN),
+                FeeRate::new(1_000, 1).unwrap(),
+                100,
             )
             .await;
 
@@ -1586,9 +1731,7 @@ mod tests {
             DeviceSignFn, HwDeviceType, HwPsbtSigner,
         };
         use bdk_wallet::bitcoin::hashes::Hash;
-        use bdk_wallet::bitcoin::{
-            Address, Amount, BlockHash, FeeRate, Network, OutPoint, Transaction,
-        };
+        use bdk_wallet::bitcoin::{Address, Amount, BlockHash, Network, OutPoint, Transaction};
         use bdk_wallet::chain::BlockId;
         use bdk_wallet::test_utils::{insert_checkpoint, receive_output_in_latest_block};
         use std::collections::HashSet;
@@ -1642,13 +1785,16 @@ mod tests {
             Address::p2wpkh(&pk, Network::Regtest)
         }
 
-        fn rate() -> FeeRate {
-            FeeRate::from_sat_per_vb(2).expect("valid rate")
-        }
-
         async fn build_commit(svc: &WalletService) -> Result<Transaction, AdminWalletError> {
-            svc.build_and_sign_tx(commit_address(), COMMIT_SATS, rate())
+            let rate = FeeRate::new(2_000, 1_000).unwrap();
+            let fee = svc
+                .preview_commit_fee(&commit_address(), COMMIT_SATS, rate)
                 .await
+                .ok_or_else(|| AdminWalletError::WalletCreation("Insufficient funds".into()))?;
+
+            svc.build_and_sign_tx(commit_address(), COMMIT_SATS, rate, fee)
+                .await
+                .map(|(transaction, _)| transaction)
         }
 
         fn inputs(tx: &Transaction) -> HashSet<OutPoint> {
@@ -1664,6 +1810,49 @@ mod tests {
                 Err("Request rejected on device".to_string())
             });
             (stub, seen)
+        }
+
+        #[tokio::test]
+        async fn commit_accepts_exact_spend_but_never_donates_dust_to_fees() {
+            // One P2TR input, one P2WPKH output, no change.
+            const EXACT_FEE: u64 = 99;
+            let rate = FeeRate::new(1_000, 1_000).unwrap();
+            let service = mnemonic_service(&[COMMIT_SATS + EXACT_FEE]);
+            let address = commit_address();
+            assert_eq!(
+                service
+                    .preview_commit_fee(&address, COMMIT_SATS, rate)
+                    .await,
+                Some(EXACT_FEE)
+            );
+            let (signed, paid) = service
+                .build_and_sign_tx(address.clone(), COMMIT_SATS, rate, EXACT_FEE)
+                .await
+                .unwrap();
+            assert_eq!(signed.output.len(), 1);
+            assert_eq!(paid, signed.vsize() as u64);
+
+            let dust = COMMIT_SATS + EXACT_FEE + 1;
+            let service = mnemonic_service(&[dust]);
+            assert_eq!(
+                service
+                    .preview_commit_fee(&address, COMMIT_SATS, rate)
+                    .await,
+                None
+            );
+
+            let service = mnemonic_service(&[dust, 1_000]);
+            let fee = service
+                .preview_commit_fee(&address, COMMIT_SATS, rate)
+                .await
+                .unwrap();
+            let (signed, paid) = service
+                .build_and_sign_tx(address, COMMIT_SATS, rate, fee)
+                .await
+                .unwrap();
+            assert_eq!(signed.input.len(), 2);
+            assert_eq!(signed.output.len(), 2);
+            assert_eq!(paid, signed.vsize() as u64);
         }
 
         #[tokio::test]

@@ -5,9 +5,7 @@ use std::sync::Arc;
 use desktop_app::application::fee_estimation::{
     FeeCacheState, FeeEstimationService, FeeEstimator, FeePresets, FeeSource,
 };
-use desktop_app::domain::fee_constants::{
-    COMMIT_DUST_SATS, COMMIT_TX_VBYTES_ESTIMATE, REVEAL_TX_VBYTES,
-};
+use desktop_app::domain::fee_constants::COMMIT_DUST_SATS;
 use desktop_app::domain::fee_rate::MAX_FEE_RATE_SAT_PER_KVB;
 use desktop_app::infrastructure::bitcoin_rpc::HttpBitcoinRpcClient;
 use desktop_app::infrastructure::electrum_fee_estimator::ElectrumFeeEstimator;
@@ -37,10 +35,6 @@ pub struct FeeRatesDto {
     pub source: FeeSource,
     /// Unix ms when the underlying estimate was taken.
     pub estimated_at_ms: u64,
-    /// Reveal transaction vsize (from `REVEAL_TX_VBYTES`). Used for local fee recompute in UI.
-    pub reveal_vbytes: u64,
-    /// Commit transaction vsize estimate. Used for total-fee display in UI.
-    pub commit_vbytes_estimate: u64,
     /// Dust amount locked in the commit output (SPS-51).
     pub commit_dust_sats: u64,
 }
@@ -66,8 +60,6 @@ fn to_dto(presets: FeePresets) -> FeeRatesDto {
         max_sat_per_kvb: MAX_FEE_RATE_SAT_PER_KVB,
         source: presets.source,
         estimated_at_ms: presets.estimated_at_ms,
-        reveal_vbytes: REVEAL_TX_VBYTES,
-        commit_vbytes_estimate: COMMIT_TX_VBYTES_ESTIMATE,
         commit_dust_sats: COMMIT_DUST_SATS,
     }
 }
@@ -154,8 +146,6 @@ mod tests {
         assert_eq!(json["maxSatPerKvb"], MAX_FEE_RATE_SAT_PER_KVB);
         assert_eq!(json["source"], "node");
         assert_eq!(json["estimatedAtMs"], 1_700_000_000_000u64);
-        assert_eq!(json["revealVbytes"], REVEAL_TX_VBYTES);
-        assert_eq!(json["commitVbytesEstimate"], COMMIT_TX_VBYTES_ESTIMATE);
         assert_eq!(json["commitDustSats"], COMMIT_DUST_SATS);
     }
 

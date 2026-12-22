@@ -34,10 +34,3 @@ export function resolveRate(selection: FeeSelection, presets: FeeRates): number 
 export function clampCustomRate(satPerKvb: number, presets: FeeRates): number {
 	return Math.max(presets.minRelaySatPerKvb, Math.min(presets.maxSatPerKvb, satPerKvb))
 }
-
-/** Total fee sats for both commit and reveal transactions. */
-export function totalFeeSats(satPerKvb: number, presets: FeeRates): number {
-	const revealFee = feeSats(satPerKvb, presets.revealVbytes)
-	const commitFee = feeSats(satPerKvb, presets.commitVbytesEstimate)
-	return revealFee + commitFee
-}

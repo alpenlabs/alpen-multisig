@@ -46,7 +46,7 @@ type UseBroadcastProposalReturn = {
 	/** Authoritative proposal row from orchestrator after broadcast (P-062). */
 	proposal: Proposal | null
 	error: BroadcastError | null
-	prepare: () => Promise<void>
+	prepare: () => void
 	broadcast: () => Promise<void>
 }
 
@@ -78,6 +78,7 @@ export function useBroadcastProposal(
 	 * only while such a pair is in flight: on a row that has none, the screen sends as usual.
 	 */
 	additionalPair = false,
+	balanceSats?: number,
 ): UseBroadcastProposalReturn {
 	const [phase, setPhase] = useState<BroadcastPhase>('idle')
 	const [bundle, setBundle] = useState<PrepareBroadcastResult | null>(null)
@@ -179,14 +180,14 @@ export function useBroadcastProposal(
 	// Stop any active poll when the hook unmounts.
 	useEffect(() => clearConfirmationPoll, [clearConfirmationPoll])
 
+	const previewActive = phase === 'idle' || phase === 'preparing' || phase === 'confirming'
+
 	useEffect(() => {
-		if (!actionId || feeRateSatPerKvb === null) return
+		if (!previewActive || !actionId || feeRateSatPerKvb === null || broadcastStarted.current) return
 		let active = true
-		// Only the first prepare drives the loading skeleton. Fee-rate changes re-prepare
-		// in the background (debounced) so the confirm card stays mounted — broadcast always
-		// reads `feeRateSatPerKvb` directly, so a momentarily stale bundle is display-only.
-		const isRateRefresh = hasPreparedOnce.current
-		if (!isRateRefresh) {
+		// Reprice when a wallet sync picks up funding while this card is open.
+		const isRefresh = hasPreparedOnce.current
+		if (!isRefresh) {
 			setPhase('preparing')
 			setError(null)
 		}
@@ -202,9 +203,10 @@ export function useBroadcastProposal(
 					setPhase('error')
 					return
 				}
-				if (isRateRefresh) {
+				if (isRefresh) {
 					if (proposalRes.ok) setProposal(proposalRes.data)
 					setBundle(res.data)
+					setPhase('confirming')
 					return
 				}
 				if (proposalRes.ok) {
@@ -238,7 +240,7 @@ export function useBroadcastProposal(
 			})
 		}
 		let debounce: ReturnType<typeof setTimeout> | null = null
-		if (isRateRefresh) {
+		if (isRefresh) {
 			debounce = setTimeout(run, RATE_REFRESH_DEBOUNCE_MS)
 		} else {
 			run()
@@ -247,30 +249,31 @@ export function useBroadcastProposal(
 			active = false
 			if (debounce !== null) clearTimeout(debounce)
 		}
-	}, [actionId, baseUrl, feeRateSatPerKvb, additionalPair, applyProposal, startConfirmationPoll])
+	}, [
+		actionId,
+		baseUrl,
+		feeRateSatPerKvb,
+		additionalPair,
+		balanceSats,
+		previewActive,
+		applyProposal,
+		startConfirmationPoll,
+	])
 
-	async function prepare() {
-		if (feeRateSatPerKvb === null) return
-		setPhase('preparing')
+	function prepare() {
 		setError(null)
-		const [res, proposalRes] = await Promise.all([
-			prepareBroadcast({ baseUrl, actionId, feeRateSatPerKvb }),
-			getProposalByActionId({ baseUrl, actionId }),
-		])
-		if (!res.ok) {
-			setError(deriveBroadcastError(res.error))
-			setPhase('error')
-			return
-		}
-		if (proposalRes.ok) {
-			setProposal(proposalRes.data)
-		}
-		setBundle(res.data)
-		setPhase('confirming')
+		setPhase('preparing')
 	}
 
 	async function broadcast() {
-		if (feeRateSatPerKvb === null || broadcastStarted.current || inFlightActionIds.has(actionId)) {
+		if (
+			feeRateSatPerKvb === null ||
+			bundle?.feeRateSatPerKvb !== feeRateSatPerKvb ||
+			bundle.actionId !== actionId ||
+			bundle.commitFeeSats === null ||
+			broadcastStarted.current ||
+			inFlightActionIds.has(actionId)
+		) {
 			return
 		}
 		if (adapter !== undefined) {
@@ -311,6 +314,7 @@ export function useBroadcastProposal(
 				baseUrl,
 				actionId,
 				feeRateSatPerKvb,
+				preview: bundle,
 				additionalPair: sendsAdditionalPair.current,
 			})
 			if (!res.ok) {

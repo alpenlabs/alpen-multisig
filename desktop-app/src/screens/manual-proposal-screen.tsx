@@ -7,7 +7,6 @@ import { SendManuallyPanel } from '@/domain/broadcast-proposal/components/send-m
 import { broadcastErrorTitle, offersRetry } from '@/domain/broadcast-proposal/model/broadcast-proposal'
 import { useFeePresets } from '@/domain/fee-selection/hooks/use-fee-presets'
 import { FeeRateSelector } from '@/domain/fee-selection/components/fee-rate-selector'
-import { feeSats } from '@/domain/fee-selection/model/fee-rate'
 import { useSession } from '@/hooks/use-session'
 import { ScreenShell } from '@/screens/screen-shell'
 import { CopyButton } from '@/components/copy-button'
@@ -41,22 +40,11 @@ export function ManualProposalScreen() {
 	// `null` until presets load: the broadcast step stays blocked so we never fall back to a silent default rate.
 	const feeState = useFeePresets()
 	const feeRateSatPerKvb = feeState.status === 'ready' ? feeState.satPerKvb : null
-	const manual = useManualProposal(prefill, feeRateSatPerKvb)
-
-	// The prepared bundle snapshots the fee at prepare time; recompute from the live
-	// selection so the user always reviews the amounts that will actually be paid.
-	const liveRevealFeeSats =
-		feeState.status === 'ready' && feeRateSatPerKvb !== null
-			? feeSats(feeRateSatPerKvb, feeState.presets.revealVbytes)
-			: null
-	const liveCommitAmountSats =
-		feeState.status === 'ready' && liveRevealFeeSats !== null
-			? feeState.presets.commitDustSats + liveRevealFeeSats
-			: null
+	const balanceHook = useAdminWalletBalance()
+	const manual = useManualProposal(prefill, feeRateSatPerKvb, balanceHook.data?.totalSats)
 
 	const { isOpen, expandedSection, open, close, setExpandedSection } = useWalletPanelState()
 	const adminId = useSessionAdminId(wallet)
-	const balanceHook = useAdminWalletBalance()
 	const receiveAddressHook = useAdminWalletReceiveAddress()
 	const syncHook = useAdminWalletSync()
 	const addressesWithBalanceHook = useAddressesWithBalance()
@@ -198,6 +186,7 @@ export function ManualProposalScreen() {
 										{feeState.status === 'ready' && (
 											<div className="mb-4">
 												<FeeRateSelector
+													preview={manual.broadcastBundle}
 													presets={feeState.presets}
 													selection={feeState.selection}
 													onSelectPreset={feeState.setPreset}
@@ -215,17 +204,11 @@ export function ManualProposalScreen() {
 											<div className="flex justify-between">
 												<span className="text-[#6b7280]">Commit amount</span>
 												<span className="font-medium text-[#111827]">
-													{(liveCommitAmountSats ?? manual.broadcastBundle.commitAmountSats).toLocaleString()} sats
+													{manual.broadcastBundle.feeRateSatPerKvb === feeRateSatPerKvb
+														? `${manual.broadcastBundle.commitAmountSats.toLocaleString()} sats`
+														: 'Updating…'}
 												</span>
 											</div>
-											{feeState.status !== 'ready' && (
-												<div className="flex justify-between">
-													<span className="text-[#6b7280]">Estimated fee</span>
-													<span className="font-medium text-[#111827]">
-														{(liveRevealFeeSats ?? manual.broadcastBundle.estimatedFeeSats).toLocaleString()} sats
-													</span>
-												</div>
-											)}
 										</div>
 										<div className="mt-5 flex gap-3">
 											<button
@@ -238,6 +221,10 @@ export function ManualProposalScreen() {
 											<button
 												type="button"
 												className="flex-1 rounded-xl border border-[#111827] bg-[#111827] px-4 py-2.5 text-body font-medium text-white transition hover:bg-black"
+												disabled={
+													manual.broadcastBundle.feeRateSatPerKvb !== feeRateSatPerKvb ||
+													manual.broadcastBundle.commitFeeSats === null
+												}
 												onClick={() => void manual.handleConfirmBroadcast()}
 											>
 												Confirm & send

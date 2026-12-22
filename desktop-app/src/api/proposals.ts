@@ -77,7 +77,9 @@ export type PrepareBroadcastResult = {
 	actionId: string
 	commitAddress: string
 	commitAmountSats: number
-	estimatedFeeSats: number
+	commitFeeSats: number | null
+	revealFeeSats: number
+	feeRateSatPerKvb: number
 }
 
 export type BroadcastResult = {
@@ -155,7 +157,9 @@ export function prepareBroadcast(input: BroadcastInput): Promise<ApiResult<Prepa
 	return tauriCall<PrepareBroadcastResult>('proposals_prepare_broadcast', { input })
 }
 
-export function broadcastProposal(input: BroadcastInput): Promise<ApiResult<BroadcastResult>> {
+export function broadcastProposal(
+	input: BroadcastInput & { preview: PrepareBroadcastResult },
+): Promise<ApiResult<BroadcastResult>> {
 	return tauriCall('proposals_broadcast', { input }, broadcastResultSchema)
 }
 
@@ -184,7 +188,9 @@ export function prepareBroadcastManual(input: BroadcastManualInput): Promise<Api
 	return tauriCall<PrepareBroadcastResult>('proposals_prepare_broadcast_manual', { input })
 }
 
-export function broadcastManualProposal(input: BroadcastManualInput): Promise<ApiResult<BroadcastResult>> {
+export function broadcastManualProposal(
+	input: BroadcastManualInput & { preview: PrepareBroadcastResult },
+): Promise<ApiResult<BroadcastResult>> {
 	return tauriCall('proposals_broadcast_manual', { input }, broadcastResultSchema)
 }
 

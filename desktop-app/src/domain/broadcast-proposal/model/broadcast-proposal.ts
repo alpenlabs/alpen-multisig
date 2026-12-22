@@ -166,6 +166,7 @@ export function isBroadcastInFlightPhase(phase: BroadcastPhase): boolean {
 }
 
 export type BroadcastConfirmGateInput = {
+	previewCurrent: boolean
 	isBroadcasting: boolean
 	canSign: boolean
 	/** Cancel flow only: `false` means the targeted action is no longer queued on the ASM. */
@@ -183,6 +184,7 @@ export type BroadcastConfirmGateInput = {
  */
 export function isBroadcastConfirmDisabled(input: BroadcastConfirmGateInput): boolean {
 	return (
+		!input.previewCurrent ||
 		input.isBroadcasting ||
 		!input.canSign ||
 		input.targetQueued === false ||

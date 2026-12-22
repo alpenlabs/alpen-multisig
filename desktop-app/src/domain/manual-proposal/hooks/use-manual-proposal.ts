@@ -79,7 +79,11 @@ function buildManualTableOrNull(
 }
 
 /** `feeRateSatPerKvb === null` while fee presets load — the broadcast step stays blocked until ready. */
-export function useManualProposal(initialBundle: ManualBundleJson | null, feeRateSatPerKvb: number | null) {
+export function useManualProposal(
+	initialBundle: ManualBundleJson | null,
+	feeRateSatPerKvb: number | null,
+	balanceSats?: number,
+) {
 	const { adapter, wallet } = useSession()
 
 	const [step, setStep] = useState<ManualStep>('import')
@@ -414,27 +418,48 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 		setBroadcastPhase('preparing')
 		setBroadcastError(null)
 		setStep('broadcast')
-
-		const prepInput: BroadcastManualInput = {
-			actionHex: importData.actionHex,
-			seqNo: importData.seqNo,
-			authority: importData.authority,
-			signatures: localSignatures.map(({ signerPubkey, signatureHex }) => ({ signerPubkey, signatureHex })),
-			feeRateSatPerKvb,
-		}
-
-		const res = await prepareBroadcastManual(prepInput)
-		if (res.ok) {
-			setBroadcastBundle(res.data)
-			setBroadcastPhase('confirming')
-		} else {
-			setBroadcastError(res.error)
-			setBroadcastPhase('error')
-		}
 	}
 
+	const showingPreview = broadcastPhase === 'preparing' || broadcastPhase === 'confirming'
+
+	useEffect(() => {
+		if (!importData || feeRateSatPerKvb === null || !showingPreview) return
+
+		let active = true
+		const timer = setTimeout(() => {
+			void prepareBroadcastManual({
+				actionHex: importData.actionHex,
+				seqNo: importData.seqNo,
+				authority: importData.authority,
+				signatures: localSignatures.map(({ signerPubkey, signatureHex }) => ({ signerPubkey, signatureHex })),
+				feeRateSatPerKvb,
+			}).then((result) => {
+				if (!active) return
+
+				if (result.ok) {
+					setBroadcastBundle(result.data)
+					setBroadcastPhase('confirming')
+				} else {
+					setBroadcastError(result.error)
+					setBroadcastPhase('error')
+				}
+			})
+		}, 250)
+
+		return () => {
+			active = false
+			clearTimeout(timer)
+		}
+	}, [showingPreview, balanceSats, feeRateSatPerKvb, importData, localSignatures])
+
 	async function handleConfirmBroadcast() {
-		if (!importData || feeRateSatPerKvb === null) return
+		if (
+			!importData ||
+			feeRateSatPerKvb === null ||
+			broadcastBundle?.feeRateSatPerKvb !== feeRateSatPerKvb ||
+			broadcastBundle.commitFeeSats === null
+		)
+			return
 		setBroadcastPhase('broadcasting')
 		setBroadcastError(null)
 
@@ -446,7 +471,7 @@ export function useManualProposal(initialBundle: ManualBundleJson | null, feeRat
 			feeRateSatPerKvb,
 		}
 
-		const res = await broadcastManualProposal(input)
+		const res = await broadcastManualProposal({ ...input, preview: broadcastBundle })
 		if (res.ok) {
 			setCommitTxid(res.data.commitTxid ?? null)
 			setRevealTxid(res.data.revealTxid ?? null)

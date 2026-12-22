@@ -60,8 +60,10 @@ impl FeeRate {
     /// Absolute fee in sats for `vbytes` virtual bytes, rounded up (ceiling).
     ///
     /// Formula: `ceil(sat_per_kvb * vbytes / 1000)`.
-    pub fn fee_sats(self, vbytes: u64) -> u64 {
-        self.0.saturating_mul(vbytes).div_ceil(1_000)
+    pub fn fee_sats(self, vbytes: u64) -> Result<u64, &'static str> {
+        let fee = (u128::from(self.0) * u128::from(vbytes)).div_ceil(1_000);
+
+        u64::try_from(fee).map_err(|_| "fee exceeds the satoshi range")
     }
 
     /// Add a percentage margin, rounding up, saturating at `MAX_FEE_RATE_SAT_PER_KVB`.
@@ -141,31 +143,44 @@ mod tests {
     // -------------------------------------------------------------------------
 
     #[test]
+    fn fee_rounds_after_wide_multiplication() {
+        let rate = FeeRate::new(1_000, 1).unwrap();
+        assert_eq!(rate.fee_sats(u64::MAX), Ok(u64::MAX));
+        let maximum = FeeRate::new(MAX_FEE_RATE_SAT_PER_KVB, 1).unwrap();
+        assert_eq!(maximum.fee_sats(0), Ok(0));
+        assert_eq!(
+            maximum.fee_sats(u64::MAX / 10_000),
+            Ok(u64::MAX / 10_000 * 10_000)
+        );
+        assert!(maximum.fee_sats(u64::MAX / 10_000 + 1).is_err());
+    }
+
+    #[test]
     fn fee_sats_exact_1_sat_per_vb_350_vbytes() {
         // 1_000 sat/kvB × 350 vB = 350 sats (exact, no ceil needed)
         let r = FeeRate::new(1_000, 1_000).unwrap();
-        assert_eq!(r.fee_sats(350), 350);
+        assert_eq!(r.fee_sats(350).unwrap(), 350);
     }
 
     #[test]
     fn fee_sats_1100_sat_per_kvb_350_vbytes() {
         // 1_100 × 350 / 1000 = 385.0 → 385
         let r = FeeRate::new(1_100, 1_000).unwrap();
-        assert_eq!(r.fee_sats(350), 385);
+        assert_eq!(r.fee_sats(350).unwrap(), 385);
     }
 
     #[test]
     fn fee_sats_ceil_1001_sat_per_kvb_350_vbytes() {
         // 1_001 × 350 / 1000 = 350.35 → ceil → 351
         let r = FeeRate::new(1_001, 1_000).unwrap();
-        assert_eq!(r.fee_sats(350), 351);
+        assert_eq!(r.fee_sats(350).unwrap(), 351);
     }
 
     #[test]
     fn fee_sats_01_sat_per_vb_step_350_vbytes() {
         // 100 sat/kvB × 350 / 1000 = 35.0 → 35
         let r = FeeRate::new(100, 100).unwrap();
-        assert_eq!(r.fee_sats(350), 35);
+        assert_eq!(r.fee_sats(350).unwrap(), 35);
     }
 
     // -------------------------------------------------------------------------
