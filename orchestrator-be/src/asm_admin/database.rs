@@ -3,7 +3,6 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{ensure, Result};
 use asm_admin_core::bundle::{Bundle, BundleFile};
-use bitcoin::Network;
 use sqlx::PgPool;
 use strata_asm_admin_types::Role;
 use tokio::sync::Mutex;
@@ -14,13 +13,6 @@ type Rows = BTreeMap<String, (String, String)>;
 pub(crate) enum Database {
     Memory(Arc<Mutex<Rows>>),
     Postgres(PgPool),
-}
-
-fn read(id: &str, body: &str, role: Role, network: Network) -> Result<BundleFile> {
-    let file = BundleFile::from_json(body)?;
-    file.validate_stored(network, role, id)?;
-
-    Ok(file)
 }
 
 fn merge(upload: &Bundle, stored: Option<&(String, String)>) -> Result<BundleFile> {
@@ -40,25 +32,26 @@ impl Database {
         }
     }
 
-    pub(super) async fn list(&self, role: Role, network: Network) -> Result<Vec<BundleFile>> {
+    pub(super) async fn list(&self, role: Role) -> Result<Vec<BundleFile>> {
         match self {
             Self::Memory(rows) => rows
                 .lock()
                 .await
-                .iter()
-                .filter(|(_, (stored_role, _))| stored_role == role.name())
-                .map(|(id, (_, body))| read(id, body, role, network))
+                .values()
+                .filter(|(stored_role, _)| stored_role == role.name())
+                .map(|(_, body)| BundleFile::from_json(body).map_err(Into::into))
                 .collect(),
             Self::Postgres(pool) => {
-                let rows: Vec<(String, String)> = sqlx::query_as(
-                    "SELECT id, body FROM asm_admin_bundles WHERE role = $1 ORDER BY id",
+                let bodies: Vec<String> = sqlx::query_scalar(
+                    "SELECT body FROM asm_admin_bundles WHERE role = $1 ORDER BY id",
                 )
                 .bind(role.name())
                 .fetch_all(pool)
                 .await?;
 
-                rows.iter()
-                    .map(|(id, body)| read(id, body, role, network))
+                bodies
+                    .iter()
+                    .map(|body| BundleFile::from_json(body).map_err(Into::into))
                     .collect()
             }
         }

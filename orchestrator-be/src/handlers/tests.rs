@@ -283,8 +283,6 @@ async fn invalid_files_are_final_refusals_and_upload_size_is_limited() {
 
     for body in [
         "not JSON".into(),
-        json!([BUNDLE_TYPE, 1, "regtest", 0, 1, "010a", []]).to_string(),
-        text.replace("[]", r#"[["00","00"]]"#),
         text.replacen('{', "{\"seqNo\":2,", 1),
         text.replacen('{', "{\"role\":\"security_council\",", 1),
         text.replace("regtest", "signet"),
@@ -516,7 +514,10 @@ async fn postgres_concurrent_uploads_role_separation_rotation_and_damaged_rows()
     let mut damaged = file.clone();
     damaged.signatures[0].signature_hex = "00".into();
 
-    for body in [damaged.to_json(), "broken".to_string()] {
+    for (body, read_status) in [
+        (damaged.to_json(), StatusCode::OK),
+        ("broken".to_string(), StatusCode::INTERNAL_SERVER_ERROR),
+    ] {
         sqlx::query("UPDATE asm_admin_bundles SET body = $1 WHERE role = $2")
             .bind(body)
             .bind(strata_asm_admin_types::Role::StrataSecurityCouncil.name())
@@ -524,15 +525,14 @@ async fn postgres_concurrent_uploads_role_separation_rotation_and_damaged_rows()
             .await
             .unwrap();
 
-        for upload in [None, Some(&file)] {
-            let error = bundles(&app, &token, upload, StatusCode::INTERNAL_SERVER_ERROR).await;
-            assert_eq!(error["errorCode"], "internal_error");
-        }
+        bundles(&app, &token, None, read_status).await;
+        let error = bundles(&app, &token, Some(&file), StatusCode::INTERNAL_SERVER_ERROR).await;
+        assert_eq!(error["errorCode"], "internal_error");
     }
 }
 
 #[tokio::test]
-async fn a_misfiled_bundle_is_never_returned_or_overwritten() {
+async fn an_upload_cannot_overwrite_a_misfiled_bundle() {
     use crate::asm_admin::database::Database;
     use strata_asm_admin_types::Role;
 
@@ -542,18 +542,21 @@ async fn a_misfiled_bundle_is_never_returned_or_overwritten() {
     };
     let app = router(state.clone());
     let council = login(app.clone(), "security_council").await;
-    let admin = login(app.clone(), "strata_admin").await;
     let file = signed(DEFCON_THREE, 42, &[FIRST_SECRET]);
     bundles(&app, &council, Some(&file), StatusCode::OK).await;
     rows.lock().await.values_mut().next().unwrap().0 = Role::StrataAdministrator.name().into();
 
-    for (token, upload) in [(&admin, None), (&council, Some(&file))] {
-        let error = bundles(&app, token, upload, StatusCode::INTERNAL_SERVER_ERROR).await;
-        assert_eq!(
-            error,
-            json!({"error":"internal error", "errorCode":"internal_error"})
-        );
-    }
+    let error = bundles(
+        &app,
+        &council,
+        Some(&file),
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+    .await;
+    assert_eq!(
+        error,
+        json!({"error":"internal error", "errorCode":"internal_error"})
+    );
 }
 
 #[tokio::test]

@@ -25,7 +25,7 @@ pub(crate) async fn list(
 ) -> Result<Json<ListResponse>> {
     let role = authority_to_role(session.authority).map_err(|_| AppError::NotFound)?;
 
-    Ok(Json(state.database.list(role, state.network).await?))
+    Ok(Json(state.database.list(role).await?))
 }
 
 pub(crate) async fn receive(
