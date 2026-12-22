@@ -17,11 +17,11 @@ use strata_crypto::keys::compressed::CompressedPublicKey;
 use strata_l1_envelope_fmt::EnvelopeScriptBuilder;
 use strata_l1_txfmt::{MagicBytes, ParseConfig};
 
-use crate::domain::proposal::ProposalSignature;
 use crate::domain::signer_id::SignerId;
 use crate::domain::{fee_constants::COMMIT_DUST_SATS, fee_rate::FeeRate};
 use crate::infrastructure::admin_wallet::wallet::{device_hrp_network, render_address_with_hrp};
 use crate::infrastructure::hw_wallet::hw_psbt_signer::HwDeviceType;
+pub use asm_admin_core::bundle::SignatureFile;
 
 /// Build the `SignedPayload` envelope bytes to embed in the reveal envelope.
 ///
@@ -31,7 +31,7 @@ use crate::infrastructure::hw_wallet::hw_psbt_signer::HwDeviceType;
 pub fn build_signed_payload_bytes(
     seq_no: u64,
     action_hex: &str,
-    signatures: &[ProposalSignature],
+    signatures: &[SignatureFile],
     canonical_admin_ids: &[String],
     sighash: &[u8; 32],
 ) -> Result<Vec<u8>, String> {
@@ -259,6 +259,10 @@ impl Reveal {
             commit_address,
             transaction,
         })
+    }
+
+    pub fn vbytes(&self) -> u64 {
+        self.transaction.vsize() as u64
     }
 
     pub fn commit_amount(&self, rate: FeeRate) -> Result<u64, String> {
@@ -519,7 +523,6 @@ mod build_reveal_tx_tests {
 #[cfg(test)]
 mod recovery_id_tests {
     use super::*;
-    use crate::domain::proposal::ProposalSignature;
 
     /// P-033: 65-byte r||s||recid is normalized to BIP-137 recid||r||s before IndexedSignature.
     #[test]
@@ -528,7 +531,7 @@ mod recovery_id_tests {
         let pk = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
         let mut sig_65 = vec![0u8; 65];
         sig_65[64] = 1;
-        let sigs = vec![ProposalSignature {
+        let sigs = vec![SignatureFile {
             signer_pubkey: pk.to_string(),
             signature_hex: hex::encode(&sig_65),
         }];
@@ -567,7 +570,7 @@ mod recovery_id_tests {
             .serialize_compact();
         let mut mnemonic_format = compact.to_vec();
         mnemonic_format.push(recid.to_i32() as u8);
-        let sigs = vec![ProposalSignature {
+        let sigs = vec![SignatureFile {
             signer_pubkey: hex::encode(pubkey.serialize()),
             signature_hex: hex::encode(&mnemonic_format),
         }];

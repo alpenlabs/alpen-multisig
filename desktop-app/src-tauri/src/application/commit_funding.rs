@@ -48,7 +48,7 @@ pub trait CommitFunding: Send + Sync {
 pub struct PairPreview {
     pub commit_address: String,
     pub commit_amount_sats: u64,
-    pub commit_fee_sats: Option<u64>,
+    pub commit_fee_sats: u64,
     pub reveal_fee_sats: u64,
     pub fee_rate_sat_per_kvb: u64,
 }
@@ -57,7 +57,7 @@ impl PairPreview {
     pub fn new(
         address: &Address,
         amount_sats: u64,
-        commit_fee_sats: Option<u64>,
+        commit_fee_sats: u64,
         rate: FeeRate,
         network: bitcoin::Network,
         device: Option<HwDeviceType>,
@@ -110,11 +110,7 @@ impl CommitFunding for AdminWalletCommitFunding {
                 &commit_address.to_string(),
                 amount_sats,
                 fee_rate,
-                self.preview.commit_fee_sats.ok_or_else(|| {
-                    CommitFundingError::AdminWallet(
-                        "Review the funded commit before sending".into(),
-                    )
-                })?,
+                self.preview.commit_fee_sats,
             )
             .await
             .map_err(|error| CommitFundingError::AdminWallet(error.to_string()))
@@ -174,6 +170,19 @@ fn check_pair(
     Ok(())
 }
 
+/// Once both transactions exist, every failure must let the admin copy both.
+pub(crate) fn pair_failure(message: &str, commit: &Transaction, reveal: &Transaction) -> String {
+    use crate::infrastructure::broadcast_tx::tx_to_hex;
+
+    serde_json::json!({
+        "code": "broadcast_failed",
+        "message": message,
+        "commitTxHex": tx_to_hex(commit),
+        "revealTxHex": tx_to_hex(reveal),
+    })
+    .to_string()
+}
+
 pub async fn build_pair(
     funding: &dyn CommitFunding,
     reveal: Reveal,
@@ -186,7 +195,8 @@ pub async fn build_pair(
         .await
         .map_err(|error| error.to_string())?;
     let signed = reveal.sign(keypair, &commit).and_then(|signed| {
-        check_pair(&commit, paid, &signed, rate)?;
+        check_pair(&commit, paid, &signed, rate)
+            .map_err(|error| pair_failure(&format!("Pair not sent. {error}"), &commit, &signed))?;
 
         Ok(signed)
     });
@@ -261,7 +271,7 @@ mod tests {
             let preview = PairPreview::new(
                 &preview.commit_address,
                 amount,
-                Some(fee),
+                fee,
                 rate,
                 Network::Regtest,
                 None,
@@ -302,7 +312,7 @@ mod tests {
             check_pair(&commit, paid, &signed, rate).unwrap();
             assert_eq!(commit.input.len(), coins.len());
             assert_eq!(
-                preview.commit_fee_sats.unwrap(),
+                preview.commit_fee_sats,
                 coins.iter().sum::<u64>()
                     - commit
                         .output
@@ -311,7 +321,7 @@ mod tests {
                         .sum::<u64>()
             );
             assert_eq!(
-                preview.commit_fee_sats.unwrap(),
+                preview.commit_fee_sats,
                 (sat_per_kvb * commit.vsize() as u64).div_ceil(1_000)
             );
             assert_eq!(

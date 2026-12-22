@@ -1,0 +1,586 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use asm_admin_core::{
+    bundle::{BundleFile, BUNDLE_TYPE, BUNDLE_VERSION},
+    status::Status,
+    wire::BUNDLES,
+};
+use axum::{
+    http::StatusCode,
+    routing::{get, post},
+    Json, Router,
+};
+use bitcoin::secp256k1::{SecretKey, SECP256K1};
+use serde_json::{json, Value};
+use strata_asm_admin_types::Role;
+use strata_asm_common::{AnchorState, AsmSpec};
+use strata_asm_params::AsmParams;
+use strata_asm_proto_administration::QueuedUpdate;
+use strata_asm_spec::StrataAsmSpec;
+use strata_asm_txs_admin::actions::{updates::Defcon3Update, UpdateAction};
+
+use super::*;
+use crate::{
+    domain::signer_id::SignerId,
+    infrastructure::{
+        node_config_store::ConnectionMode, orchestrator_client::HttpOrchestratorClient, signing,
+    },
+};
+
+const NETWORK: Network = Network::Regtest;
+const COUNCIL: Authority = Authority::SecurityCouncil;
+const ROLE: Role = Role::StrataSecurityCouncil;
+const ACTION: &str = "010a";
+const NOW: u64 = 1_766_300_000;
+
+fn key(seed: u8) -> PublicKey {
+    SecretKey::from_slice(&[seed; 32])
+        .unwrap()
+        .public_key(SECP256K1)
+}
+
+fn signature(seed: u8, number: u64, action: &str) -> SignatureFile {
+    let digest = signing::compute_sighash(number, action, NETWORK).unwrap();
+    let signed = signing::sign_sighash(&hex::encode([seed; 32]), &digest.sighash_hex).unwrap();
+
+    SignatureFile {
+        signer_pubkey: signed.public_key_hex,
+        signature_hex: signed.signature_hex,
+    }
+}
+
+pub(super) fn file(number: u64, seeds: &[u8]) -> BundleFile {
+    BundleFile {
+        bundle_type: BUNDLE_TYPE.to_string(),
+        version: BUNDLE_VERSION,
+        network: NETWORK,
+        created_at_unix_seconds: NOW,
+        seq_no: number,
+        action_hex: ACTION.into(),
+        signatures: seeds
+            .iter()
+            .map(|seed| signature(*seed, number, ACTION))
+            .collect(),
+    }
+}
+
+pub(super) fn genesis() -> AnchorState {
+    let template = include_str!("../../../../../scripts/asm-params.example.json").replace(
+        "REPLACE_WITH_64_HEX_CHARS_FROM_getblockhash_101",
+        &"00".repeat(32),
+    );
+    let mut params: Value = serde_json::from_str(&template).unwrap();
+    let signers = [1, 2].map(|seed| {
+        SignerId::from_pubkey_hex(&key(seed).to_string())
+            .unwrap()
+            .admin_id(NETWORK)
+    });
+    params["subprotocols"][0]["Admin"]["strata_security_council"]["signers"] = json!(signers);
+    let params: AsmParams = serde_json::from_value(params).unwrap();
+
+    StrataAsmSpec.construct_genesis_state(&params)
+}
+
+fn refresh(state: &AsmState, seed: u8) -> Refresh<'_> {
+    Refresh::new(NETWORK, COUNCIL, key(seed), state, NOW).unwrap()
+}
+
+pub(super) async fn serve(routes: Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+
+    format!("http://{address}")
+}
+
+pub(super) async fn app(url: &str, seed: u8) -> AsmAdminState {
+    let config = NodeConfig {
+        mode: ConnectionMode::Custom,
+        custom_strata_rpc_url: Some(url.into()),
+        ..Default::default()
+    };
+    let app = AsmAdminState::new(
+        NETWORK,
+        Arc::new(RwLock::new(config)),
+        WalletSession::empty(),
+    );
+    app.select_signer(&key(seed).to_string()).await.unwrap();
+
+    app
+}
+
+#[tokio::test]
+async fn offline_exchange_reaches_quorum_and_only_the_file_crosses_processes() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let calls = reads.clone();
+    let url = serve(Router::new().route(
+        "/",
+        post(move |Json(body): Json<Value>| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                assert_eq!(body["method"], "strata_asm_getStatus");
+                Json(json!({"result":{"cur_state":genesis()}}))
+            }
+        }),
+    ))
+    .await;
+    let first = app(&url, 1).await;
+    let second = app(&url, 2).await;
+    let mut signed = signature(1, 1, ACTION);
+    signed.signature_hex.push_str("00");
+    let id = first
+        .create(COUNCIL, 1, ACTION.into(), signed)
+        .await
+        .unwrap();
+    let text = first.export_bundle(COUNCIL, &id).await.unwrap();
+    let parsed = BundleFile::from_json(&text).unwrap();
+    assert_eq!(parsed.signatures, file(1, &[1]).signatures);
+    assert_eq!(
+        serde_json::from_str::<Value>(&text)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .len(),
+        7
+    );
+    assert!(first
+        .export_bundle(Authority::AlpenAdmin, &id)
+        .await
+        .is_err());
+    let imported = second.import_bundle(COUNCIL, &text).await.unwrap();
+    assert_eq!(imported.bundle_id, id);
+    let pending = second.overview(COUNCIL, None).await.unwrap();
+    assert_eq!(pending.bundles[0].status, Status::Pending);
+    assert!(pending.sync.sync_error.is_none());
+    second
+        .sign(COUNCIL, &id, signature(2, 1, ACTION))
+        .await
+        .unwrap();
+    let signed = second.export_bundle(COUNCIL, &id).await.unwrap();
+    first.import_bundle(COUNCIL, &signed).await.unwrap();
+    let view = first.overview(COUNCIL, None).await.unwrap();
+    assert_eq!(view.bundles[0].status, Status::Approved);
+    assert_eq!(view.bundles[0].signed_by.len(), 2);
+    assert_eq!(view.bundles[0].title, "Proposal #1 - Defcon 3");
+    assert_eq!(
+        serde_json::to_value(&view).unwrap()["bundles"][0]["seqNo"],
+        "1"
+    );
+    assert_eq!(first.next_seq_no(COUNCIL).await.unwrap(), 2);
+    assert_eq!(reads.load(Ordering::SeqCst), 7);
+
+    let signed_out = first.overview(COUNCIL, Some(&url)).await.unwrap();
+    assert_eq!(signed_out.sync.sync_error.unwrap().code, "signed_out");
+    assert_eq!(signed_out.bundles[0].status, Status::Approved);
+    first.wallet.clear();
+    first.select_signer(&key(2).to_string()).await.unwrap();
+    assert_eq!(first.export_bundle(COUNCIL, &id).await.unwrap(), signed);
+    let restarted = app(&url, 1).await;
+    assert!(restarted
+        .overview(COUNCIL, None)
+        .await
+        .unwrap()
+        .bundles
+        .is_empty());
+    assert!(restarted.export_bundle(COUNCIL, &id).await.is_err());
+
+    first.config.write().unwrap().custom_strata_rpc_url = Some("invalid".into());
+    assert!(first
+        .overview(COUNCIL, None)
+        .await
+        .unwrap_err()
+        .contains("ASM unreachable"));
+    assert_eq!(first.export_bundle(COUNCIL, &id).await.unwrap(), signed);
+    first.config.write().unwrap().custom_strata_rpc_url = Some(url);
+    assert_eq!(
+        first.overview(COUNCIL, None).await.unwrap().bundles[0].status,
+        Status::Approved
+    );
+}
+
+#[test]
+fn import_is_strict_but_names_bad_signatures_and_preserves_large_numbers() {
+    let facts = AsmState::from_anchor(&genesis()).unwrap();
+    let read = refresh(&facts, 1);
+    let mut database = LocalDatabase::default();
+    let mut incoming = file(u64::MAX, &[1, 3]);
+    incoming.signatures.push(signature(2, 1, ACTION));
+    let text = incoming.to_json();
+
+    for bad in [
+        text.replace("regtest", "signet"),
+        text.replacen('{', r#"{"status":"approved","#, 1),
+        text.replacen('{', r#"{"seqNo":1,"#, 1),
+        text.replace(BUNDLE_TYPE, "other"),
+    ] {
+        assert!(database.import(&read, &bad).is_err());
+    }
+
+    assert!(database.held.is_empty());
+    let result = database.import(&read, &text).unwrap();
+    assert_eq!(result.left_out.len(), 2);
+    assert_eq!(result.left_out[0].signer_pubkey, key(3).to_string());
+    let view = database.overview(&read, COUNCIL, Sync::default());
+    assert_eq!(view.bundles[0].seq_no, u64::MAX.to_string());
+    assert_eq!(view.bundles[0].signed_by, vec![key(1).to_string()]);
+    assert!(database.approved(&read, &result.bundle_id).is_err());
+    assert!(database
+        .create(&read, None, 1, ACTION.into(), signature(1, 2, ACTION))
+        .is_err());
+    assert!(database
+        .create(&read, None, 1, ACTION.into(), signature(2, 1, ACTION))
+        .is_err());
+    assert!(Refresh::new(NETWORK, COUNCIL, key(3), &facts, NOW).is_err());
+}
+
+#[test]
+fn cancel_is_bound_to_the_observed_entry_and_only_one_active_cancel_can_be_created() {
+    let mut facts = AsmState::from_anchor(&genesis()).unwrap();
+    let mut database = LocalDatabase::default();
+    let read = refresh(&facts, 1);
+    let id = database
+        .import(&read, &file(1, &[1, 2]).to_json())
+        .unwrap()
+        .bundle_id;
+    assert!(database.prepare_cancel(&read, &id).is_err());
+    database.approved(&read, &id).unwrap();
+
+    facts.authorities.get_mut(&ROLE).unwrap().last_seqno = 1;
+    facts.queue.push(QueuedUpdate::new(
+        7,
+        UpdateAction::Defcon3(Defcon3Update),
+        110,
+    ));
+    let read = refresh(&facts, 1);
+    database.refresh(&read).unwrap();
+    let view = database.overview(&read, COUNCIL, Sync::default());
+    assert_eq!(view.bundles[0].status, Status::AwaitingEnactment);
+    assert!(view.bundles[0].is_cancelable);
+    assert!(database
+        .approved(&read, &id)
+        .unwrap_err()
+        .contains("already used"));
+
+    for number in [1, 12] {
+        assert!(database
+            .create(
+                &read,
+                None,
+                number,
+                ACTION.into(),
+                signature(1, number, ACTION)
+            )
+            .is_err());
+    }
+
+    let prepared = database.prepare_cancel(&read, &id).unwrap();
+    assert_eq!(prepared.seq_no, "2");
+    let action = prepared.action_hex;
+    let other = action.replacen("0007", "0008", 1);
+    assert!(database
+        .create(&read, Some(&id), 2, other.clone(), signature(1, 2, &other))
+        .is_err());
+    assert!(database
+        .create(&read, None, 2, action.clone(), signature(1, 2, &action))
+        .is_err());
+    let cancel = database
+        .create(
+            &read,
+            Some(&id),
+            2,
+            action.clone(),
+            signature(1, 2, &action),
+        )
+        .unwrap();
+    assert!(database
+        .prepare_cancel(&read, &id)
+        .unwrap_err()
+        .contains("Cancel #2"));
+    assert!(database
+        .create(
+            &read,
+            Some(&id),
+            3,
+            action.clone(),
+            signature(1, 3, &action)
+        )
+        .unwrap_err()
+        .contains("Cancel #2"));
+    database
+        .sign(&refresh(&facts, 2), &cancel, signature(2, 2, &action))
+        .unwrap();
+    database.approved(&read, &cancel).unwrap();
+    let view = database.overview(&read, COUNCIL, Sync::default());
+    let target = view.bundles.iter().find(|row| row.bundle_id == id).unwrap();
+    assert!(!target.is_cancelable);
+    assert_eq!(target.cancel_bundle_id.as_deref(), Some(cancel.as_str()));
+
+    facts.height += 1;
+    facts.queue.clear();
+    let read = refresh(&facts, 1);
+    database.refresh(&read).unwrap();
+    assert_eq!(
+        database.get(&id).unwrap().observation.status(),
+        Status::Canceled
+    );
+    assert_eq!(
+        database
+            .get(&id)
+            .unwrap()
+            .observation
+            .update()
+            .unwrap()
+            .update_id,
+        7
+    );
+    assert!(database
+        .approved(&read, &cancel)
+        .unwrap_err()
+        .contains("no longer queued"));
+}
+
+#[tokio::test]
+async fn coordinator_list_checks_raw_elements_and_uploads_the_union() {
+    let facts = AsmState::from_anchor(&genesis()).unwrap();
+    let read = refresh(&facts, 1);
+    let mut database = LocalDatabase::default();
+    let id = database
+        .import(&read, &file(1, &[1]).to_json())
+        .unwrap()
+        .bundle_id;
+    let second = file(1, &[2, 3]).to_json();
+    let duplicate = file(2, &[1]).to_json().replacen('{', r#"{"seqNo":2,"#, 1);
+    let list = format!("[{duplicate},{second}]");
+    let url = serve(Router::new().route(
+        BUNDLES,
+        get(move || async move { list }).post(
+            |headers: axum::http::HeaderMap, Json(upload): Json<BundleFile>| async move {
+                assert_eq!(headers["authorization"], "Bearer token");
+                assert_eq!(upload.signatures.len(), 2);
+                Json(upload)
+            },
+        ),
+    ))
+    .await;
+    let client =
+        HttpOrchestratorClient::new(format!("{url}/api/v1")).with_bearer_token("token".into());
+    let sync = database.synchronize(&read, &client).await;
+    assert_eq!(sync.refused.len(), 1);
+    assert!(sync.refused[0].reason.contains("duplicate"));
+    assert!(sync.sync_error.is_none());
+    assert_eq!(database.held.len(), 1);
+    assert!(!database.get(&id).unwrap().queued);
+    assert_eq!(
+        database.get(&id).unwrap().observation.status(),
+        Status::Approved
+    );
+    assert_eq!(
+        database.get(&id).unwrap().bundle.to_file().signatures.len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn only_acknowledgment_or_permanent_refusal_removes_an_upload() {
+    let facts = AsmState::from_anchor(&genesis()).unwrap();
+    let read = refresh(&facts, 1);
+    let mut database = LocalDatabase::default();
+    let original = file(1, &[1]).to_json();
+    let id = database.import(&read, &original).unwrap().bundle_id;
+
+    for status in [401, 404, 500, 503, 400, 409, 413, 415, 422, 200] {
+        let url = serve(Router::new().route(
+            BUNDLES,
+            get(|| async { "[]" }).post(move |text: String| async move {
+                (StatusCode::from_u16(status).unwrap(), text)
+            }),
+        ))
+        .await;
+        let client = HttpOrchestratorClient::new(url).with_bearer_token("token".into());
+        let sync = database.synchronize(&read, &client).await;
+
+        if matches!(status, 401 | 404 | 500 | 503) {
+            assert!(database.get(&id).unwrap().queued);
+            assert_eq!(
+                sync.sync_error.unwrap().code,
+                if status == 401 {
+                    "signed_out"
+                } else {
+                    "failed"
+                }
+            );
+        } else {
+            assert!(!database.get(&id).unwrap().queued);
+            assert_eq!(sync.refused.len(), usize::from(status != 200));
+            database.import(&read, &original).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_new_signature_during_upload_stays_queued_and_departed_signers_are_not_sent() {
+    let mut facts = AsmState::from_anchor(&genesis()).unwrap();
+    let read = refresh(&facts, 1);
+    let mut database = LocalDatabase::default();
+    let original = file(1, &[1]).to_json();
+    let id = database.import(&read, &original).unwrap().bundle_id;
+    let sent = database.get(&id).unwrap().bundle.clone();
+
+    for bad in [
+        "{}".to_string(),
+        file(2, &[1]).to_json(),
+        file(1, &[]).to_json(),
+    ] {
+        assert!(database.reply(&read, &sent, &bad).is_err());
+        assert!(database.get(&id).unwrap().queued);
+    }
+
+    database
+        .sign(&refresh(&facts, 2), &id, signature(2, 1, ACTION))
+        .unwrap();
+    database.reply(&read, &sent, &original).unwrap();
+    assert!(database.get(&id).unwrap().queued);
+    let merged = database.get(&id).unwrap().bundle.clone();
+    assert_eq!(merged.to_file().signatures.len(), 2);
+    facts.authorities.get_mut(&ROLE).unwrap().signers.pop();
+    let read = refresh(&facts, 1);
+    assert_eq!(
+        read.current_file(&merged).signatures,
+        file(1, &[1]).signatures
+    );
+    database.reply(&read, &merged, &original).unwrap();
+    assert!(!database.get(&id).unwrap().queued);
+}
+
+#[tokio::test]
+async fn a_new_signature_uploads_once_even_if_the_signer_later_leaves() {
+    let mut facts = AsmState::from_anchor(&genesis()).unwrap();
+    let read = refresh(&facts, 1);
+    let mut database = LocalDatabase::default();
+    let uploads = Arc::new(AtomicUsize::new(0));
+    let calls = uploads.clone();
+    let stored = Arc::new(std::sync::Mutex::new(file(1, &[1])));
+    let listed = stored.clone();
+    let url = serve(Router::new().route(
+        BUNDLES,
+        get(move || async move { Json(vec![listed.lock().unwrap().clone()]) }).post(
+            move |Json(upload): Json<BundleFile>| async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                *stored.lock().unwrap() = upload.clone();
+
+                Json(upload)
+            },
+        ),
+    ))
+    .await;
+    let client = HttpOrchestratorClient::new(url).with_bearer_token("token".into());
+    database.synchronize(&read, &client).await;
+    let id = database.held.keys().next().unwrap().clone();
+    assert_eq!(uploads.load(Ordering::SeqCst), 0);
+    database
+        .sign(&refresh(&facts, 2), &id, signature(2, 1, ACTION))
+        .unwrap();
+    database.synchronize(&read, &client).await;
+    assert_eq!(uploads.load(Ordering::SeqCst), 1);
+    assert!(!database.get(&id).unwrap().queued);
+    database.synchronize(&read, &client).await;
+    facts.authorities.get_mut(&ROLE).unwrap().signers.pop();
+    let read = refresh(&facts, 1);
+
+    for _ in 0..2 {
+        let sync = database.synchronize(&read, &client).await;
+        assert!(sync.sync_error.is_none() && sync.refused.is_empty());
+        assert_eq!(uploads.load(Ordering::SeqCst), 1);
+    }
+
+    assert_eq!(
+        database.get(&id).unwrap().bundle.to_file().signatures.len(),
+        2
+    );
+}
+
+#[test]
+fn an_older_copy_with_every_signature_still_needs_an_upload() {
+    let facts = AsmState::from_anchor(&genesis()).unwrap();
+    let read = refresh(&facts, 1);
+    let mut database = LocalDatabase::default();
+    let mut copy = file(1, &[1]);
+    let current = read.check(copy.clone()).unwrap().bundle;
+    let id = database.merge(&read, current.clone(), false).unwrap();
+    assert!(!database.get(&id).unwrap().queued);
+    copy.created_at_unix_seconds -= 1;
+    database
+        .merge(&read, read.check(copy.clone()).unwrap().bundle, false)
+        .unwrap();
+    assert!(database.get(&id).unwrap().queued);
+    assert!(database.reply(&read, &current, &copy.to_json()).is_err());
+    assert!(database.get(&id).unwrap().queued);
+    database
+        .reply(&read, &current, &current.to_file().to_json())
+        .unwrap();
+    assert!(!database.get(&id).unwrap().queued);
+}
+
+#[tokio::test]
+async fn sign_in_uploads_only_missing_bundles_of_its_role() {
+    use crate::application::orchestrator_client::CompleteOrchestratorAuthRequest;
+
+    let uploads = Arc::new(AtomicUsize::new(0));
+    let calls = uploads.clone();
+    let history = vec![file(3, &[1]), file(4, &[2]), file(5, &[1, 2])];
+    let url = serve(Router::new()
+        .route("/", post(|| async { Json(json!({"result":{"cur_state":genesis()}})) }))
+        .route("/api/v1/auth/verify", post(|| async {
+            Json(json!({"token":"test","authority":"security_council","signer_pubkey":key(3).to_string(),"expires_at_unix_ms":u64::MAX}))
+        }))
+        .route("/api/v1/auth/logout", post(|| async { StatusCode::OK }))
+        .route(BUNDLES, get(move || async move { Json(history) }).post(move |text: String| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async move { text }
+        }))).await;
+    let application = app(&url, 1).await;
+    orchestrator_auth::complete_auth(
+        &url,
+        CompleteOrchestratorAuthRequest {
+            challenge_id: "challenge".into(),
+            signer_pubkey: key(1).to_string(),
+            signature_hex: "signature".into(),
+            signature_format: "bitcoin-message".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(orchestrator_auth::authenticated_client_for(&url, "strata_admin").is_err());
+    let poll = || application.overview(COUNCIL, Some(&url));
+
+    for _ in 0..2 {
+        application.signed_in(COUNCIL).await;
+        let overview = poll().await.unwrap();
+        assert!(overview.sync.sync_error.is_none() && overview.sync.refused.is_empty());
+        assert_eq!(overview.bundles.len(), 3);
+        assert_eq!(uploads.load(Ordering::SeqCst), 0);
+    }
+
+    application
+        .create(COUNCIL, 1, ACTION.into(), signature(1, 1, ACTION))
+        .await
+        .unwrap();
+    application
+        .import_bundle(COUNCIL, &file(2, &[]).to_json())
+        .await
+        .unwrap();
+    assert!(poll().await.unwrap().sync.sync_error.is_none());
+    assert_eq!(uploads.load(Ordering::SeqCst), 2);
+    application.signed_in(Authority::StrataAdmin).await;
+    poll().await.unwrap();
+    assert_eq!(uploads.load(Ordering::SeqCst), 2);
+    application.signed_in(COUNCIL).await;
+    application.overview(COUNCIL, None).await.unwrap();
+    assert_eq!(uploads.load(Ordering::SeqCst), 2);
+    poll().await.unwrap();
+    assert_eq!(uploads.load(Ordering::SeqCst), 4);
+    orchestrator_auth::logout().await.unwrap();
+    let local = poll().await.unwrap();
+    assert_eq!(local.sync.sync_error.unwrap().code, "signed_out");
+    assert_eq!(local.bundles.len(), 5);
+}

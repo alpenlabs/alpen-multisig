@@ -300,7 +300,7 @@ fn commit_plan(
     recipient: &bitcoin::Address,
     amount_sats: u64,
     rate: FeeRate,
-) -> Option<(Vec<bitcoin::OutPoint>, u64)> {
+) -> Option<(Vec<bitcoin::OutPoint>, u64, u64)> {
     use bdk_wallet::chain::ChainPosition;
     use bitcoin::transaction::{predict_weight, InputWeightPrediction};
 
@@ -346,20 +346,24 @@ fn commit_plan(
                 .map(|_| InputWeightPrediction::P2TR_KEY_DEFAULT_SIGHASH);
             let weight = predict_weight(inputs, outputs.iter().copied());
 
-            rate.fee_sats(weight.to_vbytes_ceil()).ok()
+            let vbytes = weight.to_vbytes_ceil();
+
+            Some((rate.fee_sats(vbytes).ok()?, vbytes))
         };
 
-        if available == fee_for(&[recipient_size])? {
-            return Some((selected, available));
+        let (fee, vbytes) = fee_for(&[recipient_size])?;
+
+        if available == fee {
+            return Some((selected, fee, vbytes));
         }
 
-        let fee = fee_for(&[recipient_size, change.len()])?;
+        let (fee, vbytes) = fee_for(&[recipient_size, change.len()])?;
 
         if available
             .checked_sub(fee)
             .is_some_and(|remaining| change.minimal_non_dust().to_sat() <= remaining)
         {
-            return Some((selected, fee));
+            return Some((selected, fee, vbytes));
         }
     }
 
@@ -780,8 +784,20 @@ impl WalletService {
         amount_sats: u64,
         rate: FeeRate,
     ) -> Option<u64> {
+        self.preview_commit(address, amount_sats, rate)
+            .await
+            .map(|(fee, _)| fee)
+    }
+
+    /// The fee and virtual size from the same coin selection.
+    pub(crate) async fn preview_commit(
+        &self,
+        address: &bitcoin::Address,
+        amount_sats: u64,
+        rate: FeeRate,
+    ) -> Option<(u64, u64)> {
         let wallet = self.wallet.lock().await;
-        let (_, fee) = commit_plan(
+        let (_, fee, vbytes) = commit_plan(
             &wallet,
             self.reserved_outpoints(),
             address,
@@ -789,7 +805,7 @@ impl WalletService {
             rate,
         )?;
 
-        Some(fee)
+        Some((fee, vbytes))
     }
 
     pub(crate) async fn build_and_sign_tx(
@@ -801,7 +817,7 @@ impl WalletService {
     ) -> Result<(bitcoin::Transaction, u64), AdminWalletError> {
         let psbt = {
             let mut wallet = self.wallet.lock().await;
-            let (inputs, fee) = commit_plan(
+            let (inputs, fee, _) = commit_plan(
                 &wallet,
                 self.reserved_outpoints(),
                 &address,
@@ -1072,7 +1088,7 @@ impl WalletService {
         Ok(addresses)
     }
 
-    /// Syncs the wallet then builds and signs a commit transaction. Does NOT broadcast.
+    /// Build and sign using the wallet synced for the preview or send. Does not broadcast.
     /// Single source of truth for the BDK wallet — no ephemeral instances created.
     pub async fn build_signed_commit(
         &self,
@@ -1094,10 +1110,6 @@ impl WalletService {
             return Err(AdminWalletError::SignerNotAllowedOnNetwork);
         }
 
-        // 1. Sync so UTXOs are fresh
-        self.sync().await?;
-
-        // 3. Acquire wallet lock, build + sign PSBT, release
         let commit_addr: bdk_wallet::bitcoin::Address<_> = commit_address
             .parse::<bdk_wallet::bitcoin::Address<bdk_wallet::bitcoin::address::NetworkUnchecked>>()
             .map_err(|e| AdminWalletError::WalletCreation(e.to_string()))?

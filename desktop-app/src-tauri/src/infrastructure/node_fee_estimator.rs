@@ -43,7 +43,6 @@ impl FeeEstimator for NodeFeeEstimator {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use bitcoin::Transaction;
 
     struct FailingRpc;
 
@@ -53,9 +52,6 @@ mod tests {
             &self,
             _: &str,
         ) -> Result<String, crate::infrastructure::bitcoin_rpc::RpcError> {
-            unimplemented!()
-        }
-        async fn get_transaction_confirmations(&self, _: &str) -> Result<u32, String> {
             unimplemented!()
         }
         async fn estimate_smart_fee_sat_per_kvb(&self, _: u16) -> Result<u64, String> {
@@ -68,12 +64,6 @@ mod tests {
             &self,
             _: &str,
         ) -> Result<u32, crate::infrastructure::bitcoin_rpc::RpcError> {
-            unimplemented!()
-        }
-        async fn get_raw_transaction(&self, _: &str) -> Result<Transaction, String> {
-            unimplemented!()
-        }
-        async fn get_block_count(&self) -> Result<u64, String> {
             unimplemented!()
         }
         async fn submit_package(

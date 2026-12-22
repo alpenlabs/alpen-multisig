@@ -39,7 +39,7 @@ use strata_predicate::PredicateTypeId;
 
 use desktop_app::domain::action::{Action, VkUpdate};
 use desktop_app::domain::authority::Authority;
-use desktop_app::domain::proposal::ProposalSignature;
+use desktop_app::infrastructure::broadcast_tx::SignatureFile;
 use desktop_app::infrastructure::{action_codec, broadcast_tx, signing};
 
 fn anyhow_string<T>(r: Result<T, String>) -> anyhow::Result<T> {
@@ -131,11 +131,11 @@ async fn run_ol_stf_vk_update_enacted(fixture: &SignerUpdateEnactedFixture) -> a
     );
 
     let proposal_sigs = vec![
-        ProposalSignature {
+        SignatureFile {
             signer_pubkey: a_hex.clone(),
             signature_hex: sig_a.signature_hex,
         },
-        ProposalSignature {
+        SignatureFile {
             signer_pubkey: b_hex.clone(),
             signature_hex: sig_b.signature_hex,
         },

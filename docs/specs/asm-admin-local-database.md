@@ -161,13 +161,15 @@ intact. Show the ASM error. Session and coordinator failures always return the l
 
 - Work offline skips sign-in and sync. The ASM and the normal send facilities are still used.
 - Online, require the native session's authority and base URL to match before syncing. On sign-in enqueue
-  all held bundles of that role and network. Enqueue on create, import and added signatures, including merges.
+  all held bundles of that role and network. Enqueue on create, import and local signing.
   Download all, check each file independently and merge it into the local copy. Reject other roles and networks.
+  After each merge, remove the bundle from the queue if the checked coordinator copy covers the merged bundle.
+  Otherwise enqueue it. A copy covers a bundle if its creation time is at least as recent and it has a verified
+  signature for every current signer who signed the bundle, even if the signature bytes differ.
 - Upload each queued bundle of this role and network. Send only current signatures, so departed signers cannot
-  prevent acknowledgment. Check and merge the response. Acknowledge only the same bundle with a verified
-  signature for every signer sent, even if the coordinator kept different bytes for a signer. A new local
-  signature acquired during an upload must still be uploaded. Only acknowledgment or a final refusal
-  (HTTP 400, 409, 413, 415 or 422) removes the sent work. Every other failure stays queued, including
+  prevent acknowledgment. Check and merge the response. Acknowledge only a copy of the same bundle that
+  covers what was sent. Keep any new local signatures missing from the response queued. Only acknowledgment
+  or a final refusal (HTTP 400, 409, 413, 415 or 422) removes the sent work. Every other failure stays queued, including
   401, 404, 500, timeouts, missing signatures and malformed acknowledgments. Retry on refresh.
 - Report refusals for this call only. Only file import names omitted signers. Do not retain coordinator
   responses, warnings or observations about the coordinator.
@@ -469,7 +471,7 @@ unchanged. For a failed broadcast, Copy takes the selected raw transaction inste
 5. If the app shows Enacted, Canceled or Superseded, then it observed the transition at most one block apart or saw the update leave early (`Observation::outcome`, `visibility::change`).
 6. If the app exports a bundle, then it exports exactly the file fields (`Bundle::to_file`, app step).
 7. If data comes from the coordinator, then the app stores only checked bundles merged into its own (`check_incoming`, `Bundle::merge`, app step).
-8. If the app holds a bundle of the signed-in role on the loaded network, then it uploads it (app step).
+8. If the app holds a bundle of the signed-in role on the loaded network, then it uploads it unless the checked coordinator copy already covers it (app step).
 9. If two simultaneous uploads name the same bundle, then the stored row contains both sets of signatures (`Bundle::merge_into_stored` under one lock, coordinator step).
 10. If an upload is valid for this session, then the coordinator accepts it regardless of order (`check_incoming`, `Bundle::merge`, `Bundle::merge_into_stored`, coordinator step).
 11. If the app builds a commit and reveal, then both fees use the requested rate and actual transaction sizes and the commit carries no replace signal (app step, fee builder).

@@ -35,8 +35,8 @@ use strata_asm_txs_admin::actions::updates::{Defcon1Update, Defcon3Update};
 use strata_asm_txs_admin::actions::{CancelAction, MultisigAction, UpdateAction};
 use strata_asm_txs_admin::signing_message::SigningMessage;
 
-use desktop_app::domain::proposal::ProposalSignature;
 use desktop_app::domain::signer_id::SignerId;
+use desktop_app::infrastructure::broadcast_tx::SignatureFile;
 use desktop_app::infrastructure::{broadcast_tx, signing};
 
 fn anyhow_string<T>(r: Result<T, String>) -> anyhow::Result<T> {
@@ -316,11 +316,11 @@ async fn submit_council_action(
         &sighash.sighash_hex,
     ))?;
     let proposal_sigs = vec![
-        ProposalSignature {
+        SignatureFile {
             signer_pubkey: a_hex,
             signature_hex: sig_a.signature_hex,
         },
-        ProposalSignature {
+        SignatureFile {
             signer_pubkey: b_hex,
             signature_hex: sig_b.signature_hex,
         },

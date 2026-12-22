@@ -1,6 +1,4 @@
 use async_trait::async_trait;
-use bitcoin::consensus::Decodable;
-use bitcoin::Transaction;
 use serde_json::{json, Value};
 
 #[async_trait]
@@ -8,9 +6,6 @@ pub trait BitcoinRpcClient: Send + Sync {
     /// Broadcast a fully signed raw transaction. Returns txid. The error says whether the node
     /// answered, so a broadcaster can tell a rejection from a request that may have landed.
     async fn send_raw_transaction(&self, tx_hex: &str) -> Result<String, RpcError>;
-
-    /// Get the number of confirmations for a transaction (0 = unconfirmed).
-    async fn get_transaction_confirmations(&self, txid: &str) -> Result<u32, String>;
 
     /// Strict fee estimate in sat/kvB via `estimatesmartfee`.
     ///
@@ -20,12 +15,6 @@ pub trait BitcoinRpcClient: Send + Sync {
 
     /// Minimum relay fee in sat/kvB: `max(getnetworkinfo.relayfee, getmempoolinfo.mempoolminfee)`.
     async fn min_relay_sat_per_kvb(&self) -> Result<u64, String>;
-
-    /// Fetch and decode a transaction by txid.
-    async fn get_raw_transaction(&self, txid: &str) -> Result<Transaction, String>;
-
-    /// Get the current block count.
-    async fn get_block_count(&self) -> Result<u64, String>;
 
     /// Submit a package of transactions.
     async fn submit_package(&self, tx_hexes: &[String]) -> Result<(), RpcError>;
@@ -99,8 +88,7 @@ pub struct HttpBitcoinRpcClient {
 
 impl HttpBitcoinRpcClient {
     /// Build a node-level Bitcoin RPC client. The broadcast path only uses node/mempool
-    /// RPCs (sendrawtransaction, submitpackage, estimatesmartfee, getrawtransaction,
-    /// gettransaction, getblockcount), so the client is NEVER wallet-scoped. Any
+    /// RPCs (sendrawtransaction, submitpackage, estimatesmartfee, getrawtransaction), so the client is NEVER wallet-scoped. Any
     /// bitcoind Core-wallet operation (funding, addresses, mining) is out of scope —
     /// funding/signing goes through the BDK Admin Wallet, mining through the dev faucet.
     pub fn new(base_url: &str, user: &str, pass: &str) -> Self {
@@ -245,30 +233,6 @@ impl BitcoinRpcClient for HttpBitcoinRpcClient {
             .ok_or_else(|| RpcError::unknown("sendrawtransaction: expected string txid"))
     }
 
-    async fn get_transaction_confirmations(&self, txid: &str) -> Result<u32, String> {
-        // Try wallet RPC first; fall back to getrawtransaction for non-wallet txs.
-        let result = match self
-            .call("gettransaction", json!([txid, false, false]))
-            .await
-        {
-            Ok(v) => v,
-            Err(_) => {
-                let raw = self.call("getrawtransaction", json!([txid, true])).await?;
-                // Unconfirmed mempool txs have no `confirmations` field — treat as 0.
-                let confs = raw
-                    .get("confirmations")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(0);
-                return Ok(confs.max(0) as u32);
-            }
-        };
-        let confs = result
-            .get("confirmations")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
-        Ok(confs.max(0) as u32)
-    }
-
     async fn estimate_smart_fee_sat_per_kvb(&self, target_blocks: u16) -> Result<u64, String> {
         let result = self
             .call("estimatesmartfee", json!([target_blocks]))
@@ -281,13 +245,6 @@ impl BitcoinRpcClient for HttpBitcoinRpcClient {
         let network_info = self.call("getnetworkinfo", json!([])).await?;
         let mempool_info = self.call("getmempoolinfo", json!([])).await?;
         Ok(parse_min_relay(&network_info, &mempool_info))
-    }
-
-    async fn get_block_count(&self) -> Result<u64, String> {
-        let result = self.call("getblockcount", json!([])).await?;
-        result
-            .as_u64()
-            .ok_or_else(|| "getblockcount: expected u64".to_string())
     }
 
     async fn submit_package(&self, tx_hexes: &[String]) -> Result<(), RpcError> {
@@ -320,19 +277,6 @@ impl BitcoinRpcClient for HttpBitcoinRpcClient {
             .and_then(Value::as_i64)
             .unwrap_or(0);
         Ok(u32::try_from(confirmations.max(0)).unwrap_or(u32::MAX))
-    }
-
-    async fn get_raw_transaction(&self, txid: &str) -> Result<Transaction, String> {
-        let result = self.call("getrawtransaction", json!([txid, false])).await?;
-        let hex_str = result
-            .as_str()
-            .ok_or_else(|| "getrawtransaction: expected hex string".to_string())?;
-
-        let tx_bytes =
-            hex::decode(hex_str).map_err(|e| format!("getrawtransaction: invalid hex: {e}"))?;
-
-        Transaction::consensus_decode(&mut tx_bytes.as_slice())
-            .map_err(|e| format!("getrawtransaction: decode failed: {e}"))
     }
 }
 
