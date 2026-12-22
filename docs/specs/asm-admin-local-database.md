@@ -99,7 +99,9 @@ It computes no ASM status and receives no send reports. One database serves one 
   with current signatures only. A checked copy covers a bundle if its timestamp is at least as recent
   and it includes a valid signature from each current signer who signed, regardless of signature bytes.
 - A covering copy or a final refusal (HTTP 400, 409, 413, 415 or 422) clears the sent work.
-  Other failures leave it queued for another refresh. Session and sync errors accompany the local view.
+  Other failures leave it queued for another refresh. A timeout, connection failure or HTTP 401 ends the sync
+  for this refresh. After another error, such as HTTP 500, the app still tries the other uploads.
+  Session and sync errors accompany the local view.
   Sign in again for `signed_out`. A damaged row that fails to parse gives 500.
 - Existing coordinator databases must be recreated. The fresh migration does not convert proposals.
   See the [runbook](../operations/runbook.md).

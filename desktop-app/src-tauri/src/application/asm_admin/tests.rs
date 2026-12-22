@@ -381,6 +381,95 @@ async fn coordinator_list_checks_raw_elements_and_uploads_the_union() {
 }
 
 #[tokio::test]
+async fn no_response_to_download_or_first_upload_stops_sync_and_keeps_both_bundles() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let facts = AsmState::from_anchor(&genesis()).unwrap();
+    let read = refresh(&facts, 1);
+    let mut database = LocalDatabase::default();
+
+    for number in [1, 2] {
+        database
+            .import(&read, &file(number, &[1]).to_json())
+            .unwrap();
+    }
+
+    for answer_download in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            HttpOrchestratorClient::new(format!("http://{}", listener.local_addr().unwrap()))
+                .with_bearer_token("token".into());
+        let mut requests = Vec::new();
+        // Close the connection without a response at the selected step.
+        let server = async {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut lines = BufReader::new(&mut stream).lines();
+                let request = lines.next_line().await.unwrap().unwrap();
+                let method = request.split_whitespace().next().unwrap();
+                requests.push(method.to_owned());
+
+                if answer_download && method == "GET" {
+                    while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n[]",
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
+        };
+        let sync = tokio::select! {
+            result = database.synchronize(&read, &client) => result,
+            _ = server => unreachable!(),
+        };
+
+        assert_eq!(sync.sync_error.unwrap().code, "failed");
+        assert_eq!(database.held.len(), 2);
+        assert!(database.held.values().all(|held| held.queued));
+
+        if answer_download {
+            assert_eq!(requests, ["GET", "POST"]);
+        } else {
+            assert_eq!(requests, ["GET"]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_server_error_on_one_upload_does_not_stop_the_next() {
+    let facts = AsmState::from_anchor(&genesis()).unwrap();
+    let read = refresh(&facts, 1);
+    let mut database = LocalDatabase::default();
+
+    for number in [1, 2] {
+        database
+            .import(&read, &file(number, &[1]).to_json())
+            .unwrap();
+    }
+
+    let first = database.held.values().next().unwrap().bundle.to_file();
+    let url = serve(Router::new().route(
+        BUNDLES,
+        get(|| async { "[]" }).post(move |Json(upload): Json<BundleFile>| async move {
+            if upload == first {
+                return (StatusCode::INTERNAL_SERVER_ERROR, Json(upload));
+            }
+
+            (StatusCode::OK, Json(upload))
+        }),
+    ))
+    .await;
+    let client = HttpOrchestratorClient::new(url).with_bearer_token("token".into());
+    let sync = database.synchronize(&read, &client).await;
+    assert_eq!(sync.sync_error.unwrap().code, "failed");
+    let queued: Vec<_> = database.held.values().map(|held| held.queued).collect();
+    assert_eq!(queued, [true, false]);
+}
+
+#[tokio::test]
 async fn only_acknowledgment_or_permanent_refusal_removes_an_upload() {
     let facts = AsmState::from_anchor(&genesis()).unwrap();
     let read = refresh(&facts, 1);
