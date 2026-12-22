@@ -8,7 +8,7 @@ alwaysApply: false
 
 ## Architecture Boundaries
 
-- Treat the backend as an offchain coordination service only (proposal creation, signature collection, and lifecycle tracking)
+- Limit ASM coordination to sign-in, storage and sync. Never compute status, lock sends or record transaction IDs.
 - Do not re-implement or override canonical protocol validity rules enforced by the ASM/SPS-65 logic
 - Allow only hygiene checks server-side (malformed input, duplicate signatures, structural consistency)
 - Keep handlers thin and place domain logic in dedicated modules/services
@@ -22,21 +22,16 @@ alwaysApply: false
 - Verify signer authorization against the canonical signer set derived from current onchain ASM state
 - Ensure non-signers cannot infer pending proposal existence through status codes, timing, or payload differences
 
-## Data and Lifecycle
+## ASM bundles
 
-- Model proposal identity as deterministic and idempotent (`ActionId = hash(MultisigAction, SeqNo)`)
-- Keep sequence numbers as `u64` and preserve protocol behavior that allows skipped sequence values
-- Enforce duplicate prevention for identical `(MultisigAction, SeqNo)` submissions
-- Track explicit lifecycle states required by product flows (Pending, Approved, Enacted, Canceled, Expired, and payout-specific states)
-- Preserve offline survivability: backend downtime must not block signers from manually aggregating signatures and broadcasting transactions
+- If the action's role differs from the session role, then return 404.
+- If an upload is valid, then accept it even for a repeated ID or sequence number.
+- If uploads overlap, then read, merge and write under one lock so both sets of admitted signers survive.
+- Preserve the [ASM bundle invariants](../../docs/specs/asm-admin-local-database.md#invariants).
 
 ## Testing and Reliability
 
-- Add unit tests for authority isolation, duplicate prevention, and lifecycle transitions
+- Add unit tests for authority isolation, signature checks and concurrent merges
 - Add integration tests for auth/session flows and multisig-scoped access control
 - Prefer deterministic serialization/hash fixtures for protocol payload compatibility checks
 - Keep observability structured (request IDs, authority scope, action IDs) without logging sensitive signing material
-
-## Broadcast coordination
-
-Preserve the six invariants in [One broadcast in flight per authority](../../docs/specs/proposal-broadcast-commit-reveal.md#one-broadcast-in-flight-per-authority-orchestrator-516) when changing broadcast claims, reports or reconciliation.

@@ -1,3 +1,5 @@
+> **Outdated** — Status, cancel signatures and sends for Council actions. See [ASM admin local database](asm-admin-local-database.md).
+
 # Security Council — Master Plan
 
 **Status:** All four slices shipped — V1 (Defcon 1), V2 (Defcon 3 and its cancel), V3 (Security

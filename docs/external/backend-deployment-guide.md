@@ -1,3 +1,5 @@
+> **Outdated** — Coordinator database upgrades, Bitcoin RPC, expiry settings and readiness. See [ASM admin local database](../specs/asm-admin-local-database.md).
+
 # Backend Deployment Guide
 
 **Audience:** infrastructure teams deploying the Strata Multisig backend.

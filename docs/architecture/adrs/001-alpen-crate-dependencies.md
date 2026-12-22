@@ -1,3 +1,5 @@
+> **Outdated** — The list of crates using ASM dependencies. See [ASM admin local database](../../specs/asm-admin-local-database.md).
+
 # ADR-001: Alpen Crate Dependency Strategy
 
 **Status:** Accepted (superseded in parts on 2026-04-17 — see "Revision history")

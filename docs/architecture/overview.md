@@ -22,7 +22,7 @@ Strata Multisig is a desktop application that enables authorized signers to mana
 │  ┌───────────────────────┐  Tauri IPC  ┌──────────────────────────┐  │
 │  │  React Frontend (UI)  │────────────>│  Tauri Rust Shell        │  │
 │  │  - Proposal mgmt      │  invoke()   │  - Signing library       │  │
-│  │  - Signature collect.  │             │  - Backend proxy (reqwest│) │
+│  │  - Signature collect. │             │  - Local ASM bundles     │  │
 │  │  - Wallet connect     │             │  - HW wallet adapters     │  │
 │  └───────────────────────┘             └─────────┬────────────────┘  │
 │                                                   │                   │
@@ -33,14 +33,12 @@ Strata Multisig is a desktop application that enables authorized signers to mana
                                                     ▼
                                      ┌──────────────────────────┐
                                      │   Orchestrator Backend   │
-                                     │   (Axum, in-memory repo) │
-                                     │   - Proposal CRUD        │
-                                     │   - Signature aggregation│
-                                     │   - Lifecycle tracking   │
+                                     │   Axum, Postgres/memory  │
+                                     │   - Role sign-in         │
+                                     │   - Bundle storage/sync  │
                                      └──────────────────────────┘
-                                                    │
-                                                    │ (signers broadcast
-                                                    │  independently)
+
+                  Desktop broadcasts directly to Bitcoin
                                                     ▼
 ┌──────────────────────────────────────────────────────────────────────┐
 │                           Bitcoin (L1)                                │
@@ -63,7 +61,7 @@ Hardware Wallet integration — partially implemented (Trezor PoC)
 
 ## Governance Model — Five Authorities
 
-Each authority is an independent multisig with its own signer set, threshold, and sequence number. They are fully isolated — no cross-authority data leakage.
+Each ASM role has its own signer set, threshold and sequence number. The Strata Administrator authorizes Security Council rotations. Payout signers come from `signers.toml`.
 
 | Authority | Role | Key Actions |
 |-----------|------|-------------|
@@ -77,129 +75,14 @@ Each authority is an independent multisig with its own signer set, threshold, an
 
 ### 1. Orchestrator Backend (`orchestrator-be`)
 
-**Role:** Off-chain coordination service only. It does NOT enforce protocol validity rules — that is the ASM's job.
+For [ASM admin bundles](../specs/asm-admin-local-database.md), the coordinator provides role-scoped
+sign-in, storage and sync. It reads the ASM for signer lists. Only the ASM decides protocol validity.
 
-**Allowed:** Hygiene checks (malformed input, duplicate signatures, structural consistency).
-**Forbidden:** Re-implementing signature threshold verification, sequence number validation, or any canonical SPS-65 logic.
-
-```
-orchestrator-be/src/
-├── main.rs              # Axum app setup, router, CORS + tracing layers
-├── config.rs            # Env-based configuration (host, port)
-├── state.rs             # AppState (shared in-memory repo)
-├── error.rs             # AppError → HTTP status mapping
-├── domain/
-│   ├── authority.rs     # Authority enum (5 roles)
-│   └── proposal.rs      # Proposal, ActionId, ProposalStatus, QuorumStatus, compute_action_id
-├── application/
-│   ├── proposals.rs     # Business logic: create, approve, get, list proposals
-│   └── traits.rs        # ProposalRepository trait
-├── infrastructure/
-│   └── memory_repo.rs   # InMemoryProposalRepository (in-memory impl of the trait)
-└── handlers/
-    └── proposals.rs     # CRUD, approve, broadcast coordination (claim + progress PATCH)
-```
-
-**Layering:** Follows [ADR-005](adrs/005-layered-architecture.md). `domain/` holds pure types; `application/` holds business logic and trait definitions; `infrastructure/` holds trait implementations; `handlers/` is a thin HTTP boundary. `main.rs` wires concrete impls into `AppState` (repo behind `Arc<RwLock<…>>`). See [ADR-002](adrs/002-application-layer-strategy.md) for the evolution strategy.
-
-**API Surface (`/api/v1`):**
-
-| Method | Path | Purpose |
-|--------|------|---------|
-| `GET` | `/health` | Liveness check |
-| `GET` | `/ready` | Readiness (ASM + Bitcoin RPC reachability) |
-| `GET` | `/proposals` | List proposals (authority-scoped, optional status filter) |
-| `POST` | `/proposals` | Create proposal (`seq_no` + `action_payload`) |
-| `GET` | `/proposals/:action_id` | Get proposal details + quorum status |
-| `POST` | `/proposals/:action_id/approve` | Submit approval signature |
-| `POST` | `/proposals/:action_id/broadcast/claim` | Claim broadcast coordination slot (`idle` → `commit_broadcasted`) |
-| `PATCH` | `/proposals/:action_id/broadcast` | Report broadcast progress / txids from desktop |
-
-**Broadcast execution** (commit/reveal, operator key, Bitcoin wallet RPC) runs in **`desktop-app/src-tauri`**, not on the orchestrator. See PRD §2 and `docs/specs/proposal-broadcast-commit-reveal.md`.
-
-**API Security:**
-
-- Bearer session from `/auth/challenge` + `/auth/verify` (authority-scoped)
-- Proposal mutations include signer signatures per PRD
-
-**Data Identity:**
-
-- `ActionId = hash(MultisigAction, SeqNo)` — deterministic, idempotent
-- `SeqNo` is `u64`, allows gaps (not strictly sequential)
-- Duplicate `(MultisigAction, SeqNo)` pairs are rejected
-
-**Proposal Lifecycle:**
-
-```mermaid
-stateDiagram-v2
-
-%% =========================
-%% OFF-CHAIN STATES
-%% =========================
-state "Off-chain (orchestrator-be)" as OFFCHAIN {
-
-    [*] --> Pending
-
-    Pending --> QuorumMet: quorum reached
-    Pending --> Expired: 7 days elapsed
-
-    QuorumMet --> Approved: tx broadcasted
-    QuorumMet --> Expired: 7 days elapsed
-    QuorumMet --> CanceledOff: canceled by signer
-
-    Pending --> CanceledOff: canceled by signer
-}
-
-%% =========================
-%% ON-CHAIN STATES
-%% =========================
-state "On-chain (Bitcoin + ASM)" as ONCHAIN {
-
-    Approved --> Enacted: activation_height reached
-    Approved --> CanceledOn: cancel tx confirmed
-}
-
-%% =========================
-%% SPECIAL CASE
-%% =========================
-Pending --> ExecutedImmediate: quorum + broadcast (special roles)
-
-%% =========================
-%% TERMINAL STATES
-%% =========================
-state Expired {
-    [*] --> EndExpired
-}
-
-state CanceledOff {
-    [*] --> EndCanceledOff
-}
-
-state CanceledOn {
-    [*] --> EndCanceledOn
-}
-
-state Enacted {
-    [*] --> EndEnacted
-}
-
-state ExecutedImmediate {
-    [*] --> EndExecuted
-}
-```
-
-**State reference:**
-
-| State | Layer | Description | Visible to |
-|---|---|---|---|
-| **Pending** | Off-chain (`orchestrator-be`) | Proposal created, signatures being collected. Expires after 7 days from creation if quorum is not reached. | Signers of that authority only |
-| **Quorum Met** | Off-chain (`orchestrator-be`) | Threshold of signatures collected. "Send" button available. Still within the 7-day window — if no one broadcasts before it elapses, transitions to Expired. | Signers of that authority only |
-| **Approved** | On-chain (Bitcoin + ASM queue) | Bitcoin tx confirmed in a block. Update is queued in the ASM waiting for its activation height. Can still be canceled during this window. | Signers of that authority only |
-| **Enacted** | On-chain (ASM final state) | `activation_height` reached. ASM applied the governance change. Irreversible. | Signers — Past view |
-| **Executed (immediate)** | On-chain (ASM) | Applies to Sequencer Manager updates and to Defcon 1. No confirmation queue — change takes effect in the same block the tx is mined, so no Approved or on-chain Canceled state exists for them. Defcon 3 is *not* immediate: it is queued and cancelable like any other update ([security-council.md](../specs/security-council.md#51-defcon-3-is-cancelable--resolved-the-prd-was-corrected)). | Signers — Past view |
-| **Expired** | Off-chain (terminal) | 7-day window elapsed before the tx was broadcast. Applies whether quorum was reached or not. | Signers — Past view |
-| **Canceled (off-chain)** | Off-chain (terminal) | Manually canceled by a signer before the Bitcoin tx was ever broadcast. No on-chain record. | Signers — Past view |
-| **Canceled (on-chain)** | On-chain (terminal) | A `Cancel` tx (signed by the same authority) was broadcast and confirmed during the wait window after Approved. Not available for Sequencer Manager or Defcon 1, which execute immediately and have no wait window. | Signers — Past view |
+- `GET /api/v1/health` and `GET /api/v1/ready` respond without checking dependencies.
+- `POST /api/v1/auth/challenge`, `/verify` and `/logout` under the same auth prefix manage bearer sessions.
+- `GET /api/v1/asm-admin/bundles` lists the session role's bundles. `POST` checks and merges one bundle.
+- `asm-admin-core` supplies file and signature checks to both parties. The app alone uses the status rules.
+- [Payout admin](../specs/payout-admin-local-database.md) has separate routes and storage.
 
 ### 2. Desktop App (`desktop-app`)
 
@@ -210,17 +93,17 @@ desktop-app/src-tauri/src/
 ├── lib.rs               # Library crate: exposes domain + application + infrastructure + signing
 ├── main.rs              # Tauri binary: registers commands, manages AppState
 ├── commands/
-│   ├── hw_wallet.rs         # get_trezor_info/verify_address_on_device/sign_with_trezor
-│   └── signing.rs           # compute_sighash/verify_threshold
+│   ├── asm_admin.rs         # Local bundles, sync and sends
+│   ├── hw_wallet.rs         # Device connection and signing
+│   └── signing.rs           # compute_sighash/render_signing_message
 ├── domain/
 │   ├── authority.rs         # Authority enum (wire (de)serialization), AuthorityParseError
-│   ├── action.rs            # Action, MultisigUpdate, CompressedPubKey, PubKeyError
-│   └── proposal.rs          # Proposal, ProposalSignature, Signature
+│   └── action.rs            # Action, MultisigUpdate, CompressedPubKey, PubKeyError
 ├── application/
 │   ├── orchestrator_client.rs  # OrchestratorClient trait + request DTOs + OrchestratorError
-│   ├── proposals.rs         # create/approve/get proposals via the trait
+│   ├── asm_admin.rs         # In-memory bundles, observations, sync and sends
 │   ├── tx_broadcaster.rs    # TxBroadcaster port (commit+reveal pair and single tx) + fallback walk
-│   └── wallet_transactions.rs  # Phase 5: unconfirmed sent-tx list + fee-bump (RBF / governance CPFP) over WalletService
+│   └── wallet_transactions.rs  # Unconfirmed sends and ordinary wallet fee bumps
 └── infrastructure/
     ├── action_codec.rs      # Domain Action ⇄ Strata MultisigAction SSZ codec
     ├── signing.rs           # compute_sighash/sign_sighash/verify_threshold
@@ -228,21 +111,11 @@ desktop-app/src-tauri/src/
     └── hw_wallet/           # Trezor + Ledger device protocols (PSBT signing, address verify), HwPsbtSigner seam
 ```
 
-**Strata crate isolation:** `infrastructure/action_codec.rs` is the single module in the desktop app that imports `strata_asm_params`, `strata_asm_txs_admin`, and `strata_crypto`. All other layers (`domain/`, `application/`, commands, UI) talk in client-owned domain types (`Authority`, `Action`, `MultisigUpdate`, `CompressedPubKey`). A codec test asserts byte-level borsh compatibility with the direct Strata call, guaranteeing the SPS-65 signed form stays identical.
+The app stores ASM bundles in memory and checks the connected wallet's role against the latest ASM state.
+It signs and sends locally. The coordinator receives no send reports.
 
-**Layering:** Follows [ADR-005](adrs/005-layered-architecture.md). Commands are thin (extract State → call application → map errors). Business logic lives in `application/`; transport DTOs live with the trait; the real HTTP client is in `infrastructure/`. `domain/` holds pure client-side types (see [ADR-003](adrs/003-desktop-application-layer-api.md) for entry-point semantics). `signing.rs` is standalone and decoupled from all layers. The application layer never receives private keys — signing happens externally (HW wallet or software signer).
-
-**Implemented Tauri commands:**
-- `get_trezor_info`
-- `verify_address_on_device`
-- `sign_with_trezor`
-- `compute_sighash`
-- `verify_threshold`
-
-**Signing library** (`signing.rs`): Production-ready, Tauri-decoupled functions with 13 tests:
-- `compute_sighash(seqno, action_hex)` — SSZ-decode action, compute SPS-65 tagged sighash
-- `sign_sighash(secret_key_hex, sighash_hex)` — ECDSA sign with secp256k1
-- `verify_threshold(public_keys_hex, threshold, signatures_hex, sighash_hex)` — Threshold signature verification via `strata-crypto`
+[ASM commands](../../desktop-app/src-tauri/src/commands/asm_admin.rs) pass sequence numbers as decimal strings.
+The app renders the same message for review and signing.
 
 **React Frontend** (`src/`): UI layer for all signer interactions.
 
@@ -278,24 +151,16 @@ Wallet Connect → Address Select → Authority Select → Dashboard
 - Never expose private keys in UI state, logs, or storage
 - Authority labeling required on every action form
 - Quorum progress (`collected / required`) always visible for pending actions
-- Support copy/paste signature workflows for manual fallback
+- Exchange complete ASM bundles offline
 - Deterministic payload summary before hardware wallet signing prompt
 - Explicit fee inputs for broadcast (0.1 sat/vB increments, max 10,000 sat/vB)
 
 ### 3. E2E Tests (`e2e-tests`)
 
-Workspace member crate, using the root `rust-toolchain.toml` (nightly). Contains two test suites:
+Workspace member crate, using the root `rust-toolchain.toml` (nightly).
 
 **`e2e_admin_subprotocol`** — Full admin action flow against real Alpen/Strata crates:
 1. Generate signer keys → 2. Build `MultisigAction` → 3. Compute SPS-65 sighash → 4. ECDSA sign (threshold) → 5. Construct Bitcoin tx (SPS-50 OP_RETURN + SPS-51 witness) → 6. Parse back and verify signatures
-
-**`e2e_propose_sign`** — Desktop ↔ Orchestrator integration:
-Exercises the real desktop `application::proposals` layer making real HTTP calls to a real orchestrator subprocess. Happy path test: create → get → approve → get → verify_threshold with real cryptographic signing. Builds the `MultisigUpdate` action through `desktop_app::domain` + `action_codec` — does not import Strata crates directly.
-
-**Dependencies:**
-- `desktop-app` (path) — imports `application::proposals`, `domain::{authority, action, proposal}`, `infrastructure::{action_codec, orchestrator_client}`, `signing`
-- `alpenlabs/alpen` @ rev `308211f` — `strata-asm-txs-admin`, `strata-crypto`, `strata-asm-params`, `strata-primitives`, `strata-asm-common`, test utils
-- `alpenlabs/strata-common` @ tag `v0.1.0-alpha-rc11` — `strata-l1-txfmt`
 
 ## Protocol Integration Points
 
@@ -319,29 +184,19 @@ OP_FALSE OP_IF <520-byte chunks of SSZ-serialized SignedPayload> OP_ENDIF
 
 ### SPS-65 — Administration Subprotocol
 
-**Sighash computation (domain-separated, replay-protected):**
-
-```
-sighash = SHA256( SHA256(tag) || seqno_be_bytes(8) || sighash_payload )
-tag = "strata/admin/<type_name>"
-```
+`SigningMessage::for_action` binds the action, sequence number and network. The app and coordinator
+use the same digest to check signatures.
 
 **ASM verification flow:**
 1. `payload.seqno > authority.last_seqno` (replay protection)
 2. `payload.seqno ≤ authority.last_seqno + max_seqno_gap` (gap limit, default 10)
 3. Verify ECDSA threshold signatures against current signer set
-4. Queue update with `activation_height = current_height + confirmation_depth` (~2016 blocks)
+4. Consume the number. Apply immediate actions or queue delayed updates at the configured depth.
 
 ## Offline Survivability
 
-The backend is a convenience layer, not a requirement. If the backend is unavailable:
-
-1. Signers can construct proposals manually
-2. Collect signatures via out-of-band channels (copy/paste)
-3. Build the Bitcoin transaction locally
-4. Broadcast directly to the Bitcoin network
-
-The ASM processes Bitcoin blocks regardless of how the transaction was constructed.
+Offline ASM work skips coordinator sign-in and sync. Signers exchange bundle files and send directly
+from the desktop. The app still needs an ASM connection.
 
 ## Tech Stack Summary
 
@@ -350,7 +205,7 @@ The ASM processes Bitcoin blocks regardless of how the transaction was construct
 | Backend | Rust, Axum 0.7, Tokio, Postgres (production via `DATABASE_URL`) or in-memory (local dev), `serde`, `tracing`, `tower-http` |
 | Desktop Shell | Tauri 2, Rust, reqwest 0.12 (backend proxy), `strata-asm-txs-admin`, `strata-crypto` |
 | Frontend | React 18, TypeScript 5, Vite 5, TailwindCSS 3, react-router-dom 6, `@tauri-apps/api`, ESLint 9, Prettier 3 |
-| Signing | ECDSA (secp256k1 0.29.1), SSZ-encoded `MultisigAction`, SPS-65 tagged sighash |
+| Signing | ECDSA (secp256k1 0.29.1), SSZ-encoded `MultisigAction`, SPS-65 signing message |
 | HW Wallet | Trezor and Ledger via Rust-native adapters (Tauri commands) |
 | Protocol | SPS-50/51/65, SSZ serialization, `strata-asm-txs-admin`, `strata-l1-txfmt` |
 | E2E Tests | Rust nightly, pinned Alpen/Strata crates (with test-utils features) |
@@ -361,15 +216,14 @@ The ASM processes Bitcoin blocks regardless of how the transaction was construct
 > **Client-facing snapshot:** [`docs/external/architecture-overview.md`](../external/architecture-overview.md)
 
 **Implemented (high level):**
-- **Orchestrator:** `/api/v1` proposal CRUD, signature collection, explicit `pending → approved` transition, broadcast claim/PATCH coordination, Postgres persistence when `DATABASE_URL` is set (in-memory fallback for local dev). See [ADR-006](adrs/006-backend-coordination-boundary.md).
-- **Desktop:** Tauri executes commit/reveal locally; orchestrator mirrors broadcast metadata. Governance proposals, manual proposal flow (`/manual`), block payouts, and Admin Wallet (send/receive, fee bump, HW signing) are in production paths on regtest/testnet.
+- **Orchestrator** — Role sign-in and bundle sync with Postgres or in-memory storage.
+- **Desktop** — Local ASM status, signing and commit/reveal broadcast. The Admin Wallet funds commits.
 - **Signing:** SPS-65 sighash, threshold verification, HW wallet adapters (Trezor/Ledger).
 - **CI / release:** GitHub Actions (ADR-004), signed releases, Tier-1 reproducible builds.
 
 **Open / deferred (see specs and [`deferred-backlog.md`](../assessment/deferred-backlog.md)):**
 - Payout Administrator full product line (partial `block_payout` coverage).
 - Shared Send UX unifying wallet Send and governance broadcast (Phase 9).
-- US-H5 manual-fallback export/reconcile polish when orchestrator is down.
 
 ## Capability status (where to look)
 

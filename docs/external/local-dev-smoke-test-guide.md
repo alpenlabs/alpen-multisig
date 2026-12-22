@@ -1,3 +1,5 @@
+> **Outdated** — ASM send progress, confirmation and troubleshooting. See [ASM admin local database](../specs/asm-admin-local-database.md).
+
 # Local Dev Smoke Test Guide
 
 > **Who this is for:** anyone — even with zero experience — who wants to try the Strata Multisig

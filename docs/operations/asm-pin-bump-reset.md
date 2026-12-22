@@ -1,3 +1,5 @@
+> **Outdated** — Coordinator reset instructions. Existing databases must be recreated. See [ASM admin local database](../specs/asm-admin-local-database.md).
+
 # Runbook: resetting state after an ASM pin bump
 
 **Applies to:** any bump of the `alpenlabs/asm` pin that changes the admin wire format.

@@ -2,6 +2,9 @@
 
 **Audience:** Engineers implementing or reviewing feature behavior.
 
+[ASM admin local database](./asm-admin-local-database.md) covers bundle files, status, signing, canceling,
+sending, sync and offline work for all four ASM roles. It supersedes the sections marked outdated.
+
 ## Contract layer order (highest authority first)
 
 When documents disagree about **what the system should do**, use this order:

@@ -1,3 +1,5 @@
+> **Outdated** — Coordinator proposal handling, status and cancellation. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Security Council — Defcon 3
 
 **Status:** Shipped — seven phases, PRs #524–#527 and #530–#533, manual walk run after Phase 7.

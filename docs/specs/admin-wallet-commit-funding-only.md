@@ -1,3 +1,5 @@
+> **Outdated** — Proposal broadcast commands for commit funding. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Admin Wallet–only commit funding (Phase 3.6)
 
 > Traceability: Phase 3.6 of [`admin-wallet-implementation-plan.md`](./admin-wallet-implementation-plan.md)

@@ -1,3 +1,5 @@
+> **Outdated** — Sequence numbers and status of ASM bundles. See [ASM admin local database](asm-admin-local-database.md).
+
 # Proposal lifecycle — the sequence number tells the truth
 
 **Applies to:** every authority and every action type. Nothing here is Defcon-specific; it is

@@ -1,3 +1,5 @@
+> **Outdated** — ASM API and proposal state references. See [ASM admin local database](../specs/asm-admin-local-database.md).
+
 # Strata Multisig — External Documentation
 
 This directory contains client-facing deliverables for the Strata Multisig application. These documents are intended for delivery to Alpen Labs and describe the delivered scope: architecture, API, setup, operations, and quality artifacts for the current release line.

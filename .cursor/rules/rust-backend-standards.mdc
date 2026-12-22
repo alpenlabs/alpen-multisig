@@ -1,6 +1,6 @@
 ---
 description: Rust backend coding standards for Axum services
-globs: orchestrator-be/**/*.rs, desktop-app/src-tauri/**/*.rs
+globs: orchestrator-be/**/*.rs, desktop-app/src-tauri/**/*.rs, asm-admin-core/**/*.rs
 alwaysApply: false
 ---
 
@@ -16,6 +16,23 @@ alwaysApply: false
 - Prefer `serde`-typed request/response models with explicit validation steps at boundaries
 - Add unit tests for domain invariants and integration tests for Axum routes/auth flows
 - Run `cargo clippy -- -D warnings` before considering work done (zero tolerance for warnings)
+
+## ASM admin local database
+
+[Invariants and enforcing functions](../../docs/specs/asm-admin-local-database.md#invariants)
+
+1. If a bundle is imported or uploaded, then check the exact fields, type, version and receiver network.
+2. If the network, number and action bytes match, then merge by signer and keep the later creation time.
+3. If a signature is admitted, then it verifies for the message and key and the key is a current signer of the action's role.
+4. If the app reports a status, then derive it locally from the bundle, one ASM state, the clock and this run's observations.
+5. If the outcome is Enacted, Canceled or Superseded, then observe the transition at most one block apart or see the update leave early.
+6. If the app exports a bundle, then include exactly the bundle fields.
+7. If data comes from the coordinator, then store only independently checked and merged bundles.
+8. If the app holds a bundle for the signed-in role and network, then queue it for upload until covered or finally refused.
+9. If uploads overlap, then keep the admitted signers of both under one lock.
+10. If an upload is valid for the session, then accept it regardless of order.
+11. If the app builds a pair, then use the rate and each signed virtual size for fees and omit the commit's replace signal.
+12. If the app restarts, then no bundle, send or status survives.
 
 ## Payout admin local database
 

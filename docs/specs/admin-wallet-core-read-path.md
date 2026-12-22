@@ -1,3 +1,5 @@
+> **Outdated** — Proposal broadcast integration. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Admin Wallet Core Read Path (Phase 2)
 
 > **⚠️ Guard condition updated in Phase 3.6** ([`admin-wallet-commit-funding-only.md`](./admin-wallet-commit-funding-only.md)).

@@ -1,3 +1,5 @@
+> **Outdated** — Signature collection and status of ASM bundles. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Proposal Signing Flow and Dashboard Status Alignment
 
 ## Objective
