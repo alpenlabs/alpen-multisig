@@ -26,7 +26,6 @@ fn main() {
         .setup(|app| {
             use desktop_app::application::fee_estimation::FeeCacheState;
             use desktop_app::application::wallet_session::WalletSession;
-            use desktop_app::infrastructure::admin_wallet::EnvelopeKeyCache;
             use desktop_app::infrastructure::node_config_store::{
                 load_node_config, NodeConfigState,
             };
@@ -47,14 +46,16 @@ fn main() {
                     app.path().app_data_dir().ok(),
                 ),
             );
+            app.manage(desktop_app::application::asm_admin::AsmAdminState::new(
+                desktop_app::infrastructure::network_env::network_from_env()?,
+                node_config_arc.clone(),
+                wallet_session.clone(),
+            ));
             app.manage(NodeConfigState(node_config_arc));
             app.manage(wallet_session);
             // Fee cache (M2): survives across fee_rates_estimate calls; estimators
             // are rebuilt per call from the current node config.
             app.manage(FeeCacheState::default());
-            // Ephemeral envelope keypairs cached per payload so the commit address the signer
-            // confirms on a hardware wallet matches the app preview (issue #382).
-            app.manage(EnvelopeKeyCache::default());
             // Long-lived arboard owner so Linux/X11 pastes survive without a clipboard
             // manager (Lubuntu/LXQt — issue #428).
             app.manage(commands::system::ClipboardState::default());

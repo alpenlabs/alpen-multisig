@@ -8,8 +8,6 @@ use desktop_app::domain::auth::AuthRole;
 use desktop_app::domain::authority::Authority;
 use desktop_app::domain::signer_id::SignerId;
 use desktop_app::infrastructure::asm_status_rpc;
-use desktop_app::infrastructure::bitcoin_rpc::BitcoinRpcClient;
-use desktop_app::infrastructure::bitcoin_rpc::HttpBitcoinRpcClient;
 use desktop_app::infrastructure::network_env;
 use desktop_app::infrastructure::node_config_store::NodeConfigState;
 
@@ -121,26 +119,13 @@ pub async fn get_current_vk(
 }
 
 #[tauri::command]
-pub async fn get_bitcoin_block_height(
-    node_config: State<'_, NodeConfigState>,
-) -> Result<u64, String> {
-    let cfg = node_config
-        .0
-        .read()
-        .map_err(|e| format!("lock error: {e}"))?
-        .clone();
-    // getblockcount is a node-level RPC — no bitcoind Core wallet needed.
-    let btc_rpc =
-        HttpBitcoinRpcClient::new(cfg.btc_rpc_url(), cfg.btc_rpc_user(), cfg.btc_rpc_pass());
-    btc_rpc.get_block_count().await
-}
-
-#[tauri::command]
 pub async fn check_authority_memberships(
     pubkey_hex: String,
+    app: State<'_, desktop_app::application::asm_admin::AsmAdminState>,
     node_config: State<'_, NodeConfigState>,
 ) -> Result<HashMap<String, bool>, String> {
     let rpc_url = strata_rpc_url(&node_config)?;
+    app.select_signer(&pubkey_hex).await?;
     let (role_to_admin_ids, _) = asm_status_rpc::fetch_role_membership(&rpc_url).await?;
     Ok(memberships(&role_to_admin_ids, &pubkey_hex))
 }

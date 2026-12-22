@@ -1,7 +1,6 @@
 //! Pure predicate: does an ASM admin state reflect a multisig config update's post-conditions?
 //!
-//! Live enactment detection is the orchestrator's job; this copy exists for the e2e harness,
-//! which asserts against real ASM state without a backend.
+//! Only the protocol test harness uses this predicate. The app observes bundles in asm-admin-core.
 
 use ssz::Decode;
 use strata_asm_admin_threshold_sig::{P2wpkhAddress, ThresholdConfigUpdate};

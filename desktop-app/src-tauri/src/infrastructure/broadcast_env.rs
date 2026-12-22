@@ -37,7 +37,6 @@ pub struct BroadcastEnv {
     pub btc_rpc_user: String,
     pub btc_rpc_pass: String,
     pub magic_bytes: MagicBytes,
-    pub asm_rpc_url: String,
     pub network: Network,
     /// Device holding this session, or `None` for a software signer. Needed wherever the app
     /// shows a value the signer is meant to compare against the device screen — the device
@@ -67,7 +66,6 @@ pub fn load_broadcast_env(
     let btc_rpc_url = node_config.btc_rpc_url().to_string();
     let btc_rpc_user = node_config.btc_rpc_user().to_string();
     let btc_rpc_pass = node_config.btc_rpc_pass().to_string();
-    let asm_rpc_url = node_config.strata_rpc_url().to_string();
     let magic_hex =
         std::env::var("BITCOIN_MAGIC_BYTES_HEX").unwrap_or_else(|_| "414c504e".to_string());
 
@@ -80,7 +78,6 @@ pub fn load_broadcast_env(
         btc_rpc_user,
         btc_rpc_pass,
         magic_bytes: parse_magic_bytes(&magic_hex)?,
-        asm_rpc_url,
         network,
         hw_device,
     })
