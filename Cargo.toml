@@ -4,7 +4,7 @@
 cargo-features = ["trim-paths"]
 
 [workspace]
-members = ['orchestrator-be', 'desktop-app/src-tauri', 'e2e-tests', 'regtest-dev-api', 'payout-admin-core']
+members = ['orchestrator-be', 'desktop-app/src-tauri', 'e2e-tests', 'regtest-dev-api', 'payout-admin-core', 'asm-admin-core']
 resolver = '2'
 
 [workspace.dependencies]
@@ -37,6 +37,7 @@ strata-bridge-connectors = { git = "https://github.com/alpenlabs/strata-bridge",
 strata-bridge-primitives = { git = "https://github.com/alpenlabs/strata-bridge", rev = "dc926c422b4aa46b38361ee81346f3ed7d8194a8", default-features = false }
 strata-bridge-key-deriv = { git = "https://github.com/alpenlabs/strata-bridge", rev = "dc926c422b4aa46b38361ee81346f3ed7d8194a8" }
 strata-bridge-tx-graph = { git = "https://github.com/alpenlabs/strata-bridge", rev = "dc926c422b4aa46b38361ee81346f3ed7d8194a8" }
+asm-admin-core = { path = "asm-admin-core" }
 payout-admin-core = { path = "payout-admin-core" }
 
 # SSZ serialization (replaces Borsh for admin tx wire format after upstream PR alpenlabs/asm#8)
