@@ -302,15 +302,6 @@ export function SignProposalView({
 						<p className="m-0 mt-1 text-label text-[#6b7280]">Review the action details above before approving.</p>
 					</div>
 				</div>
-				{signingMessage && decodedAction?.kind !== 'safe_harbor_address_update' && (
-					<SigningMessagePanel
-						message={signingMessage}
-						placeholder=""
-						error={null}
-						testId="e2e-signing-message"
-						labelId="signing-message"
-					/>
-				)}
 				{deviceDisplay.kind !== 'none' && (
 					<div className="mt-3">
 						<DeviceSigningHint display={deviceDisplay} />

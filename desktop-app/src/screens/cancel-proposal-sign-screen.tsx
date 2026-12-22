@@ -12,7 +12,6 @@ import { deviceCopy } from '@/lib/device-copy'
 import { deviceSigningDisplay } from '@/lib/device-signing-display'
 import { useSession } from '@/hooks/use-session'
 import { useDeviceSigningMessage } from '@/hooks/use-device-signing-message'
-import { SigningMessagePanel } from '@/components/signing-message-panel'
 import { DeviceSigningHint } from '@/components/device-signing-hint'
 import { Breadcrumbs } from '@/components/breadcrumbs'
 import { DisconnectButton } from '@/components/disconnect-button'
@@ -48,11 +47,7 @@ export function CancelProposalSignScreen() {
 	const alreadySigned = cancel && deriveProposalActions(cancel, signerPubkey).alreadySigned
 	const allowed =
 		signerPubkey && (cancel ? deriveProposalActions(cancel, signerPubkey).canSign : parentProposal?.isCancelable)
-	const {
-		message: deviceMessage,
-		messageHash: deviceMessageHash,
-		error: messageError,
-	} = useDeviceSigningMessage(
+	const { message: deviceMessage, messageHash: deviceMessageHash } = useDeviceSigningMessage(
 		cancelActionHex ? cancelSeqNo : null,
 		cancelActionHex ? cancelActionHex.replace(/^0x/i, '') : null,
 	)
@@ -105,7 +100,7 @@ export function CancelProposalSignScreen() {
 			setSignError('Sighash not ready. Reload the page.')
 			return
 		}
-		if (!signerPubkey || !allowed || !actionId || !deviceMessage) return
+		if (!signerPubkey || !allowed || !actionId) return
 		setIsSigning(true)
 		setSignError(null)
 		setSignResult(null)
@@ -188,9 +183,9 @@ export function CancelProposalSignScreen() {
 					</div>
 				)}
 
-				{(loadError || messageError) && (
+				{loadError && (
 					<div className="mt-5 rounded-xl border border-danger-border bg-danger-surface px-4 py-3">
-						<p className="m-0 text-body text-danger-deep">{loadError || messageError}</p>
+						<p className="m-0 text-body text-danger-deep">{loadError}</p>
 						<button
 							type="button"
 							className="mt-3 inline-flex items-center rounded-md border border-danger-deep bg-white px-3 py-1.5 text-label font-medium text-danger-deep transition hover:bg-danger-surface"
@@ -207,7 +202,7 @@ export function CancelProposalSignScreen() {
 					</div>
 				)}
 
-				{!isLoading && selected && !loadError && !messageError && (
+				{!isLoading && selected && !loadError && (
 					<div className="mt-5 space-y-4">
 						{/* Target proposal context */}
 						<div className="rounded-xl border border-[#e5e7eb] bg-white px-6 py-5 shadow-sm">
@@ -225,15 +220,6 @@ export function CancelProposalSignScreen() {
 						{/* What the device will render for this signature. Shown only while there is something
 						    to sign, and next to the button, because the comparison happens with the device
 						    already prompting. The hint carries its own card, so it needs no wrapper. */}
-						{deviceDisplay.kind === 'none' && deviceMessage && (
-							<SigningMessagePanel
-								message={deviceMessage}
-								placeholder=""
-								error={null}
-								testId="e2e-cancel-signing-message"
-								labelId="cancel-signing-message"
-							/>
-						)}
 						{!alreadySigned && !signResult && <DeviceSigningHint display={deviceDisplay} />}
 
 						{/* Sign error */}
@@ -254,7 +240,7 @@ export function CancelProposalSignScreen() {
 						{!alreadySigned && !signResult && (
 							<button
 								type="button"
-								disabled={isSigning || !sighashHex || !allowed || !deviceMessage}
+								disabled={isSigning || !sighashHex || !allowed}
 								className="w-full rounded-xl border border-[#111827] bg-[#111827] px-4 py-2.5 text-body font-medium text-white transition hover:bg-black disabled:cursor-not-allowed disabled:opacity-50"
 								onClick={() => void handleSign()}
 							>

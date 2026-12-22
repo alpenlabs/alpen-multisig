@@ -218,11 +218,10 @@ export function CreateProposalForm({
 
 	// The device never renders the SPS-65 sighash, so the review step also resolves what it does
 	// render (canonical message / its SHA-256) for the exact action being signed (#402).
-	const {
-		message: deviceMessage,
-		messageHash: deviceMessageHash,
-		error: messageError,
-	} = useDeviceSigningMessage(preview?.seqNo ?? null, preview?.actionHex ?? null)
+	const { message: deviceMessage, messageHash: deviceMessageHash } = useDeviceSigningMessage(
+		preview?.seqNo ?? null,
+		preview?.actionHex ?? null,
+	)
 	const deviceDisplay = deviceSigningDisplay(walletVendor, {
 		message: deviceMessage,
 		messageHash: deviceMessageHash,
@@ -255,7 +254,7 @@ export function CreateProposalForm({
 			exitPreview()
 			return
 		}
-		if (canSign && preview && deviceMessage && !createdProposal && !isSubmitting) await onSubmitValid(preview)
+		if (canSign && preview && !createdProposal && !isSubmitting) await onSubmitValid(preview)
 	}
 
 	// Both Defcon levers sweep the same funds, so both carry the danger palette all the way through
@@ -266,7 +265,7 @@ export function CreateProposalForm({
 	const isDestructive = defconLevel !== null
 	const blocker = useNavigationGuard(formState.isDirty && createdProposal === null)
 	const isActionBlocked =
-		(isPreviewMode && (!canSign || !deviceMessage)) ||
+		(isPreviewMode && !canSign) ||
 		isSubmitting ||
 		isLoadingConfig ||
 		isConfigUnavailable ||
@@ -455,11 +454,8 @@ export function CreateProposalForm({
 									</button>
 								) : (
 									<>
-										{(messageError || error) && (
-											<p className="mr-auto text-body text-danger-strong">{messageError || error}</p>
-										)}
+										{error && <p className="mr-auto text-body text-danger-strong">{error}</p>}
 										<button
-											key="sign"
 											type="submit"
 											data-testid="e2e-create-proposal-sign-submit"
 											className={`flex items-center gap-2 rounded-lg px-5 py-2.5 text-body font-medium text-white disabled:cursor-not-allowed disabled:bg-[#9ca3af] ${

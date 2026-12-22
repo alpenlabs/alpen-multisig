@@ -101,7 +101,7 @@ function RoleView({
 	const notice = 0 < messages.length && (
 		<div
 			role="alert"
-			className="mx-auto w-full max-w-200 rounded-xl break-words border border-danger-border bg-danger-surface px-4 py-3 text-body text-danger-deep"
+			className="mx-auto mt-3 w-full max-w-200 rounded-xl break-words border border-danger-border bg-danger-surface px-4 py-3 text-body text-danger-deep"
 		>
 			{messages.map((message, i) => (
 				<p key={i} className="m-0">

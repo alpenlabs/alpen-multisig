@@ -59,8 +59,10 @@ export function CreateProposalScreen() {
 			}
 		>
 			<div className="mx-auto flex w-full max-w-[760px] flex-col gap-5">
-				<Breadcrumbs />
-				{notice}
+				<div>
+					<Breadcrumbs />
+					{notice}
+				</div>
 				<CreateProposalForm
 					authorityLabel={authorityLabel}
 					authority={authority}
