@@ -32,10 +32,11 @@ pub trait CommitFunding: Send + Sync {
     ) -> Result<(Transaction, u64), CommitFundingError>;
 
     /// The signed commit is not, and will not be, on the network — never broadcast, or
-    /// rejected by every source that answered: return its inputs to the spendable pool. A
-    /// commit that may be live is neither released nor recorded; its inputs stay reserved until
-    /// a wallet sync sees it or the session ends (#516).
+    /// rejected by every source that answered: return its inputs to the spendable pool.
     fn release(&self, _commit_txid: bitcoin::Txid) {}
+
+    /// Keep the commit reserved until a wallet sync or the ordinary send checks settle it.
+    fn track_unsettled(&self, commit: &Transaction);
 
     /// A transaction of the bundle was accepted by a broadcaster: record it in the wallet so its
     /// inputs stay spent even if no sync ever sees it (#516).
@@ -121,6 +122,10 @@ impl CommitFunding for AdminWalletCommitFunding {
 
     fn release(&self, commit_txid: bitcoin::Txid) {
         self.wallet_service.release_reservation(commit_txid);
+    }
+
+    fn track_unsettled(&self, commit: &Transaction) {
+        self.wallet_service.track_unsettled(commit);
     }
 
     async fn record_broadcast(&self, transaction: &Transaction) {

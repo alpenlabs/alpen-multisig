@@ -356,7 +356,7 @@ mod wallet_session_state_tests {
 mod broadcast_error_code_tests {
     use super::{broadcast_error_code, map_broadcast_error};
     use desktop_app::application::orchestrator_client::OrchestratorError;
-    use desktop_app::application::proposals::BroadcastError;
+    use desktop_app::application::proposals::{BroadcastError, SignedTransactions};
 
     /// BE-11: Orchestrator session expiry during broadcast (boundary=BEFORE).
     ///
@@ -377,8 +377,10 @@ mod broadcast_error_code_tests {
     #[test]
     fn all_broadcasters_failed_maps_to_broadcast_unavailable_with_hexes() {
         let error = BroadcastError::AllBroadcastersFailed {
-            commit_tx_hex: "aa01".to_string(),
-            reveal_tx_hex: "bb02".to_string(),
+            transactions: SignedTransactions {
+                commit_tx_hex: "aa01".to_string(),
+                reveal_tx_hex: "bb02".to_string(),
+            },
             errors: vec![
                 ("Electrum".to_string(), "connection refused".to_string()),
                 ("Bitcoin node".to_string(), "timeout".to_string()),
@@ -393,38 +395,46 @@ mod broadcast_error_code_tests {
         assert!(msg.contains("Bitcoin node: timeout"), "{msg}");
     }
 
-    /// #516 IPC contract: a commit that was rejected, may be live, or is live without its
-    /// reveal each has its own code, and none carries the tx hexes — the send-manually panel is
-    /// only for a bundle no channel could reach.
     #[test]
-    fn failed_commit_outcomes_map_to_their_own_codes_without_hexes() {
-        let errors = || vec![("Bitcoin node".to_string(), "why".to_string())];
+    fn failed_commit_outcomes_keep_both_signed_transactions() {
+        let errors = vec![("Bitcoin node".to_string(), "why".to_string())];
+        let transactions = SignedTransactions {
+            commit_tx_hex: "aa01".to_string(),
+            reveal_tx_hex: "bb02".to_string(),
+        };
         let cases = [
             (
-                BroadcastError::BroadcastRejected { errors: errors() },
+                BroadcastError::BroadcastRejected {
+                    transactions: transactions.clone(),
+                    errors: errors.clone(),
+                },
                 "broadcast_rejected",
             ),
             (
                 BroadcastError::BroadcastUncertain {
+                    transactions: transactions.clone(),
                     commit_txid: "c0".to_string(),
-                    errors: errors(),
+                    errors: errors.clone(),
                 },
                 "broadcast_uncertain",
             ),
             (
                 BroadcastError::RevealNotBroadcast {
+                    transactions,
                     commit_txid: "c0".to_string(),
                     reveal_txid: "r0".to_string(),
-                    errors: errors(),
+                    errors,
                 },
                 "reveal_not_broadcast",
             ),
         ];
+
         for (error, code) in cases {
             let parsed: serde_json::Value =
                 serde_json::from_str(&map_broadcast_error(error)).unwrap();
             assert_eq!(parsed["code"], code);
-            assert!(parsed.get("commitTxHex").is_none() && parsed.get("revealTxHex").is_none());
+            assert_eq!(parsed["commitTxHex"], "aa01");
+            assert_eq!(parsed["revealTxHex"], "bb02");
             let msg = parsed["message"].as_str().unwrap();
             assert!(msg.contains("Bitcoin node: why"), "{msg}");
         }
@@ -440,6 +450,7 @@ fn broadcast_error_code(error: &BroadcastError) -> &'static str {
         BroadcastError::BroadcastRejected { .. } => "broadcast_rejected",
         BroadcastError::BroadcastUncertain { .. } => "broadcast_uncertain",
         BroadcastError::RevealNotBroadcast { .. } => "reveal_not_broadcast",
+        BroadcastError::RegistrationFailed { source, .. } => broadcast_error_code(source),
         BroadcastError::PairNotRegistered => "Unknown",
         BroadcastError::Setup(_) => "Unknown",
         BroadcastError::Orchestrator(_) => "Unknown",
@@ -447,42 +458,29 @@ fn broadcast_error_code(error: &BroadcastError) -> &'static str {
 }
 
 fn map_broadcast_error(error: BroadcastError) -> String {
-    // Manual escape hatch (M3): this is the only error that carries extra payload —
-    // the raw tx hexes the frontend needs for copy-paste manual broadcast.
-    if let BroadcastError::AllBroadcastersFailed {
-        commit_tx_hex,
-        reveal_tx_hex,
-        errors,
-    } = &error
-    {
-        let errs = join_source_errors(errors);
-        return serde_json::json!({
-            "code": "broadcast_unavailable",
-            "message": format!("No broadcast channel could be reached ({errs}), so nothing was sent. Copy and broadcast the transactions manually."),
-            "commitTxHex": commit_tx_hex,
-            "revealTxHex": reveal_tx_hex,
-        })
-        .to_string();
-    }
-
     let code = broadcast_error_code(&error);
     let message = match &error {
         BroadcastError::Orchestrator(OrchestratorError::Backend { status: 401, .. }) => {
             "orchestrator session unauthorized (401). Re-authenticate on this screen and retry."
                 .to_string()
         }
-        // Handled by the early return above; kept non-panicking per backend standards.
-        BroadcastError::AllBroadcastersFailed { .. } => "all broadcast channels failed".to_string(),
-        // #516: the three outcomes of a failed commit broadcast, each with its own next step.
-        BroadcastError::BroadcastRejected { errors } => format!(
-            "The network rejected the commit ({}). Nothing was sent; you can retry the send.",
+        BroadcastError::RegistrationFailed { source, .. } => {
+            format!("The coordinator did not confirm registration. Nothing was broadcast. {source}")
+        }
+        BroadcastError::AllBroadcastersFailed { errors, .. } => format!(
+            "No broadcast channel could be reached ({}), so nothing was sent.",
+            join_source_errors(errors)
+        ),
+        BroadcastError::BroadcastRejected { errors, .. } => format!(
+            "The network rejected the commit ({}).",
             join_source_errors(errors)
         ),
         BroadcastError::BroadcastUncertain {
             commit_txid,
             errors,
+            ..
         } => format!(
-            "The commit {commit_txid} may already be on the network: no broadcast channel confirmed or refused it ({}). Do not send again — check the proposal once the network has seen it.",
+            "The commit {commit_txid} may already be on the network ({}).",
             join_source_errors(errors)
         ),
         BroadcastError::RevealNotBroadcast {
@@ -490,7 +488,7 @@ fn map_broadcast_error(error: BroadcastError) -> String {
             errors,
             ..
         } => format!(
-            "The commit {commit_txid} is on the network, but its reveal was not accepted ({}). Do not send again: a new send would fund a second commit.",
+            "The commit {commit_txid} is on the network, but no channel confirmed acceptance of its reveal ({}).",
             join_source_errors(errors)
         ),
         BroadcastError::PairNotRegistered => {
@@ -500,7 +498,14 @@ fn map_broadcast_error(error: BroadcastError) -> String {
         BroadcastError::Setup(msg) => msg.clone(),
         BroadcastError::Orchestrator(e) => e.to_string(),
     };
-    serde_json::json!({ "code": code, "message": message }).to_string()
+    let mut response = serde_json::json!({ "code": code, "message": message });
+
+    if let Some(transactions) = error.signed_transactions() {
+        response["commitTxHex"] = serde_json::json!(transactions.commit_tx_hex);
+        response["revealTxHex"] = serde_json::json!(transactions.reveal_tx_hex);
+    }
+
+    response.to_string()
 }
 
 /// `source: message` for every broadcaster, as the IPC messages quote them.

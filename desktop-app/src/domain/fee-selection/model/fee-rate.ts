@@ -12,16 +12,20 @@ export function feeSats(satPerKvb: number, vbytes: number): number {
 	return Math.ceil((satPerKvb * vbytes) / SAT_PER_VB_TO_KVB)
 }
 
-/** Display string: convert sat/kvB integer to sat/vB decimal with one decimal place. */
+// Keep the full sat/kvB precision when a custom rate is between preset steps.
 export function formatSatPerVb(satPerKvb: number): string {
-	return (satPerKvb / SAT_PER_VB_TO_KVB).toFixed(1)
+	return (satPerKvb / SAT_PER_VB_TO_KVB).toFixed(3).replace(/0{1,2}$/, '')
 }
 
-/** Convert sat/vB string input to sat/kvB integer, or null if invalid. */
+/** Round custom rates up to the nearest sat/kvB. */
 export function parseSatPerVb(input: string): number | null {
-	const val = parseFloat(input)
-	if (!isFinite(val) || val <= 0) return null
-	return Math.round(val * SAT_PER_VB_TO_KVB)
+	const rate = Number(input)
+	if (!Number.isFinite(rate) || rate <= 0) return null
+
+	// Compare in sat/vB to avoid rounding an exact decimal up by a floating-point error.
+	const rounded = Math.round(rate * SAT_PER_VB_TO_KVB)
+
+	return rounded / SAT_PER_VB_TO_KVB < rate ? rounded + 1 : rounded
 }
 
 /** Resolve the sat/kvB rate for a given selection against the loaded presets. */

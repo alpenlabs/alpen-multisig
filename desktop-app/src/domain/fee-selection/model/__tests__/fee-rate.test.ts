@@ -13,6 +13,10 @@ assert.equal(feeSats(100, 350), 35) // 0.1 sat/vB step
 
 assert.equal(formatSatPerVb(1_000), '1.0')
 assert.equal(formatSatPerVb(1_100), '1.1')
+assert.equal(formatSatPerVb(1_001), '1.001')
+assert.equal(parseSatPerVb('1.001'), 1_001)
+assert.equal(parseSatPerVb('1.0011'), 1_002)
+assert.equal(parseSatPerVb('2.007'), 2_007)
 assert.equal(formatSatPerVb(10_000_000), '10000.0')
 
 assert.equal(parseSatPerVb('1.0'), 1_000)

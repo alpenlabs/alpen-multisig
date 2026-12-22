@@ -35,7 +35,7 @@ fn main() {
             let config = load_node_config(app.handle());
             let node_config_arc = Arc::new(RwLock::new(config));
             let wallet_session = WalletSession::with_node_config(Arc::clone(&node_config_arc));
-            // Settle ordinary wallet sends and fee bumps.
+            // Settle wallet sends, fee bumps and commits without a definitive answer.
             commands::admin_wallet::spawn_settle_loop(
                 wallet_session.clone(),
                 Arc::clone(&node_config_arc),

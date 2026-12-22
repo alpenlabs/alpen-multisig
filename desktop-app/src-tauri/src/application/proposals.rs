@@ -30,6 +30,22 @@ pub enum ProposalError {
     Orchestrator(#[from] OrchestratorError),
 }
 
+/// Signed bytes for manual submission. Never include these in coordinator reports.
+#[derive(Debug, Clone)]
+pub struct SignedTransactions {
+    pub commit_tx_hex: String,
+    pub reveal_tx_hex: String,
+}
+
+impl SignedTransactions {
+    fn new(commit: &bitcoin::Transaction, reveal: &bitcoin::Transaction) -> Self {
+        Self {
+            commit_tx_hex: broadcast_tx::tx_to_hex(commit),
+            reveal_tx_hex: broadcast_tx::tx_to_hex(reveal),
+        }
+    }
+}
+
 /// Errors that can occur during direct broadcast from Tauri.
 #[derive(Debug, thiserror::Error)]
 pub enum BroadcastError {
@@ -47,24 +63,31 @@ pub enum BroadcastError {
         "the orchestrator is tracking a different commit and reveal, so this one was not registered"
     )]
     PairNotRegistered,
-    /// No broadcaster (Electrum + node) could even be reached: nothing was sent. Carries the
-    /// raw tx hexes for manual copy-and-broadcast as an escape hatch (spec §8.3 M3); the
-    /// commit's coins stay reserved for exactly that bundle (#516).
+    /// Both transactions were signed before registration failed.
+    #[error("{source}")]
+    RegistrationFailed {
+        source: Box<BroadcastError>,
+        transactions: SignedTransactions,
+    },
+    /// No broadcaster could be reached. The wallet checks for a manual broadcast.
     #[error("all broadcasters failed: {errors:?}")]
     AllBroadcastersFailed {
-        commit_tx_hex: String,
-        reveal_tx_hex: String,
+        transactions: SignedTransactions,
         errors: Vec<(String, String)>,
     },
     /// Every source that answered refused the commit and none may hold it (#516): its coins
     /// are free again and `failed` is reported, so the send can be retried from scratch.
     #[error("the commit was rejected: {errors:?}")]
-    BroadcastRejected { errors: Vec<(String, String)> },
+    BroadcastRejected {
+        transactions: SignedTransactions,
+        errors: Vec<(String, String)>,
+    },
     /// No broadcaster confirmed or refused the commit, and one may hold it (#516). Its coins
     /// stay reserved and `failed` is not reported: the bundle may be
     /// live, so a fresh send could fund a second commit.
     #[error("the commit {commit_txid} may have been broadcast: {errors:?}")]
     BroadcastUncertain {
+        transactions: SignedTransactions,
         commit_txid: String,
         errors: Vec<(String, String)>,
     },
@@ -75,10 +98,24 @@ pub enum BroadcastError {
         "the commit {commit_txid} is on the network but its reveal {reveal_txid} was not accepted: {errors:?}"
     )]
     RevealNotBroadcast {
+        transactions: SignedTransactions,
         commit_txid: String,
         reveal_txid: String,
         errors: Vec<(String, String)>,
     },
+}
+
+impl BroadcastError {
+    pub fn signed_transactions(&self) -> Option<&SignedTransactions> {
+        match self {
+            Self::RegistrationFailed { transactions, .. }
+            | Self::AllBroadcastersFailed { transactions, .. }
+            | Self::BroadcastRejected { transactions, .. }
+            | Self::BroadcastUncertain { transactions, .. }
+            | Self::RevealNotBroadcast { transactions, .. } => Some(transactions),
+            Self::Orchestrator(_) | Self::Setup(_) | Self::PairNotRegistered => None,
+        }
+    }
 }
 
 use crate::application::commit_funding::build_pair;
@@ -261,13 +298,6 @@ async fn register_with_retry(
     }
 }
 
-/// A bundle broadcast that did not fully land: the error to return, and whether the proposal
-/// may be reported `failed` — only when the commit is proven not to be live (#516).
-struct BundleFailure {
-    error: BroadcastError,
-    report_failed: bool,
-}
-
 /// Broadcasts the bundle (spec §8: Electrum first, node fallback; the first source that lands
 /// both wins) and settles the commit from the broadcasters' own answer (#516).
 async fn broadcast_bundle(
@@ -275,10 +305,14 @@ async fn broadcast_bundle(
     commit_funding: &dyn CommitFunding,
     commit_tx: &bitcoin::Transaction,
     reveal_tx: &bitcoin::Transaction,
-) -> Result<(), BundleFailure> {
-    let commit_hex = broadcast_tx::tx_to_hex(commit_tx);
-    let reveal_hex = broadcast_tx::tx_to_hex(reveal_tx);
-    let Err(failure) = broadcast_pair_with_fallback(broadcasters, &commit_hex, &reveal_hex).await
+) -> Result<(), BroadcastError> {
+    let transactions = SignedTransactions::new(commit_tx, reveal_tx);
+    let Err(failure) = broadcast_pair_with_fallback(
+        broadcasters,
+        &transactions.commit_tx_hex,
+        &transactions.reveal_tx_hex,
+    )
+    .await
     else {
         commit_funding.record_broadcast(commit_tx).await;
         commit_funding.record_broadcast(reveal_tx).await;
@@ -287,40 +321,45 @@ async fn broadcast_bundle(
 
     let commit_txid = commit_tx.compute_txid();
     let errors = failure.by_source();
-    let (error, report_failed) = match failure.outcome {
+    let error = match failure.outcome {
         TxOutcome::Accepted => {
             commit_funding.record_broadcast(commit_tx).await;
-            let error = BroadcastError::RevealNotBroadcast {
+
+            BroadcastError::RevealNotBroadcast {
+                transactions,
                 commit_txid: commit_txid.to_string(),
                 reveal_txid: reveal_tx.compute_txid().to_string(),
                 errors,
-            };
-            (error, false)
+            }
         }
         TxOutcome::Rejected => {
             commit_funding.release(commit_txid);
-            (BroadcastError::BroadcastRejected { errors }, true)
+
+            BroadcastError::BroadcastRejected {
+                transactions,
+                errors,
+            }
         }
         TxOutcome::NotDelivered => {
-            let error = BroadcastError::AllBroadcastersFailed {
-                commit_tx_hex: commit_hex,
-                reveal_tx_hex: reveal_hex,
+            commit_funding.track_unsettled(commit_tx);
+
+            BroadcastError::AllBroadcastersFailed {
+                transactions,
                 errors,
-            };
-            (error, false)
+            }
         }
         TxOutcome::Ambiguous => {
-            let error = BroadcastError::BroadcastUncertain {
+            commit_funding.track_unsettled(commit_tx);
+
+            BroadcastError::BroadcastUncertain {
+                transactions,
                 commit_txid: commit_txid.to_string(),
                 errors,
-            };
-            (error, false)
+            }
         }
     };
-    Err(BundleFailure {
-        error,
-        report_failed,
-    })
+
+    Err(error)
 }
 
 /// How a send takes its place on the proposal (#605).
@@ -459,9 +498,11 @@ pub async fn submit_commit_then_reveal(
                 SendMode::Claim => !matches!(e, BroadcastError::PairNotRegistered),
                 SendMode::AdditionalPair => matches!(e, BroadcastError::Orchestrator(_)),
             };
-            return Err(e);
+            return Err(BroadcastError::RegistrationFailed {
+                source: Box::new(e),
+                transactions: SignedTransactions::new(&commit_tx, &reveal_tx),
+            });
         }
-        report_failed = true;
 
         // Step 6: Broadcast — Electrum first, node fallback. From here the broadcasters' answer
         // settles the commit's reservation and whether `failed` may be reported (#516).
@@ -474,8 +515,8 @@ pub async fn submit_commit_then_reveal(
         )
         .await
         {
-            report_failed = failure.report_failed;
-            return Err(failure.error);
+            report_failed = matches!(failure, BroadcastError::BroadcastRejected { .. });
+            return Err(failure);
         }
 
         if let Err(e) = report_with_retry(
@@ -650,9 +691,7 @@ pub async fn broadcast_manual(
         .map_err(BroadcastError::Setup)?;
     envelope_cache.evict(&payload);
 
-    broadcast_bundle(broadcasters, commit_funding, &commit_tx, &reveal_tx)
-        .await
-        .map_err(|failure| failure.error)?;
+    broadcast_bundle(broadcasters, commit_funding, &commit_tx, &reveal_tx).await?;
 
     Ok((
         commit_tx.compute_txid().to_string(),
@@ -1698,6 +1737,8 @@ mod tests {
             self.released.lock().unwrap().push(commit_txid);
         }
 
+        fn track_unsettled(&self, _commit: &bitcoin::Transaction) {}
+
         async fn record_broadcast(&self, tx: &bitcoin::Transaction) {
             self.recorded.lock().unwrap().push(tx.compute_txid());
         }
@@ -2391,7 +2432,8 @@ mod tests {
         .unwrap_err();
 
         assert!(
-            matches!(&err, BroadcastError::Setup(m) if m == "You already sent a commit and reveal for this proposal."),
+            matches!(&err, BroadcastError::RegistrationFailed { source, .. }
+                if matches!(source.as_ref(), BroadcastError::Setup(message) if message == "You already sent a commit and reveal for this proposal.")),
             "{err:?}"
         );
         assert!(
@@ -2509,7 +2551,10 @@ mod tests {
         .await
         .unwrap_err();
 
-        assert!(matches!(err, BroadcastError::Orchestrator(_)), "{err:?}");
+        assert!(
+            matches!(&err, BroadcastError::RegistrationFailed { source, .. } if matches!(source.as_ref(), BroadcastError::Orchestrator(_))),
+            "{err:?}"
+        );
         let registered = mock_client.registered.lock().unwrap().clone();
         let reports = mock_client.reports();
         assert_eq!(mock_client.reported_statuses(), vec!["failed"]);
@@ -2550,7 +2595,10 @@ mod tests {
         .await
         .unwrap_err();
 
-        assert!(matches!(err, BroadcastError::Orchestrator(_)), "{err:?}");
+        assert!(
+            matches!(&err, BroadcastError::RegistrationFailed { source, .. } if matches!(source.as_ref(), BroadcastError::Orchestrator(_))),
+            "{err:?}"
+        );
         assert!(mock_client.reported_statuses().is_empty());
     }
 
@@ -2584,7 +2632,10 @@ mod tests {
         .await
         .unwrap_err();
 
-        assert!(matches!(err, BroadcastError::PairNotRegistered), "{err:?}");
+        assert!(
+            matches!(&err, BroadcastError::RegistrationFailed { source, .. } if matches!(source.as_ref(), BroadcastError::PairNotRegistered)),
+            "{err:?}"
+        );
         assert_eq!(
             mock_client.reported_statuses(),
             vec!["commit_broadcasted"],
@@ -2726,10 +2777,7 @@ mod tests {
             ),
             (
                 MockBroadcaster::unreachable("node"),
-                |e| {
-                    matches!(e, BroadcastError::AllBroadcastersFailed { commit_tx_hex, reveal_tx_hex, .. }
-                        if !commit_tx_hex.is_empty() && !reveal_tx_hex.is_empty())
-                },
+                |error| matches!(error, BroadcastError::AllBroadcastersFailed { .. }),
                 kept(false),
             ),
             (
@@ -2746,7 +2794,17 @@ mod tests {
                 |e| matches!(e, BroadcastError::RevealNotBroadcast { .. }),
                 kept(true),
             ),
+            (
+                MockBroadcaster::landing_commit_then(
+                    "node",
+                    FailureKind::Ambiguous,
+                    "connection dropped after sending the reveal",
+                ),
+                |error| matches!(error, BroadcastError::RevealNotBroadcast { .. }),
+                kept(true),
+            ),
         ];
+
         for (broadcaster, expected_error, expected) in cases {
             let spy = SpyCommitFunding::new("ignored");
             let client = MockOrchestratorClientLargeAction::new();
@@ -2756,12 +2814,106 @@ mod tests {
                 .unwrap_err();
 
             assert!(expected_error(&error), "got: {error:?}");
+            let transactions = error.signed_transactions().unwrap();
+            let commit: bitcoin::Transaction =
+                bitcoin::consensus::encode::deserialize_hex(&transactions.commit_tx_hex).unwrap();
+            let reveal: bitcoin::Transaction =
+                bitcoin::consensus::encode::deserialize_hex(&transactions.reveal_tx_hex).unwrap();
+            assert_eq!(commit.compute_txid(), spy.built_txid());
+            assert_eq!(reveal.input[0].previous_output.txid, commit.compute_txid());
             let aftermath = Aftermath {
                 reported_failed: client.reported_statuses().iter().any(|s| s == "failed"),
                 released: spy.released() == vec![spy.built_txid()],
                 recorded_commit: spy.recorded() == vec![spy.built_txid()],
             };
             assert_eq!(aftermath, expected, "{error:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn absent_commit_returns_its_coin_after_an_unclear_or_undelivered_broadcast() {
+        use crate::application::commit_funding::{AdminWalletCommitFunding, PairPreview};
+        use crate::application::psbt_signer::MnemonicPsbtSigner;
+        use crate::application::tx_settle::{
+            tests::StubLookup, AbsenceTracker, AbsenceWindow, Lookup, TxLookup,
+        };
+        use crate::application::wallet_service::WalletService;
+        use crate::infrastructure::admin_wallet::load_admin_wallet;
+        use bdk_wallet::chain::BlockId;
+        use bdk_wallet::test_utils::{insert_checkpoint, receive_output_in_latest_block};
+        use bitcoin::{hashes::Hash, key::UntweakedKeypair, Amount, BlockHash};
+        use std::time::{Duration, Instant};
+
+        const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        const COIN: u64 = 100_000;
+        let rate = FeeRate::new(1_000, 1_000).unwrap();
+        let mut wallet = load_admin_wallet(MNEMONIC, Network::Regtest).unwrap();
+        insert_checkpoint(
+            &mut wallet,
+            BlockId {
+                height: 1_000,
+                hash: BlockHash::all_zeros(),
+            },
+        );
+        receive_output_in_latest_block(&mut wallet, Amount::from_sat(COIN));
+        let service = Arc::new(WalletService::with_signer(
+            wallet,
+            Arc::new(MnemonicPsbtSigner::new()),
+            Default::default(),
+        ));
+        let keypair = UntweakedKeypair::new(SECP256K1, &mut bitcoin::key::rand::thread_rng());
+        let lookups: Vec<Arc<dyn TxLookup>> = vec![Arc::new(StubLookup::always(Lookup::NotFound))];
+        let mut tracker = AbsenceTracker::new(AbsenceWindow::DEFAULT);
+
+        for broadcaster in [
+            MockBroadcaster::ambiguous("node"),
+            MockBroadcaster::unreachable("node"),
+        ] {
+            let reveal = broadcast_tx::Reveal::new(
+                &keypair,
+                &[0x61; 128],
+                Network::Regtest,
+                &action_codec::encode_hex(&Action::Defcon1).unwrap(),
+                MagicBytes::new(*b"ALPN"),
+                service.preview_change_script().await,
+            )
+            .unwrap();
+            let amount = reveal.commit_amount(rate).unwrap();
+            let address = &reveal.commit_address;
+            let fee = service
+                .preview_commit_fee(address, amount, rate)
+                .await
+                .unwrap();
+            let funding = AdminWalletCommitFunding {
+                wallet_service: Arc::clone(&service),
+                preview: PairPreview::new(address, amount, Some(fee), rate, Network::Regtest, None)
+                    .unwrap(),
+                device: None,
+            };
+            let (commit, _) = service
+                .build_and_sign_tx(address.clone(), amount, rate, fee)
+                .await
+                .unwrap();
+            let signed = reveal.sign(&keypair, &commit).unwrap();
+            assert!(
+                broadcast_bundle(&[Arc::new(broadcaster)], &funding, &commit, &signed)
+                    .await
+                    .is_err()
+            );
+            assert!(service.has_unsettled());
+            assert_eq!(service.get_balance().await.unwrap().reserved_sats, COIN);
+            let start = Instant::now();
+
+            for seconds in [0, 300, 600] {
+                service
+                    .settle_unsettled(&lookups, &mut tracker, start + Duration::from_secs(seconds))
+                    .await;
+            }
+
+            assert!(!service.has_unsettled());
+            let balance = service.get_balance().await.unwrap();
+            assert_eq!(balance.reserved_sats, 0);
+            assert_eq!(balance.confirmed_sats, COIN);
         }
     }
 
@@ -2952,7 +3104,7 @@ mod tests {
         let result = submit_through_probe(&client, &events, &spy).await;
 
         assert!(
-            matches!(result, Err(BroadcastError::Orchestrator(_))),
+            matches!(&result, Err(BroadcastError::RegistrationFailed { source, .. }) if matches!(source.as_ref(), BroadcastError::Orchestrator(_))),
             "{result:?}"
         );
         assert!(

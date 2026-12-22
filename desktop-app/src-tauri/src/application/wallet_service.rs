@@ -165,7 +165,7 @@ pub struct WalletService {
     reserved: std::sync::Mutex<
         std::collections::HashMap<bdk_wallet::bitcoin::OutPoint, bdk_wallet::bitcoin::Txid>,
     >,
-    /// Single txs (sends, fee bumps) whose broadcast got no definitive answer (#516): their
+    /// Sends, fee bumps and commits awaiting a definitive answer (#516). Their
     /// inputs stay reserved until the settle rule finds them (recorded) or proves them gone
     /// (released) — see [`Self::settle_unsettled`].
     unsettled: std::sync::Mutex<
@@ -669,7 +669,12 @@ impl WalletService {
         self.unsettled.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Whether a send or fee bump still waits for [`Self::settle_unsettled`].
+    pub(crate) fn track_unsettled(&self, transaction: &bitcoin::Transaction) {
+        self.unsettled_txs()
+            .insert(transaction.compute_txid(), transaction.clone());
+    }
+
+    /// Whether a transaction still waits for [`Self::settle_unsettled`].
     pub fn has_unsettled(&self) -> bool {
         !self.unsettled_txs().is_empty()
     }
@@ -691,7 +696,7 @@ impl WalletService {
             let txid = tx.compute_txid();
             let presence = look_up(lookups, &TrackedTx::of(&tx)).await;
             match tracker.observe(txid, presence, now) {
-                Verdict::Found { .. } => {
+                Verdict::Found => {
                     tracing::info!(%txid, "unsettled tx found on the network; recorded");
                     tracker.forget(&txid);
                     self.record_broadcast(&tx).await;
@@ -751,7 +756,7 @@ impl WalletService {
                     }
                     // A single tx is never `Accepted` on failure; `Ambiguous` may be live.
                     TxOutcome::Accepted | TxOutcome::Ambiguous => {
-                        self.unsettled_txs().insert(tx.compute_txid(), tx.clone());
+                        self.track_unsettled(tx);
                     }
                 }
                 Err(failure)
@@ -805,7 +810,7 @@ impl WalletService {
             )
             .ok_or_else(|| {
                 AdminWalletError::WalletCreation(
-                    "Insufficient funds for a commit with the requested fee and no dust change"
+                    "Not enough for the fee and change. Add funds or choose another fee rate."
                         .into(),
                 )
             })?;

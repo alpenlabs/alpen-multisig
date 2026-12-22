@@ -48,8 +48,8 @@ export type BroadcastErrorCode =
 	| 'unknown_error'
 
 /**
- * `await-network`: the commit is, or may be, on the network (#516). Nothing to do but let the
- * proposal update once the network has seen it — a fresh send could fund a second commit.
+ * `await-network`: the commit is, or may be, on the network. Offer the signed transactions
+ * for manual submission without starting another send.
  */
 export type BroadcastRecovery = 'retry' | 'reconnect-device' | 're-auth' | 'manual-broadcast' | 'await-network'
 

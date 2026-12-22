@@ -133,8 +133,6 @@ export function getAdminWalletSyncStatus(): Promise<ApiResult<SyncStatusDto>> {
 	return tauriCall<SyncStatusDto>('admin_wallet_sync_status', {})
 }
 
-// Phase 5 (PRD §4.3.3): how an unconfirmed transaction's fee can be bumped.
-
 // Phase 5 (PRD §4.3.3): one unconfirmed transaction sent from the Admin Wallet.
 export type UnconfirmedTxDto = {
 	txid: string

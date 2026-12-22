@@ -13,7 +13,7 @@ const preview = {
 
 for (const [bundle, expected] of [
 	[preview, '385 sats'],
-	[{ ...preview, commitFeeSats: null }, 'Insufficient funds'],
+	[{ ...preview, commitFeeSats: null }, 'Not enough for the fee and change. Add funds or choose another fee rate.'],
 	[{ ...preview, feeRateSatPerKvb: 1_000 }, 'Updating…'],
 ] as const) {
 	const html = renderToStaticMarkup(

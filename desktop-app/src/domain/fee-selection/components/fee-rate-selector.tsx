@@ -14,7 +14,7 @@ import {
 	SlidersIcon,
 } from '@/assets/icons'
 import type { IconProps } from '@/assets/icons'
-import { FEE_RATE_STEP_SAT_PER_KVB, clampCustomRate, SAT_PER_VB_TO_KVB } from '../model/fee-rate'
+import { FEE_RATE_STEP_SAT_PER_KVB, clampCustomRate, formatSatPerVb, parseSatPerVb } from '../model/fee-rate'
 import type { FeePresetKey, FeeSelection } from '../model/fee-rate'
 
 type Props = {
@@ -30,21 +30,6 @@ const PRESET_OPTIONS: { key: FeePresetKey; label: string; Icon: ComponentType<Ic
 	{ key: 'medium', label: 'Medium', Icon: GaugeIcon },
 	{ key: 'fast', label: 'Fast', Icon: BoltIcon },
 ]
-
-// Keep the full sat/kvB precision when a custom rate is between preset steps.
-function formatSatPerVb(satPerKvb: number): string {
-	return (satPerKvb / SAT_PER_VB_TO_KVB).toFixed(3).replace(/0{1,2}$/, '')
-}
-
-function parseSatPerVb(input: string): number | null {
-	const rate = Number(input)
-	if (!Number.isFinite(rate) || rate <= 0) return null
-
-	// Compare in sat/vB to avoid rounding an exact decimal up by a floating-point error.
-	const rounded = Math.round(rate * SAT_PER_VB_TO_KVB)
-
-	return rounded / SAT_PER_VB_TO_KVB < rate ? rounded + 1 : rounded
-}
 
 function ActiveCheckBadge() {
 	return (
@@ -229,7 +214,7 @@ export function FeeRateSelector({ preview, presets, selection, onSelectPreset, o
 						{!current
 							? 'Updating…'
 							: preview.commitFeeSats === null
-								? 'Insufficient funds'
+								? 'Not enough for the fee and change. Add funds or choose another fee rate.'
 								: `${(preview.commitFeeSats + preview.revealFeeSats).toLocaleString()} sats`}
 					</span>
 				</button>

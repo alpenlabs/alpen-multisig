@@ -83,7 +83,7 @@ npm run test:e2e:proposal-co-sign-mnemonic # second signer (cosign mnemonic, sam
 npm run test:e2e:proposal-broadcast-quorum # broadcast first quorum-ready proposal (manual step 3)
 npm run test:e2e:defcon-1-create    # Security Council session: Defcon 1 form, five signing lines, type-to-confirm gate
 npm run test:e2e:admin-wallet-panel # admin wallet panel lifecycle (fund, sync, unconfirmed balance)
-npm run test:e2e:fee-bump           # fee-bump flow (PRD §4.3.3) — RBF on unconfirmed send
+npm run test:e2e:fee-bump           # wallet funding and confirmed balance
 ```
 
 Skip the automatic Tauri build (if you already ran `npm run tauri build -- --debug --no-bundle`):
@@ -133,7 +133,7 @@ Full wallet panel lifecycle: login → open wallet panel → fund receive addres
 
 ### [`test/specs/fee-bump.e2e.js`](test/specs/fee-bump.e2e.js)
 
-Fee-bump flow for PRD §4.3.3: login → fund wallet → send unconfirmed BTC → verify transaction appears in "Pending transactions" → click "Bump fee" → enter new fee rate → confirm → verify success with new txid (RBF replacement) → mine → confirm. Validates the RBF path for plain wallet sends. The CPFP path for governance commits requires a pending governance broadcast and is not covered by this automated spec.
+Opens the Admin Wallet, funds the receive address, mines two blocks, and checks that the confirmed balance increased.
 
 Selectors use `data-testid` attributes on the React side (`e2e-*`).
 
