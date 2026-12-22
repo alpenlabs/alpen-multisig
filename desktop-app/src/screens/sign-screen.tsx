@@ -1,12 +1,13 @@
+import { useAsm } from '@/hooks/use-asm'
+import { asmAdmin } from '@/api/asm-admin'
+import { deriveProposalActions } from '@/domain/proposal-detail/model/derive-proposal-actions'
 import { useEffect, useMemo, useState } from 'react'
 import { PendingExpiryCountdown } from '@/components/pending-expiry-countdown'
 import { Navigate, useNavigate, useParams } from 'react-router-dom'
-import { authorityFromRole, orchestratorAuthGetSession, getOrchestratorBaseUrl } from '@/api/orchestrator-auth'
+import { authorityFromRole } from '@/api/orchestrator-auth'
 import { authorityLabelForRole } from '@/lib/authority-label'
 import { multisigUpdateTargetAuthority } from '@/lib/multisig-update-target'
 import { inferProposalTypeLabel } from '@/lib/proposal-type-label'
-import { buildProposalTitle } from '@/lib/proposal-title'
-import { approveProposal, getProposalByActionId, type Proposal } from '@/api/proposals'
 import { computeSighash, decodeActionHex, type DecodedAction } from '@/api/signing'
 import { ShieldAccentIcon } from '@/assets/icons'
 import { assertWalletPubkeyBinding } from '@/domain/sign-proposal/wallet-binding'
@@ -27,58 +28,38 @@ import { useSessionAdminId } from '@/domain/admin-wallet/hooks/use-session-admin
 export function SignScreen() {
 	const navigate = useNavigate()
 	const { actionId } = useParams<{ actionId: string }>()
-	const {
-		wallet,
-		adapter,
-		selectedRole,
-		sessionTimeLabel,
-		sessionWarning,
-		disconnectSession,
-		ensureOrchestratorSession,
-	} = useSession()
+	const { wallet, adapter, selectedRole, sessionTimeLabel, sessionWarning, disconnectSession } = useSession()
 	const panel = useWalletPanelData()
 	const adminId = useSessionAdminId(wallet)
 	const [isSigning, setIsSigning] = useState(false)
-	const [isLoading, setIsLoading] = useState(true)
-	const [proposal, setProposal] = useState<Proposal | null>(null)
+	const { authority, overview, proposals, signerPubkey, refresh, notice } = useAsm()
+	const proposal = proposals.find((bundle) => bundle.bundleId === actionId) ?? null
+	const isLoading = !overview
 	const [sighashHex, setSighashHex] = useState('')
 	const [loadError, setLoadError] = useState<string | null>(null)
 	const [signError, setSignError] = useState<string | null>(null)
 	const [signResult, setSignResult] = useState<SignSighashResult | null>(null)
-	const [signerPubkey, setSignerPubkey] = useState<string | null>(null)
+
 	const [decodedAction, setDecodedAction] = useState<DecodedAction | null>(null)
 	const [showQuorumPrompt, setShowQuorumPrompt] = useState(false)
 
 	const authorityLabel = authorityLabelForRole(selectedRole)
 
-	const signerAlreadySigned =
-		proposal !== null &&
-		signerPubkey !== null &&
-		proposal.signatures.some((signature) => signature.signerPubkey.toLowerCase() === signerPubkey.toLowerCase())
-	const canSign = proposal?.status === 'pending' && !signerAlreadySigned
+	const { alreadySigned: signerAlreadySigned, canSign } = proposal
+		? deriveProposalActions(proposal, signerPubkey)
+		: { alreadySigned: false, canSign: false }
 	const proposalTypeLabel = useMemo(() => {
 		if (proposal === null) return 'Proposal update'
 		return inferProposalTypeLabel(proposal)
 	}, [proposal])
 
-	const proposalTitle = useMemo(() => {
-		if (proposal === null) {
-			return 'Proposal'
-		}
-		return buildProposalTitle(proposal)
-	}, [proposal])
-
-	const decodedActionHex = useMemo(() => {
-		if (proposal === null) {
-			return ''
-		}
-		return proposal.actionHex.startsWith('0x') ? proposal.actionHex.slice(2) : proposal.actionHex
-	}, [proposal])
-
-	const { message: deviceMessage, messageHash: deviceMessageHash } = useDeviceSigningMessage(
-		proposal?.seqNo ?? null,
-		decodedActionHex || null,
-	)
+	const proposalTitle = proposal?.title ?? 'Proposal'
+	const decodedActionHex = proposal?.actionHex ?? ''
+	const {
+		message: deviceMessage,
+		messageHash: deviceMessageHash,
+		error: messageError,
+	} = useDeviceSigningMessage(proposal?.seqNo ?? null, decodedActionHex || null)
 	// Despite its name, useCurrentThreshold reads the TARGET's threshold, not the signing
 	// threshold — its only consumer compares it to action.newThreshold (multisig-update-changes.ts).
 	// For a council rotation the target authority (action.role) differs from the signing role, so
@@ -96,107 +77,41 @@ export function SignScreen() {
 
 	useEffect(() => {
 		let mounted = true
-
-		async function loadProposal() {
-			if (actionId === undefined) {
-				setLoadError('Missing proposal id in route.')
-				setIsLoading(false)
-				return
-			}
-
-			setIsLoading(true)
-			setLoadError(null)
-			setSignError(null)
-			setSignResult(null)
-
-			try {
-				await ensureOrchestratorSession()
-				const currentSession = await orchestratorAuthGetSession()
-				if (!currentSession.ok) {
-					throw new Error(currentSession.error)
-				}
-				setSignerPubkey(currentSession.data?.signerPubkey ?? null)
-
-				const proposalResult = await getProposalByActionId({
-					baseUrl: getOrchestratorBaseUrl(),
-					actionId,
-				})
-				if (!proposalResult.ok) {
-					throw new Error(proposalResult.error)
-				}
-
-				const nextProposal = proposalResult.data
-				if (nextProposal.authority !== authorityFromRole(selectedRole)) {
-					setLoadError(
-						'This proposal belongs to a different authority than your current role. Go back and select the correct role.',
-					)
-					setIsLoading(false)
+		setSighashHex('')
+		setLoadError(null)
+		setDecodedAction(null)
+		if (!decodedActionHex || !proposal?.seqNo) return
+		void Promise.all([computeSighash(proposal.seqNo, decodedActionHex), decodeActionHex(decodedActionHex)]).then(
+			([digest, action]) => {
+				if (!mounted) return
+				if (!digest.ok) {
+					setLoadError(digest.error)
 					return
 				}
-
-				// A cancel is signed only on its cancel screen, which checks its bytes against the proposal it cancels.
-				if (nextProposal.targetActionId !== null) {
-					setLoadError('This is a cancel proposal. Sign it from the cancel screen of the proposal it cancels.')
-					setIsLoading(false)
-					return
-				}
-
-				const sighashResult = await computeSighash(nextProposal.seqNo, nextProposal.actionHex)
-				if (!sighashResult.ok) {
-					throw new Error(sighashResult.error)
-				}
-
-				if (!mounted) {
-					return
-				}
-
-				setProposal(nextProposal)
-				setSighashHex(sighashResult.data.sighashHex)
-
-				const decodedResult = await decodeActionHex(nextProposal.actionHex)
-				setDecodedAction(
-					decodedResult.ok
-						? decodedResult.data
-						: { kind: 'unknown', rawHex: nextProposal.actionHex.replace(/^0x/i, '') },
-				)
-			} catch (error) {
-				if (!mounted) {
-					return
-				}
-				setLoadError(String(error))
-			} finally {
-				if (mounted) {
-					setIsLoading(false)
-				}
-			}
-		}
-
-		void loadProposal()
-
+				setSighashHex(digest.data.sighashHex)
+				setDecodedAction(action.ok ? action.data : { kind: 'unknown', rawHex: decodedActionHex })
+			},
+		)
 		return () => {
 			mounted = false
 		}
-	}, [actionId, ensureOrchestratorSession, selectedRole])
+	}, [decodedActionHex, proposal?.seqNo])
 
 	async function handleBack() {
 		await disconnectSession()
 	}
 
 	async function handleSignWithHw() {
-		if (!canSign) {
+		if (!proposal || !signerPubkey || !canSign) {
 			setSignError(
 				signerAlreadySigned
 					? 'You already signed this proposal. Additional signatures from the same signer are not allowed.'
-					: 'This proposal is no longer pending and cannot be signed.',
+					: 'This proposal is no longer open and cannot be signed.',
 			)
 			return
 		}
-		if (sighashHex.length === 0) {
+		if (!deviceMessage || sighashHex.length === 0) {
 			setSignError('Sighash is not available yet. Please retry loading this proposal.')
-			return
-		}
-		if (signerPubkey === null) {
-			setSignError('No authenticated signer in session. Re-authenticate and try again.')
 			return
 		}
 		setIsSigning(true)
@@ -208,30 +123,30 @@ export function SignScreen() {
 				actionHex: decodedActionHex,
 			})
 			assertWalletPubkeyBinding(signerPubkey, signed.publicKeyHex)
-			const approved = await approveProposal({
-				baseUrl: getOrchestratorBaseUrl(),
-				actionId: proposal.actionId,
+			const approved = await asmAdmin('asm_admin_sign', {
+				authority,
+				bundleId: proposal.bundleId,
 				signerPubkey,
 				signatureHex: signed.signatureHex,
 			})
-			if (!approved.ok) {
-				throw new Error(approved.error)
-			}
+			if (!approved.ok) throw new Error(approved.error)
 			setSignResult(signed)
-			const quorumReached =
-				approved.data.status === 'approved' || approved.data.signatures.length >= approved.data.requiredSignatures
-			if (quorumReached) {
+			const updated = await refresh()
+			if (updated?.bundles.find((bundle) => bundle.bundleId === proposal.bundleId)?.status === 'approved') {
 				setShowQuorumPrompt(true)
 			} else {
 				navigate('/proposals')
 			}
 		} catch (e) {
 			setSignError(String(e))
+			void refresh()
 		} finally {
 			setIsSigning(false)
 		}
 	}
 
+	if (proposal?.target) return <Navigate to={'/proposals/' + actionId + '/cancel/sign'} replace />
+	if (!isLoading && !proposal) return <Navigate to="/proposals" replace />
 	if (wallet === null) {
 		return <Navigate to="/" replace />
 	}
@@ -258,6 +173,7 @@ export function SignScreen() {
 		>
 			<div className="mx-auto w-full max-w-190">
 				<Breadcrumbs />
+				{notice}
 
 				<h1 className="m-0 mt-3 font-display text-[44px] leading-[1.05] tracking-[-0.01em] text-[#0a0a0a]">
 					Sign proposal
@@ -270,9 +186,9 @@ export function SignScreen() {
 					</div>
 				) : null}
 
-				{loadError ? (
+				{loadError || messageError ? (
 					<div className="mt-5 rounded-xl border border-danger-border bg-danger-surface px-4 py-3">
-						<p className="m-0 text-body text-danger-deep">{loadError}</p>
+						<p className="m-0 text-body text-danger-deep">{loadError || messageError}</p>
 						<button
 							type="button"
 							className="mt-3 inline-flex items-center rounded-md border border-danger-deep bg-white px-3 py-1.5 text-label font-medium text-danger-deep transition hover:bg-danger-surface"
@@ -283,15 +199,15 @@ export function SignScreen() {
 					</div>
 				) : null}
 
-				{!isLoading && proposal !== null && proposal.status !== 'pending' ? (
+				{!isLoading && proposal !== null && proposal.status !== 'pending' && proposal.status !== 'approved' ? (
 					<div className="mt-5 rounded-xl border border-danger-border bg-danger-surface px-4 py-3">
 						<p className="m-0 text-body font-medium text-danger-deep">
-							This proposal is no longer pending and cannot be signed.
+							This proposal is no longer open and cannot be signed.
 						</p>
 					</div>
 				) : null}
 
-				{!isLoading && signerAlreadySigned ? (
+				{!isLoading && !signResult && signerAlreadySigned ? (
 					<div className="mt-5 rounded-xl border border-accent-border bg-highlight-surface px-4 py-3">
 						<p className="m-0 text-body font-medium text-emphasis">
 							You already signed this proposal. Additional signatures from the same signer are not allowed.
@@ -299,9 +215,12 @@ export function SignScreen() {
 					</div>
 				) : null}
 
-				{!isLoading && proposal !== null && proposal.status === 'pending' && (
+				{!isLoading && proposal !== null && (proposal.status === 'pending' || proposal.status === 'approved') && (
 					<div className="mt-4 rounded-xl border border-accent-border bg-highlight-surface px-4 py-2.5">
-						<PendingExpiryCountdown createdAtMs={proposal.createdAtMs} expiresAtMs={proposal.expiresAtMs} />
+						<PendingExpiryCountdown
+							createdAtMs={proposal.createdAtUnixSeconds * 1000}
+							expiresAtMs={proposal.expiresAtUnixSeconds * 1000}
+						/>
 					</div>
 				)}
 
@@ -343,7 +262,7 @@ export function SignScreen() {
 					</div>
 				)}
 
-				{!isLoading && proposal !== null && loadError === null ? (
+				{!isLoading && proposal !== null && (canSign || signResult) && !messageError && loadError === null ? (
 					<div className="mt-5">
 						<SignProposalView
 							authorityLabel={authorityLabel}
@@ -355,7 +274,7 @@ export function SignScreen() {
 							deviceDisplay={deviceDisplay}
 							signingMessage={signingMessageSection(deviceDisplay, deviceMessage)}
 							signResult={signResult}
-							isSigning={isSigning}
+							isSigning={isSigning || !sighashHex || !deviceMessage}
 							error={signError}
 							walletVendor={adapter.vendor}
 							onSign={() => void handleSignWithHw()}

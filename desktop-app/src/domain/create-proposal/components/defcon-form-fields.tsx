@@ -11,9 +11,9 @@ import type { CreateProposalFormValues } from '../model/create-proposal.schema'
 import { fieldErrorClass, monoInputDangerClass } from '../model/create-proposal-form-styles'
 
 /** `seqNo` is a free-text field; the signing message can only be resolved for a real number. */
-function parseSeqNo(raw: string | undefined): number | null {
+function parseSeqNo(raw: string | undefined): string | null {
 	const trimmed = (raw ?? '').trim()
-	return /^\d+$/.test(trimmed) ? Number(trimmed) : null
+	return /^\d+$/.test(trimmed) ? trimmed : null
 }
 
 /**
@@ -42,7 +42,7 @@ export function DefconFormFields({ level }: { level: DefconLevel }) {
 	const seqNo = parseSeqNo(useWatch({ control, name: 'seqNo' }))
 	// Rendered, never written: the four canonical lines come from the same Rust renderer the
 	// device signs over, so they cannot drift from what the signer is about to confirm.
-	const { message } = useDeviceSigningMessage(seqNo, actionHex)
+	const { message, error: messageError } = useDeviceSigningMessage(seqNo, actionHex)
 
 	// The resolved message is a form value, so "the signer can see what they are signing" is
 	// part of the same validity the CTAs already gate on rather than a second, separate switch.
@@ -66,7 +66,7 @@ export function DefconFormFields({ level }: { level: DefconLevel }) {
 				<SigningMessagePanel
 					message={message}
 					placeholder={placeholder}
-					error={actionHexError === null ? null : SIGNING_MESSAGE_UNRESOLVED}
+					error={actionHexError === null ? (messageError ?? null) : SIGNING_MESSAGE_UNRESOLVED}
 					testId={`${testIdPrefix}-signing-message`}
 					labelId={messageLabelId}
 				/>

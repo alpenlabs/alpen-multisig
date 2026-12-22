@@ -1,9 +1,11 @@
-import type { Proposal } from '@/api/proposals'
+import type { AsmBundle as Proposal } from '@/types/asm-admin'
 import type { DecodedProposalData } from '@/domain/proposal-detail/hooks/use-decoded-proposal'
 import { SignerSetChangeTable } from '@/domain/signer-set-change/components/signer-set-change-table'
 import { SafeHarborChangeTable } from '@/domain/safe-harbor-change/components/safe-harbor-change-table'
 import { authorityDisplayName } from '@/lib/authority-label'
-import { buildProposalTitle } from '@/lib/proposal-title'
+import { useState, useEffect } from 'react'
+import { decodeActionHex, type DecodedAction } from '@/api/signing'
+import { ActionDetails } from '@/domain/sign-proposal/components/sign-proposal-view'
 
 type Props = {
 	proposal: Proposal
@@ -37,7 +39,7 @@ export function CancelTargetSummary({ proposal, decodedData }: Props) {
 				{/* `changeLabel` only ever resolves for a multisig update, so without the fallback the card
 				    headed "Proposal being cancelled" identified a Defcon 3 as a bare `Proposal #N` — on the
 				    one screen where a council signer decides whether to cancel the sweep of the bridge. */}
-				<p className="m-0 text-body-lg font-medium text-[#0a0a0a]">{changeLabel ?? buildProposalTitle(proposal)}</p>
+				<p className="m-0 text-body-lg font-medium text-[#0a0a0a]">{changeLabel ?? proposal.title}</p>
 				<p className="m-0 text-label text-[#6b7280]">
 					#{proposal.seqNo} · {authorityDisplayName(proposal.authority)}
 				</p>
@@ -60,6 +62,25 @@ export function CancelTargetSummary({ proposal, decodedData }: Props) {
 					<SafeHarborChangeTable change={decodedData.safeHarborChange} />
 				</div>
 			)}
+		</div>
+	)
+}
+
+export function EmbeddedTarget({ actionHex, updateId }: { actionHex: string; updateId: number }) {
+	const [action, setAction] = useState<DecodedAction | null>(null)
+	useEffect(() => {
+		let live = true
+		void decodeActionHex(actionHex).then((result) => {
+			if (live) setAction(result.ok ? result.data : { kind: 'unknown', rawHex: actionHex })
+		})
+		return () => {
+			live = false
+		}
+	}, [actionHex])
+	return (
+		<div className="rounded-xl border border-[#e5e7eb] bg-white p-5 shadow-sm">
+			<p className="m-0 text-body font-medium">Proposal being cancelled · Queue update ID {updateId}</p>
+			<ActionDetails decodedAction={action} currentThreshold={null} signingMessage={null} />
 		</div>
 	)
 }

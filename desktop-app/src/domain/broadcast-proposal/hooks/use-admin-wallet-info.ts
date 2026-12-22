@@ -29,12 +29,11 @@ type UseAdminWalletInfoReturn = {
 	refresh: () => void
 }
 
-export function useAdminWalletInfo(sessionReady: boolean): UseAdminWalletInfoReturn {
+export function useAdminWalletInfo(): UseAdminWalletInfoReturn {
 	const [adminWalletInfo, setAdminWalletInfo] = useState<AdminWalletInfoView | null | undefined>(null)
 	const [tick, setTick] = useState(0)
 
 	useEffect(() => {
-		if (!sessionReady) return
 		let cancelled = false
 
 		const fetchInfo = () => {
@@ -56,7 +55,7 @@ export function useAdminWalletInfo(sessionReady: boolean): UseAdminWalletInfoRet
 			cancelled = true
 			clearInterval(interval)
 		}
-	}, [sessionReady, tick])
+	}, [tick])
 
 	const refresh = useCallback(() => setTick((t) => t + 1), [])
 

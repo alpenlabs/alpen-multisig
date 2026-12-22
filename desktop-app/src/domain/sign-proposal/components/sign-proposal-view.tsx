@@ -284,19 +284,11 @@ export function SignProposalView({
 				</p>
 			</div>
 
-			{decodedAction === null ? null : decodedAction.kind === 'multisig_update' ? (
-				<MultisigUpdateDetails action={decodedAction} currentThreshold={currentThreshold} />
-			) : decodedAction.kind === 'vk_update' ? (
-				<VkUpdateDetails action={decodedAction} />
-			) : decodedAction.kind === 'safe_harbor_address_update' ? (
-				<SafeHarborAddressDetails action={decodedAction} signingMessage={signingMessage} />
-			) : defconLevel !== null ? (
-				<DefconDetails level={defconLevel} />
-			) : decodedAction.kind === 'cancel' ? (
-				<CancelActionDetails action={decodedAction} />
-			) : decodedAction.kind === 'unknown' ? (
-				<UnknownActionDetails rawHex={decodedAction.rawHex} />
-			) : null}
+			<ActionDetails
+				decodedAction={decodedAction}
+				currentThreshold={currentThreshold}
+				signingMessage={signingMessage}
+			/>
 
 			<div className="mt-4 rounded-lg border border-[#e5e7eb] bg-bg-surface p-3.5">
 				<div className="flex items-start gap-2.5">
@@ -310,6 +302,15 @@ export function SignProposalView({
 						<p className="m-0 mt-1 text-label text-[#6b7280]">Review the action details above before approving.</p>
 					</div>
 				</div>
+				{signingMessage && decodedAction?.kind !== 'safe_harbor_address_update' && (
+					<SigningMessagePanel
+						message={signingMessage}
+						placeholder=""
+						error={null}
+						testId="e2e-signing-message"
+						labelId="signing-message"
+					/>
+				)}
 				{deviceDisplay.kind !== 'none' && (
 					<div className="mt-3">
 						<DeviceSigningHint display={deviceDisplay} />
@@ -327,7 +328,7 @@ export function SignProposalView({
 							: 'border-[#0a0a0a] bg-[#0a0a0a] hover:bg-[#232323]'
 					}`}
 					onClick={onSign}
-					disabled={isSigning}
+					disabled={isSigning || !!signResult}
 				>
 					<PencilWhiteIcon width={14} height={14} />
 					{isSigning ? `Waiting for ${label}...` : `Sign with ${label}`}
@@ -351,5 +352,30 @@ export function SignProposalView({
 				</div>
 			) : null}
 		</section>
+	)
+}
+
+export function ActionDetails({
+	decodedAction,
+	currentThreshold,
+	signingMessage,
+}: Pick<SignProposalViewProps, 'decodedAction' | 'currentThreshold' | 'signingMessage'>) {
+	const defconLevel = defconLevelOf(decodedAction?.kind)
+	return (
+		<>
+			{decodedAction === null ? null : decodedAction.kind === 'multisig_update' ? (
+				<MultisigUpdateDetails action={decodedAction} currentThreshold={currentThreshold} />
+			) : decodedAction.kind === 'vk_update' ? (
+				<VkUpdateDetails action={decodedAction} />
+			) : decodedAction.kind === 'safe_harbor_address_update' ? (
+				<SafeHarborAddressDetails action={decodedAction} signingMessage={signingMessage} />
+			) : defconLevel !== null ? (
+				<DefconDetails level={defconLevel} />
+			) : decodedAction.kind === 'cancel' ? (
+				<CancelActionDetails action={decodedAction} />
+			) : decodedAction.kind === 'unknown' ? (
+				<UnknownActionDetails rawHex={decodedAction.rawHex} />
+			) : null}
+		</>
 	)
 }

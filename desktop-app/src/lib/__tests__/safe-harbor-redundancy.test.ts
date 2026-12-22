@@ -7,11 +7,11 @@ import {
 
 function proposal(overrides: Partial<HarborActivationCandidate> = {}): HarborActivationCandidate {
 	return {
-		actionId: 'a',
+		bundleId: 'a',
 		actionType: 'defcon_1',
 		status: 'enacted',
 		activationHeight: 100,
-		seqNo: 1,
+		seqNo: '1',
 		...overrides,
 	}
 }
@@ -23,8 +23,8 @@ function proposal(overrides: Partial<HarborActivationCandidate> = {}): HarborAct
 // redundant proposal unbadged. The activation height is what tells the truth.
 {
 	const redundant = changedNothingActionIds([
-		proposal({ actionId: 'd3', seqNo: 5, activationHeight: 120, actionType: 'defcon_3' }),
-		proposal({ actionId: 'd1', seqNo: 6, activationHeight: 118, actionType: 'defcon_1' }),
+		proposal({ bundleId: 'd3', seqNo: '5', activationHeight: 120, actionType: 'defcon_3' }),
+		proposal({ bundleId: 'd1', seqNo: '6', activationHeight: 118, actionType: 'defcon_1' }),
 	])
 	assert.ok(redundant.has('d3'), 'the Defcon 3 matured after the harbor was already up')
 	assert.ok(!redundant.has('d1'), 'the Defcon 1 activated it, despite the higher sequence number')
@@ -37,10 +37,10 @@ function proposal(overrides: Partial<HarborActivationCandidate> = {}): HarborAct
 // height is its reveal block, and the ASM accepts at the reveal.
 {
 	const redundant = changedNothingActionIds([
-		proposal({ actionId: 'c', seqNo: 4, activationHeight: 140 }),
-		proposal({ actionId: 'a', seqNo: 1, activationHeight: 110 }),
-		proposal({ actionId: 'b', seqNo: 2, activationHeight: 120, status: 'superseded' }),
-		proposal({ actionId: 'd', seqNo: 3, activationHeight: 130 }),
+		proposal({ bundleId: 'c', seqNo: '4', activationHeight: 140 }),
+		proposal({ bundleId: 'a', seqNo: '1', activationHeight: 110 }),
+		proposal({ bundleId: 'b', seqNo: '2', activationHeight: 120, status: 'superseded' }),
+		proposal({ bundleId: 'd', seqNo: '3', activationHeight: 130 }),
 	])
 	assert.deepEqual([...redundant].sort(), ['c', 'd'], 'every enactment after the first is redundant')
 	assert.ok(!redundant.has('a'), 'the earliest activation height is the one that turned the harbor on')
@@ -51,8 +51,8 @@ function proposal(overrides: Partial<HarborActivationCandidate> = {}): HarborAct
 // Heights are non-null on purpose: with nulls this would pass for the wrong reason.
 assert.equal(
 	changedNothingActionIds([
-		proposal({ actionId: 'x', seqNo: 1, activationHeight: 100, actionType: 'vk_update' }),
-		proposal({ actionId: 'y', seqNo: 2, activationHeight: 105, actionType: 'vk_update' }),
+		proposal({ bundleId: 'x', seqNo: '1', activationHeight: 100, actionType: 'vk_update' }),
+		proposal({ bundleId: 'y', seqNo: '2', activationHeight: 105, actionType: 'vk_update' }),
 	]).size,
 	0,
 	'only harbor-activating actions are considered',
@@ -71,9 +71,9 @@ assert.equal(
 // fix is a backend that retries the height.
 {
 	const redundant = changedNothingActionIds([
-		proposal({ actionId: 'unknown-height', seqNo: 1, activationHeight: null }),
-		proposal({ actionId: 'first', seqNo: 2, activationHeight: 100 }),
-		proposal({ actionId: 'later', seqNo: 3, activationHeight: 105 }),
+		proposal({ bundleId: 'unknown-height', seqNo: '1', activationHeight: null }),
+		proposal({ bundleId: 'first', seqNo: '2', activationHeight: 100 }),
+		proposal({ bundleId: 'later', seqNo: '3', activationHeight: 105 }),
 	])
 	assert.deepEqual([...redundant], ['later'], 'the earliest KNOWN height is the activator')
 	assert.ok(!redundant.has('unknown-height'), 'a proposal with no height makes no claim either way')
@@ -86,8 +86,8 @@ assert.equal(
 // author who "fixes" this by falling back to the sequence number should go red here.
 assert.equal(
 	changedNothingActionIds([
-		proposal({ actionId: 'old-1', seqNo: 1, activationHeight: null }),
-		proposal({ actionId: 'old-2', seqNo: 2, activationHeight: null }),
+		proposal({ bundleId: 'old-1', seqNo: '1', activationHeight: null }),
+		proposal({ bundleId: 'old-2', seqNo: '2', activationHeight: null }),
 	]).size,
 	0,
 	'no evidence of which one activated the harbor means no claim about either',
@@ -99,14 +99,14 @@ assert.equal(
 // one is placed first here precisely to catch that.
 {
 	const redundant = changedNothingActionIds([
-		proposal({ actionId: 'later-seqno', seqNo: 9, activationHeight: 200 }),
-		proposal({ actionId: 'earlier-seqno', seqNo: 8, activationHeight: 200 }),
+		proposal({ bundleId: 'later-seqno', seqNo: '9', activationHeight: 200 }),
+		proposal({ bundleId: 'earlier-seqno', seqNo: '8', activationHeight: 200 }),
 	])
 	assert.deepEqual([...redundant], ['later-seqno'], 'at equal height the lower sequence number activated')
 }
 
 // ── A single enactment is the activation itself ─────────────────────────────
-assert.equal(changedNothingActionIds([proposal({ actionId: 'solo', seqNo: 7 })]).size, 0)
+assert.equal(changedNothingActionIds([proposal({ bundleId: 'solo', seqNo: '7' })]).size, 0)
 
 // ── Which superseded proposals the harbor swallowed ───────────────────────
 // The frozen-destination detail is only true of a rotation, and only while the harbor is up.

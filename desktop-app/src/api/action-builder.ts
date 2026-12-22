@@ -79,7 +79,3 @@ const DEFCON_BUILD_COMMAND: Record<DefconLevel, string> = {
 export function buildDefconActionHex(level: DefconLevel): Promise<ApiResult<BuildActionHexResponse>> {
 	return tauriCall(DEFCON_BUILD_COMMAND[level], {}, buildActionHexResponseSchema)
 }
-
-export function buildCancelActionHex(targetActionHex: string): Promise<ApiResult<BuildActionHexResponse>> {
-	return tauriCall('build_cancel_action_hex', { targetActionHex }, buildActionHexResponseSchema)
-}

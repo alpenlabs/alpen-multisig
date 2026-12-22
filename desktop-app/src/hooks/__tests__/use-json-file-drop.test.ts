@@ -1,4 +1,4 @@
-// use-json-file-drop — a bundle dropped on the manual proposal generator must load (#606).
+// use-json-file-drop — a bundle dropped on the import dialog must load (#606).
 //
 // HTML5 `drop` events never carry files in this app: WebKitGTK (Linux) does not deliver
 // dropped files to the DOM, and Windows blocks them while Tauri's native drag-drop is on.
@@ -13,7 +13,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
-const appRoot = path.join(here, '..', '..', '..', '..', '..')
+const appRoot = path.join(here, '..', '..', '..')
 
 /** Drops comments so prose mentioning an API is not mistaken for a call to it. */
 function code(filePath: string): string {
@@ -49,6 +49,6 @@ assert.match(hook, /onDragDropEvent\(/, 'the hook must load drops from the nativ
 assert.match(hook, /readDroppedJson\(/, 'the hook must read the dropped file through the IPC')
 assert.match(hook, /new File\(/, 'the hook must hand over a File, the same shape the picker produces')
 
-const form = code(path.join(here, '..', '..', 'components', 'manual-import-form.tsx'))
+const form = code(path.join(here, '..', '..', 'domain', 'proposal-detail', 'components', 'import-bundle-modal.tsx'))
 assert.match(form, /useJsonFileDrop\(/, 'the import form must load drops through useJsonFileDrop')
 assert.doesNotMatch(form, /onDrop=/, 'the import form must not rely on the HTML5 drop event')

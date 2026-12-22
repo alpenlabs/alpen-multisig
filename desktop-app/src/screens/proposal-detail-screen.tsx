@@ -1,50 +1,35 @@
-import { useImportBundle } from '@/domain/proposal-detail/hooks/use-import-bundle'
-import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { getOrchestratorBaseUrl } from '@/api/orchestrator-auth'
+import { useAsm } from '@/hooks/use-asm'
+import { Navigate, useNavigate, useParams } from 'react-router-dom'
 import { ShieldAccentIcon } from '@/assets/icons'
 import { ActivationCountdown } from '@/domain/cancel-proposal/components/activation-countdown'
 import { PendingExpiryCountdown } from '@/components/pending-expiry-countdown'
 import { ProposalDetail } from '@/domain/proposal-detail/components/proposal-detail'
-import { canCancelProposal } from '@/domain/proposal-detail/model/derive-proposal-actions'
 import { useDecodedProposal } from '@/domain/proposal-detail/hooks/use-decoded-proposal'
-import { useProposalDetail } from '@/domain/proposal-detail/hooks/use-proposal-detail'
-import { useActivationRefresh } from '@/hooks/use-activation-refresh'
-import { useBlockHeight } from '@/hooks/use-block-height'
 import { useSession } from '@/hooks/use-session'
 import { Breadcrumbs } from '@/components/breadcrumbs'
 import { DisconnectButton } from '@/components/disconnect-button'
 import { ScreenShell } from '@/screens/screen-shell'
 import { authorityLabelForRole } from '@/lib/authority-label'
-import {
-	PROPOSAL_STATUS_STYLE,
-	isActivationReached,
-	isTerminalProposalStatus,
-	showsActivationCountdown,
-} from '@/lib/proposal-status'
+import { PROPOSAL_STATUS_STYLE, isTerminalProposalStatus, showsActivationCountdown } from '@/lib/proposal-status'
 import { useWalletPanelData } from '@/domain/admin-wallet/hooks/use-wallet-panel-data'
 import { WalletSessionControl } from '@/domain/admin-wallet/components/wallet-session-control'
 import { useSessionAdminId } from '@/domain/admin-wallet/hooks/use-session-admin-id'
 
-type LocationState = { signerPubkey?: string | null }
-
 export function ProposalDetailScreen() {
 	const navigate = useNavigate()
-	const location = useLocation()
+
 	const { actionId } = useParams<{ actionId: string }>()
 	const { wallet, selectedRole, sessionTimeLabel, sessionWarning, disconnectSession } = useSession()
-	const signerPubkey: string | null = (location.state as LocationState)?.signerPubkey ?? null
-
+	const { overview, proposals, signerPubkey, notice } = useAsm()
+	const proposal = proposals.find((bundle) => bundle.bundleId === actionId) ?? null
+	const isLoading = !overview
+	const currentBlockHeight = overview?.asmHeight ?? null
 	const authorityLabel = authorityLabelForRole(selectedRole)
 	const panel = useWalletPanelData()
 	const adminId = useSessionAdminId(wallet)
 
-	const { proposal, isLoading, error, reload, refresh } = useProposalDetail(getOrchestratorBaseUrl(), actionId ?? '')
 	const decodedData = useDecodedProposal(proposal)
-	const currentBlockHeight = useBlockHeight()
-	const { importNotice, handlePasteSignatures } = useImportBundle(proposal, reload)
-
-	useActivationRefresh(proposal !== null && isActivationReached(proposal, currentBlockHeight), refresh)
-
+	if (proposal?.target) return <Navigate to={'/proposals/' + actionId + '/cancel'} replace />
 	async function handleBack() {
 		await disconnectSession()
 	}
@@ -79,11 +64,12 @@ export function ProposalDetailScreen() {
 		>
 			<div className="mx-auto w-full max-w-190">
 				<Breadcrumbs />
+				{notice}
 
 				<h1 className="m-0 mt-3 font-display text-[44px] leading-[1.05] tracking-[-0.01em] text-[#0a0a0a]">
 					Proposal detail
 				</h1>
-				<p className="m-0 mt-1 text-body-sm text-[#6b7280]">Review signatures, action payload, and send status.</p>
+				<p className="m-0 mt-1 text-body-sm text-[#6b7280]">Review signatures, action payload, and status.</p>
 
 				<div className="mt-6">
 					{isLoading && (
@@ -95,61 +81,25 @@ export function ProposalDetailScreen() {
 						</div>
 					)}
 
-					{importNotice !== null && (
-						<div
-							className="mb-3 rounded-xl border border-[#e5e7eb] bg-[#f9fafb] px-4 py-3"
-							data-testid="e2e-detail-import-notice"
-						>
-							<p className="m-0 whitespace-pre-line text-body text-[#111827]">{importNotice}</p>
-						</div>
-					)}
-
-					{error && (
-						<div className="rounded-xl border border-danger-border bg-danger-surface px-4 py-3">
-							<p className="m-0 text-body text-danger-deep">{error}</p>
-							<button
-								type="button"
-								className="mt-2 rounded-md border border-danger-deep bg-white px-3 py-1 text-label font-medium text-danger-deep transition hover:bg-danger-surface"
-								onClick={reload}
-							>
-								Retry
-							</button>
-						</div>
-					)}
-
+					{!isLoading && !proposal && <p>Bundle not found.</p>}
 					{proposal && (
 						<>
 							<ProposalDetail
-								key={proposal.actionId}
+								key={proposal.bundleId}
 								proposal={proposal}
 								signerPubkey={signerPubkey}
 								decodedData={decodedData}
 								onSign={() => navigate(`/proposals/${actionId}/sign`)}
 								onBroadcast={() => navigate(`/proposals/${actionId}/broadcast`)}
-								onSendAdditionalPair={() => navigate(`/proposals/${actionId}/broadcast?pair=additional`)}
-								checkBundleProposal
-								onPasteSignatures={handlePasteSignatures}
-								onManualExecute={() =>
-									navigate('/manual', {
-										state: {
-											prefill: {
-												actionHex: proposal.actionHex,
-												seqNo: proposal.seqNo,
-												authority: proposal.authority,
-												signatures: proposal.signatures.map((s) => ({
-													signerPubkey: s.signerPubkey,
-													signatureHex: s.signatureHex,
-												})),
-											},
-										},
-									})
-								}
 							/>
 
 							{/* Expiry countdown for pending proposals */}
-							{proposal.status === 'pending' && (
+							{(proposal.status === 'pending' || proposal.status === 'approved') && (
 								<div className="mt-4 rounded-xl border border-accent-border bg-highlight-surface px-4 py-3">
-									<PendingExpiryCountdown createdAtMs={proposal.createdAtMs} expiresAtMs={proposal.expiresAtMs} />
+									<PendingExpiryCountdown
+										createdAtMs={proposal.createdAtUnixSeconds * 1000}
+										expiresAtMs={proposal.expiresAtUnixSeconds * 1000}
+									/>
 								</div>
 							)}
 
@@ -171,20 +121,20 @@ export function ProposalDetailScreen() {
 										{isTerminalProposalStatus(proposal.cancelProposal.status) ? (
 											<>
 												Cancellation {PROPOSAL_STATUS_STYLE[proposal.cancelProposal.status].label.toLowerCase()} —{' '}
-												{proposal.cancelProposal.signatures.length} / {proposal.cancelProposal.requiredSignatures}{' '}
-												cancel signatures collected.
+												{proposal.cancelProposal.signedBy.length} / {proposal.cancelProposal.threshold} cancel
+												signatures collected.
 											</>
 										) : (
 											<>
-												⚠ Cancellation in progress — {proposal.cancelProposal.signatures.length} /{' '}
-												{proposal.cancelProposal.requiredSignatures} cancel signatures collected.
+												⚠ Cancellation in progress — {proposal.cancelProposal.signedBy.length} /{' '}
+												{proposal.cancelProposal.threshold} cancel signatures collected.
 											</>
 										)}
 									</p>
 									<button
 										type="button"
 										className="shrink-0 text-body-sm font-medium text-emphasis-soft transition hover:text-emphasis"
-										onClick={() => navigate(`/proposals/${actionId}/cancel`, { state: { signerPubkey } })}
+										onClick={() => navigate(`/proposals/${proposal.cancelBundleId}/cancel`)}
 									>
 										View cancel →
 									</button>
@@ -192,18 +142,15 @@ export function ProposalDetailScreen() {
 							)}
 
 							{/* Cancel CTA */}
-							{proposal.status === 'approved' &&
-								proposal.kind !== 'cancel' &&
-								canCancelProposal(proposal) &&
-								proposal.cancelProposal === null && (
-									<button
-										type="button"
-										className="mt-4 w-full rounded-xl border border-danger bg-white px-4 py-2.5 text-body font-medium text-danger transition hover:bg-danger-surface"
-										onClick={() => navigate(`/proposals/${actionId}/cancel`, { state: { signerPubkey } })}
-									>
-										Cancel this proposal
-									</button>
-								)}
+							{proposal.isCancelable && (
+								<button
+									type="button"
+									className="mt-4 w-full rounded-xl border border-danger bg-white px-4 py-2.5 text-body font-medium text-danger transition hover:bg-danger-surface"
+									onClick={() => navigate(`/proposals/${actionId}/cancel`)}
+								>
+									Cancel this proposal
+								</button>
+							)}
 						</>
 					)}
 				</div>

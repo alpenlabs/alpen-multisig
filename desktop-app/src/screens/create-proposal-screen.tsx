@@ -1,3 +1,4 @@
+import { useAsm } from '@/hooks/use-asm'
 import { Navigate, useNavigate } from 'react-router-dom'
 import { CreateProposalForm } from '@/domain/create-proposal/components/create-proposal-form'
 import { useCreateProposal } from '@/domain/create-proposal/hooks/use-create-proposal'
@@ -13,16 +14,9 @@ import { WalletSessionControl } from '@/domain/admin-wallet/components/wallet-se
 import { useSessionAdminId } from '@/domain/admin-wallet/hooks/use-session-admin-id'
 
 export function CreateProposalScreen() {
+	const { notice, signerPubkey } = useAsm()
 	const navigate = useNavigate()
-	const {
-		wallet,
-		adapter,
-		selectedRole,
-		sessionTimeLabel,
-		sessionWarning,
-		disconnectSession,
-		connectOrchestratorSession,
-	} = useSession()
+	const { wallet, adapter, selectedRole, sessionTimeLabel, sessionWarning, disconnectSession } = useSession()
 	const createProposal = useCreateProposal()
 	const panel = useWalletPanelData()
 	const adminId = useSessionAdminId(wallet)
@@ -66,11 +60,14 @@ export function CreateProposalScreen() {
 		>
 			<div className="mx-auto flex w-full max-w-[760px] flex-col gap-5">
 				<Breadcrumbs />
+				{notice}
 				<CreateProposalForm
 					authorityLabel={authorityLabel}
 					authority={authority}
 					walletVendor={adapter.vendor}
 					nextSeqNo={createProposal.nextSeqNo}
+					sequenceError={createProposal.sequenceError}
+					canSign={!!signerPubkey}
 					isLoadingSeqNo={createProposal.isLoadingSeqNo}
 					currentVk={createProposal.currentVk}
 					isLoadingCurrentVk={createProposal.isLoadingCurrentVk}
@@ -83,7 +80,6 @@ export function CreateProposalScreen() {
 					onCancel={() => navigate('/proposals')}
 					onPreviewValid={(data) => createProposal.computeProposalPreview(data)}
 					onSubmitValid={(data) => createProposal.submitCreateProposal(data)}
-					onReauthenticate={connectOrchestratorSession}
 				/>
 			</div>
 		</ScreenShell>
