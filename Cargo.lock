@@ -223,6 +223,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "asm-admin-core"
+version = "0.5.0-rc.1"
+dependencies = [
+ "bitcoin",
+ "bitcoin-bosd",
+ "hex",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "ssz",
+ "strata-asm-admin-threshold-sig",
+ "strata-asm-admin-types",
+ "strata-asm-bridge-types 0.1.0 (git+https://github.com/alpenlabs/asm?rev=7ada090580ac12af9cd411254415090725efcec1)",
+ "strata-asm-common 0.1.0 (git+https://github.com/alpenlabs/asm?rev=7ada090580ac12af9cd411254415090725efcec1)",
+ "strata-asm-params",
+ "strata-asm-proto-admin",
+ "strata-asm-proto-admin-txs",
+ "strata-asm-proto-bridge",
+ "strata-asm-proto-checkpoint",
+ "strata-asm-spec",
+ "strata-crypto",
+ "strata-identifiers",
+ "strata-predicate",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "asm-storage"
 version = "0.1.0"
 source = "git+https://github.com/alpenlabs/asm?rev=7ada090580ac12af9cd411254415090725efcec1#7ada090580ac12af9cd411254415090725efcec1"
