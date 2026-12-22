@@ -38,10 +38,9 @@ describe('Strata Multisig proposal — add signer', () => {
 		// Default action is signer_update; ensure card selected (idempotent click).
 		await $('//button[.//p[contains(text(),"Signer update")]]').click()
 
-		const proposalTitle = `E2E add signer ${Date.now()}`
-		const title = await $('input[data-testid="e2e-create-proposal-title"]')
-		await title.waitForDisplayed({ timeout: 30000 })
-		await title.setValue(proposalTitle)
+		const sequence = await $('input[name="seqNo"]')
+		await browser.waitUntil(async () => !!(await sequence.getValue()))
+		const proposalTitle = 'Proposal #' + (await sequence.getValue()) + ' - Signer update'
 
 		const formText = await $('body').getText()
 		const newSigner = CANDIDATE_SIGNERS.find((candidate) => !formText.includes(candidate.adminId))

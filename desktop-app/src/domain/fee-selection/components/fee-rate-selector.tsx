@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ComponentType } from 'react'
-import type { PrepareBroadcastResult } from '@/api/proposals'
+import type { AsmSendPreview } from '@/types/asm-admin'
 import type { FeeRates } from '@/api/fee-rates'
 import {
 	AlertTriangleIcon,
@@ -18,7 +18,7 @@ import { FEE_RATE_STEP_SAT_PER_KVB, clampCustomRate, formatSatPerVb, parseSatPer
 import type { FeePresetKey, FeeSelection } from '../model/fee-rate'
 
 type Props = {
-	preview: PrepareBroadcastResult
+	preview: AsmSendPreview | null
 	presets: FeeRates
 	selection: FeeSelection
 	onSelectPreset: (preset: FeePresetKey) => void
@@ -57,7 +57,7 @@ export function FeeRateSelector({ preview, presets, selection, onSelectPreset, o
 
 	const isCustom = selection.kind === 'custom'
 	const activeSatPerKvb = isCustom ? selection.satPerKvb : presets[selection.preset].satPerKvb
-	const current = preview.feeRateSatPerKvb === activeSatPerKvb
+	const current = preview?.feeRateSatPerKvb === activeSatPerKvb
 
 	function handleCustomChange(raw: string) {
 		setCustomInput(raw)
@@ -211,17 +211,13 @@ export function FeeRateSelector({ preview, presets, selection, onSelectPreset, o
 						<span className="text-mono-sm font-semibold uppercase tracking-wider text-[#9ca3af]">Total fee</span>
 					</span>
 					<span className="text-body-sm font-semibold text-[#111827]">
-						{!current
-							? 'Updating…'
-							: preview.commitFeeSats === null
-								? 'Not enough for the fee and change. Add funds or choose another fee rate.'
-								: `${(preview.commitFeeSats + preview.revealFeeSats).toLocaleString()} sats`}
+						{!current ? 'Updating…' : `${(preview.commitFeeSats + preview.revealFeeSats).toLocaleString()} sats`}
 					</span>
 				</button>
-				{current && preview.commitFeeSats !== null && isBreakdownOpen && (
+				{current && isBreakdownOpen && (
 					<dl className="m-0 divide-y divide-[#f3f4f6] border-t border-[#e5e7eb] bg-white text-label">
-						<FeeBreakdownRow label="Commit fee" sats={preview.commitFeeSats} />
-						<FeeBreakdownRow label="Reveal fee" sats={preview.revealFeeSats} />
+						<FeeBreakdownRow label={'Commit fee · ' + preview.commitVbytes + ' vB'} sats={preview.commitFeeSats} />
+						<FeeBreakdownRow label={'Reveal fee · ' + preview.revealVbytes + ' vB'} sats={preview.revealFeeSats} />
 						<FeeBreakdownRow label="Reveal change" sats={presets.commitDustSats} />
 					</dl>
 				)}

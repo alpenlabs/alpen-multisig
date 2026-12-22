@@ -1,7 +1,7 @@
 import { HexCopyRow } from './hex-copy-row'
-import type { BroadcastError } from '../model/broadcast-proposal'
+import type { AsmBroadcastFailure } from '@/types/asm-admin'
 
-export function SendManuallyPanel({ error }: { error: BroadcastError }) {
+export function SendManuallyPanel({ error }: { error: AsmBroadcastFailure }) {
 	if (!error.commitTxHex || !error.revealTxHex) return null
 
 	return (

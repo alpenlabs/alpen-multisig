@@ -3,7 +3,9 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { FeeRateSelector } from './fee-rate-selector'
 
 const preview = {
-	actionId: 'action',
+	bundleId: 'action',
+	commitVbytes: 153,
+	revealVbytes: 230,
 	commitAddress: 'address',
 	commitAmountSats: 1_731,
 	commitFeeSats: 154,
@@ -13,7 +15,8 @@ const preview = {
 
 for (const [bundle, expected] of [
 	[preview, '385 sats'],
-	[{ ...preview, commitFeeSats: null }, 'Not enough for the fee and change. Add funds or choose another fee rate.'],
+
+	[null, 'Updating…'],
 	[{ ...preview, feeRateSatPerKvb: 1_000 }, 'Updating…'],
 ] as const) {
 	const html = renderToStaticMarkup(

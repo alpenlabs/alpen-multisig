@@ -2,7 +2,6 @@ import { NavigationGuardModal } from '@/components/navigation-guard-modal'
 import { useNavigationGuard } from '@/hooks/use-navigation-guard'
 import { zodResolver } from '@hookform/resolvers/zod'
 import type { CurrentVk } from '@/api/asm-state'
-import type { Proposal } from '@/api/proposals'
 import type { WalletVendor } from '@/wallet/types'
 import type { MultisigTargetAuthority } from '@/api/action-builder'
 import { authorityDisplayName } from '@/lib/authority-label'
@@ -13,10 +12,6 @@ import { useDeviceSigningMessage } from '@/hooks/use-device-signing-message'
 import { EyeGrayIcon, PencilWhiteIcon } from '@/assets/icons'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { FormProvider, useForm, useWatch } from 'react-hook-form'
-import {
-	isSessionExpiredReauthError,
-	SESSION_EXPIRED_REAUTH_MESSAGE,
-} from '@/domain/create-proposal/hooks/use-create-proposal'
 import { useMultisigConfig } from '../hooks/use-multisig-config'
 import { useSafeHarbor } from '@/hooks/use-safe-harbor-status'
 import { isSignerUpdateActionType } from '../model/action-type-predicates'
@@ -24,7 +19,7 @@ import { getActionTypeOptions, getDefaultActionType } from '../model/action-type
 import type { ProposalPreview } from '../model/create-proposal.types'
 import { buildCreateProposalFormSchema, type CreateProposalFormValues } from '../model/create-proposal.schema'
 import { multisigTargetAuthority } from '../model/multisig-target'
-import { fieldErrorClass, numberInputClass, textInputClass } from '../model/create-proposal-form-styles'
+import { fieldErrorClass, numberInputClass } from '../model/create-proposal-form-styles'
 import { ActionTypeCard, LabelWithTooltip } from './create-proposal-form-primitives'
 import { CreateProposalPreview } from './create-proposal-preview'
 import { DefconFormFields } from './defcon-form-fields'
@@ -39,7 +34,9 @@ type Props = {
 	authority: MultisigTargetAuthority
 	/** Signer connected in this session — drives the device-specific signing copy. */
 	walletVendor: WalletVendor
-	nextSeqNo: number | null
+	nextSeqNo: string | null
+	sequenceError: string | null
+	canSign: boolean
 	isLoadingSeqNo: boolean
 	currentVk: CurrentVk | null
 	isLoadingCurrentVk: boolean
@@ -49,17 +46,15 @@ type Props = {
 	error: string | null
 	/** Clears the error above, called whenever a field changes — see the effect that uses it. */
 	onClearError: () => void
-	createdProposal: Proposal | null
+	createdProposal: string | null
 	onCancel: () => void
 	onPreviewValid: (data: CreateProposalFormValues) => Promise<ProposalPreview | null>
-	onSubmitValid: (data: CreateProposalFormValues) => Promise<void>
-	onReauthenticate: () => Promise<void>
+	onSubmitValid: (data: ProposalPreview) => Promise<void>
 }
 
 const defaultFormValues: CreateProposalFormValues = {
 	actionType: 'signer_update',
 	seqNo: '',
-	title: '',
 	keysToAdd: [{ value: '' }],
 	keysToRemove: [{ value: '' }],
 	threshold: '2',
@@ -77,6 +72,8 @@ export function CreateProposalForm({
 	authorityLabel,
 	authority,
 	walletVendor,
+	sequenceError,
+	canSign,
 	nextSeqNo,
 	isLoadingSeqNo,
 	currentVk,
@@ -90,16 +87,10 @@ export function CreateProposalForm({
 	onCancel,
 	onPreviewValid,
 	onSubmitValid,
-	onReauthenticate,
 }: Props) {
 	const [isPreviewMode, setIsPreviewMode] = useState(false)
 	const [preview, setPreview] = useState<ProposalPreview | null>(null)
 	const [frozenAtPreview, setFrozenAtPreview] = useState<CreateProposalFormValues | null>(null)
-	const [showReauthModal, setShowReauthModal] = useState(false)
-	const [reauthError, setReauthError] = useState<string | null>(null)
-	const [isReauthenticating, setIsReauthenticating] = useState(false)
-	const [pendingAction, setPendingAction] = useState<'preview' | 'submit' | null>(null)
-
 	const actionTypeOptions = useMemo(() => getActionTypeOptions(authority), [authority])
 
 	// react-hook-form needs a `resolver` at the `useForm()` call below, but the *correct* one
@@ -212,7 +203,7 @@ export function CreateProposalForm({
 		if (nextSeqNo === null) return
 		const current = getValues('seqNo')
 		if (current.trim() === '') {
-			form.setValue('seqNo', String(nextSeqNo), { shouldValidate: false })
+			form.setValue('seqNo', nextSeqNo, { shouldValidate: false })
 		}
 	}, [nextSeqNo, form, getValues])
 
@@ -227,10 +218,11 @@ export function CreateProposalForm({
 
 	// The device never renders the SPS-65 sighash, so the review step also resolves what it does
 	// render (canonical message / its SHA-256) for the exact action being signed (#402).
-	const { message: deviceMessage, messageHash: deviceMessageHash } = useDeviceSigningMessage(
-		preview?.seqNo ?? null,
-		preview?.actionHex ?? null,
-	)
+	const {
+		message: deviceMessage,
+		messageHash: deviceMessageHash,
+		error: messageError,
+	} = useDeviceSigningMessage(preview?.seqNo ?? null, preview?.actionHex ?? null)
 	const deviceDisplay = deviceSigningDisplay(walletVendor, {
 		message: deviceMessage,
 		messageHash: deviceMessageHash,
@@ -247,25 +239,15 @@ export function CreateProposalForm({
 		setFrozenAtPreview(null)
 	}
 
-	function askToReauthenticate(action: 'preview' | 'submit') {
-		setPendingAction(action)
-		setReauthError(null)
-		setShowReauthModal(true)
-	}
-
 	async function handlePreviewClick() {
 		const isValid = await trigger(undefined, { shouldFocus: true })
 		if (!isValid) return
-		try {
-			const snapshot = getValues()
-			const nextPreview = await onPreviewValid(snapshot)
-			if (nextPreview === null) return
-			setFrozenAtPreview(snapshot)
-			setPreview(nextPreview)
-			setIsPreviewMode(true)
-		} catch (error) {
-			if (isSessionExpiredReauthError(error)) askToReauthenticate('preview')
-		}
+		const snapshot = getValues()
+		const nextPreview = await onPreviewValid(snapshot)
+		if (nextPreview === null) return
+		setFrozenAtPreview(snapshot)
+		setPreview(nextPreview)
+		setIsPreviewMode(true)
 	}
 
 	async function handleSubmitAttempt(data: CreateProposalFormValues) {
@@ -273,31 +255,7 @@ export function CreateProposalForm({
 			exitPreview()
 			return
 		}
-		try {
-			await onSubmitValid(frozenAtPreview)
-		} catch (error) {
-			if (isSessionExpiredReauthError(error)) askToReauthenticate('submit')
-		}
-	}
-
-	async function handleReauthenticateAndRetry() {
-		setReauthError(null)
-		setIsReauthenticating(true)
-		try {
-			await onReauthenticate()
-			setShowReauthModal(false)
-			const actionToRetry = pendingAction
-			setPendingAction(null)
-			if (actionToRetry === 'preview') {
-				await handlePreviewClick()
-			} else if (actionToRetry === 'submit') {
-				await handleSubmitAttempt(getValues())
-			}
-		} catch (error) {
-			setReauthError(String(error))
-		} finally {
-			setIsReauthenticating(false)
-		}
+		if (canSign && preview && deviceMessage && !createdProposal && !isSubmitting) await onSubmitValid(preview)
 	}
 
 	// Both Defcon levers sweep the same funds, so both carry the danger palette all the way through
@@ -308,6 +266,7 @@ export function CreateProposalForm({
 	const isDestructive = defconLevel !== null
 	const blocker = useNavigationGuard(formState.isDirty && createdProposal === null)
 	const isActionBlocked =
+		(isPreviewMode && (!canSign || !deviceMessage)) ||
 		isSubmitting ||
 		isLoadingConfig ||
 		isConfigUnavailable ||
@@ -367,7 +326,6 @@ export function CreateProposalForm({
 				>
 					{isPreviewMode ? (
 						<CreateProposalPreview
-							title={previewData.title}
 							actionType={previewData.actionType}
 							seqNo={previewData.seqNo}
 							keysToAdd={previewAddingKeys}
@@ -414,15 +372,15 @@ export function CreateProposalForm({
 								</div>
 							</div>
 
-							<div className="max-w-[180px]">
+							<div className="max-w-[235px]">
 								<LabelWithTooltip
 									label="Sequence number"
-									tooltip="The monotonically increasing sequence number for this proposal. Must match the expected next value on-chain."
+									tooltip="Use a number above the last one used by this role and within the ASM’s allowed gap."
 								/>
 								<div className="relative">
 									<input
-										type="number"
-										min={0}
+										type="text"
+										inputMode="numeric"
 										className={numberInputClass}
 										{...form.register('seqNo')}
 										placeholder={isLoadingSeqNo ? 'Loading…' : '0'}
@@ -433,23 +391,11 @@ export function CreateProposalForm({
 									)}
 								</div>
 								{!isLoadingSeqNo && nextSeqNo !== null && !formState.dirtyFields.seqNo && (
-									<p className="mt-1 text-label text-[#6b7280]">Auto-detected from chain</p>
+									<p className="mt-1 text-label text-[#6b7280]">Suggested sequence number</p>
 								)}
+								{sequenceError && !formState.dirtyFields.seqNo && <p className={fieldErrorClass}>{sequenceError}</p>}
 								{formState.errors.seqNo?.message && <p className={fieldErrorClass}>{formState.errors.seqNo.message}</p>}
 							</div>
-
-							<div>
-								<label className="text-body font-medium text-[#111827]">Title</label>
-								<input
-									type="text"
-									className={textInputClass}
-									{...form.register('title')}
-									data-testid="e2e-create-proposal-title"
-									placeholder="e.g. Rotate verification key (Q2 2026)"
-								/>
-								{formState.errors.title?.message && <p className={fieldErrorClass}>{formState.errors.title.message}</p>}
-							</div>
-
 							{defconLevel !== null ? (
 								// Keyed by level: switching between the two remounts rather than carrying one
 								// lever's resolved action hex, and its signing message, into the other's form.
@@ -509,8 +455,11 @@ export function CreateProposalForm({
 									</button>
 								) : (
 									<>
-										{error && <p className="mr-auto text-body text-danger-strong">{error}</p>}
+										{(messageError || error) && (
+											<p className="mr-auto text-body text-danger-strong">{messageError || error}</p>
+										)}
 										<button
+											key="sign"
 											type="submit"
 											data-testid="e2e-create-proposal-sign-submit"
 											className={`flex items-center gap-2 rounded-lg px-5 py-2.5 text-body font-medium text-white disabled:cursor-not-allowed disabled:bg-[#9ca3af] ${
@@ -553,36 +502,6 @@ export function CreateProposalForm({
 					</div>
 				</form>
 			</div>
-			{showReauthModal && (
-				<div className="fixed inset-0 z-50 flex items-center justify-center bg-[#111827]/40 p-4">
-					<div className="w-full max-w-md rounded-2xl border border-[#e5e7eb] bg-white p-6 shadow-xl">
-						<p className="m-0 text-heading font-semibold text-[#111827]">Session expired</p>
-						<p className="m-0 mt-2 text-body text-[#6b7280]">{SESSION_EXPIRED_REAUTH_MESSAGE}</p>
-						{reauthError && <p className="m-0 mt-3 text-body text-danger-strong">{reauthError}</p>}
-						<div className="mt-6 flex items-center justify-end gap-3">
-							<button
-								type="button"
-								className="rounded-full border border-[#0a0a0a] bg-white px-5 py-2 text-body font-medium text-[#0a0a0a] hover:bg-bg-base disabled:opacity-50"
-								onClick={() => {
-									setPendingAction(null)
-									setShowReauthModal(false)
-								}}
-								disabled={isReauthenticating}
-							>
-								Cancel
-							</button>
-							<button
-								type="button"
-								className="rounded-lg bg-[#0a0a0a] px-5 py-2 text-body font-medium text-white hover:bg-[#1a1a1a] disabled:bg-[#9ca3af]"
-								onClick={() => void handleReauthenticateAndRetry()}
-								disabled={isReauthenticating}
-							>
-								{isReauthenticating ? 'Re-authenticating...' : 'Re-authenticate'}
-							</button>
-						</div>
-					</div>
-				</div>
-			)}
 		</FormProvider>
 	)
 }

@@ -48,16 +48,4 @@ assert.ok(
 	'proposals-dashboard.tsx: an unknown tip must keep the refresh line, not show a countdown to nothing',
 )
 
-// One poller for the screen, not one per row: `useBlockHeight` belongs in the screen, not the card.
-// Matched as a call and not as a bare identifier, so writing down *why* it is not called here does
-// not turn this red.
-assert.ok(
-	!dashboardComponent.includes('useBlockHeight('),
-	'proposals-dashboard.tsx: must not call useBlockHeight itself — one poller per screen, not per row',
-)
-assert.ok(
-	dashboardScreen.includes('useBlockHeight('),
-	'proposals-dashboard-screen.tsx: must call useBlockHeight and pass it down',
-)
-
-console.log('proposals dashboard: activation countdown wiring OK')
+assert.ok(dashboardScreen.includes('overview?.asmHeight'))

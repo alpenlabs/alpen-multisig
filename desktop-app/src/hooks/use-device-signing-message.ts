@@ -3,6 +3,7 @@ import { renderSigningMessage } from '@/api/signing'
 import { sha256Hex } from '@/lib/sha256'
 
 type DeviceSigningMessage = {
+	error?: string
 	/** Canonical SPS-65 message text (what Trezor shows). */
 	message: string | null
 	/** `sha256(message)` (what Ledger shows as "Message hash"). */
@@ -15,9 +16,9 @@ type DeviceSigningMessage = {
  * the device actually displays instead of the BIP-137 sighash, which never appears on-device.
  */
 /** A resolved message, carrying the exact inputs it was resolved for. */
-export type Resolved = DeviceSigningMessage & { seqno: number; actionHex: string }
+export type Resolved = DeviceSigningMessage & { seqno: string; actionHex: string }
 
-export function useDeviceSigningMessage(seqno: number | null, actionHex: string | null): DeviceSigningMessage {
+export function useDeviceSigningMessage(seqno: string | null, actionHex: string | null): DeviceSigningMessage {
 	const [resolved, setResolved] = useState<Resolved | null>(null)
 
 	useEffect(() => {
@@ -28,7 +29,13 @@ export function useDeviceSigningMessage(seqno: number | null, actionHex: string 
 		let cancelled = false
 		void (async () => {
 			const result = await renderSigningMessage(seqno, actionHex)
-			if (cancelled || !result.ok) return
+			if (cancelled) return
+
+			if (!result.ok) {
+				setResolved({ seqno, actionHex, message: null, messageHash: null, error: result.error })
+				return
+			}
+
 			const hash = await sha256Hex(result.data)
 			if (cancelled) return
 			setResolved({ seqno, actionHex, message: result.data, messageHash: hash })
@@ -49,11 +56,13 @@ export function useDeviceSigningMessage(seqno: number | null, actionHex: string 
  */
 export function messageForInputs(
 	resolved: Resolved | null,
-	seqno: number | null,
+	seqno: string | null,
 	actionHex: string | null,
 ): DeviceSigningMessage {
 	if (resolved === null || resolved.seqno !== seqno || resolved.actionHex !== actionHex) {
 		return { message: null, messageHash: null }
 	}
-	return { message: resolved.message, messageHash: resolved.messageHash }
+	const { message, messageHash, error } = resolved
+
+	return error ? { message, messageHash, error } : { message, messageHash }
 }

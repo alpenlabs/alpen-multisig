@@ -15,6 +15,6 @@ export type MultisigConfigSnapshot = {
  * is deliberately absent — no device renders it, and signing recomputes it (#402).
  */
 export type ProposalPreview = {
-	seqNo: number
+	seqNo: string
 	actionHex: string
 }
