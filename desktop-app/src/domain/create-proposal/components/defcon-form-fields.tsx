@@ -42,7 +42,7 @@ export function DefconFormFields({ level }: { level: DefconLevel }) {
 	const seqNo = parseSeqNo(useWatch({ control, name: 'seqNo' }))
 	// Rendered, never written: the four canonical lines come from the same Rust renderer the
 	// device signs over, so they cannot drift from what the signer is about to confirm.
-	const { message, error: messageError } = useDeviceSigningMessage(seqNo, actionHex)
+	const { message } = useDeviceSigningMessage(seqNo, actionHex)
 
 	// The resolved message is a form value, so "the signer can see what they are signing" is
 	// part of the same validity the CTAs already gate on rather than a second, separate switch.
@@ -66,7 +66,7 @@ export function DefconFormFields({ level }: { level: DefconLevel }) {
 				<SigningMessagePanel
 					message={message}
 					placeholder={placeholder}
-					error={actionHexError === null ? (messageError ?? null) : SIGNING_MESSAGE_UNRESOLVED}
+					error={actionHexError === null ? null : SIGNING_MESSAGE_UNRESOLVED}
 					testId={`${testIdPrefix}-signing-message`}
 					labelId={messageLabelId}
 				/>

@@ -129,7 +129,7 @@ export function ProposalsDashboard({
 				</div>
 			</div>
 
-			{errorNotice}
+			{errorNotice && <div className="mb-6">{errorNotice}</div>}
 			{isLoading ? (
 				<div className="rounded-xl border border-[#e5e7eb] bg-white px-4 py-3 text-body text-[#6b7280]">
 					Loading proposals...

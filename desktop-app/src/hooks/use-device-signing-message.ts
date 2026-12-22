@@ -3,7 +3,6 @@ import { renderSigningMessage } from '@/api/signing'
 import { sha256Hex } from '@/lib/sha256'
 
 type DeviceSigningMessage = {
-	error?: string
 	/** Canonical SPS-65 message text (what Trezor shows). */
 	message: string | null
 	/** `sha256(message)` (what Ledger shows as "Message hash"). */
@@ -29,13 +28,7 @@ export function useDeviceSigningMessage(seqno: string | null, actionHex: string 
 		let cancelled = false
 		void (async () => {
 			const result = await renderSigningMessage(seqno, actionHex)
-			if (cancelled) return
-
-			if (!result.ok) {
-				setResolved({ seqno, actionHex, message: null, messageHash: null, error: result.error })
-				return
-			}
-
+			if (cancelled || !result.ok) return
 			const hash = await sha256Hex(result.data)
 			if (cancelled) return
 			setResolved({ seqno, actionHex, message: result.data, messageHash: hash })
@@ -62,7 +55,5 @@ export function messageForInputs(
 	if (resolved === null || resolved.seqno !== seqno || resolved.actionHex !== actionHex) {
 		return { message: null, messageHash: null }
 	}
-	const { message, messageHash, error } = resolved
-
-	return error ? { message, messageHash, error } : { message, messageHash }
+	return { message: resolved.message, messageHash: resolved.messageHash }
 }

@@ -37,9 +37,13 @@ export function ProposalBundleActions({ bundleId }: { bundleId?: string }) {
 						type="button"
 						aria-label="Import bundle"
 						onClick={() => setShowImportModal(true)}
-						className="inline-flex items-center gap-1 rounded-md border border-[#e5e7eb] bg-white px-2.5 py-1.5 text-label font-medium text-[#6b7280] transition hover:border-[#d1d5db] hover:text-[#111827]"
+						className={
+							bundleId
+								? 'inline-flex items-center gap-1 rounded-md border border-[#e5e7eb] bg-white px-2.5 py-1.5 text-label font-medium text-[#6b7280] transition hover:border-[#d1d5db] hover:text-[#111827]'
+								: 'inline-flex items-center justify-center rounded-lg border border-[#e5e7eb] bg-white p-2 text-[#6b7280] transition hover:border-[#d1d5db] hover:bg-[#f9fafb] active:scale-[0.97] disabled:opacity-50'
+						}
 					>
-						<ImportJsonIcon width={12} height={12} className="text-current" />
+						<ImportJsonIcon width={bundleId ? 12 : 16} height={bundleId ? 12 : 16} className="text-current" />
 					</button>
 					<span className="pointer-events-none absolute bottom-full left-1/2 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md bg-[#111827] px-2 py-1 text-mono-sm text-white opacity-0 transition-opacity group-hover:opacity-100">
 						Import bundle

@@ -55,5 +55,5 @@ export function useBroadcastProposal(
 		setSending(false)
 		void refresh()
 	}
-	return { preview, result, error: failure?.message ?? error ?? prepareError, failure, sending, broadcast }
+	return { preview, result, error: prepareError, sendError: failure?.message ?? error, failure, sending, broadcast }
 }

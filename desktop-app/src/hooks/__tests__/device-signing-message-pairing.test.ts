@@ -16,8 +16,5 @@ assert.deepEqual(
 	'a new sequence number must not reuse the old message',
 )
 assert.deepEqual(messageForInputs(resolved, '5', 'ccdd'), nothing, 'a new action must not reuse the old message')
-const failed = { ...nothing, error: 'Invalid action' }
-assert.deepEqual(messageForInputs({ ...resolved, ...failed }, '5', 'aabb'), failed)
-assert.deepEqual(messageForInputs({ ...resolved, ...failed }, '5', 'ccdd'), nothing)
 assert.deepEqual(messageForInputs(null, '5', 'aabb'), nothing)
 assert.deepEqual(messageForInputs(resolved, null, null), nothing)

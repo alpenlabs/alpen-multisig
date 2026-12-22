@@ -55,11 +55,10 @@ export function SignScreen() {
 
 	const proposalTitle = proposal?.title ?? 'Proposal'
 	const decodedActionHex = proposal?.actionHex ?? ''
-	const {
-		message: deviceMessage,
-		messageHash: deviceMessageHash,
-		error: messageError,
-	} = useDeviceSigningMessage(proposal?.seqNo ?? null, decodedActionHex || null)
+	const { message: deviceMessage, messageHash: deviceMessageHash } = useDeviceSigningMessage(
+		proposal?.seqNo ?? null,
+		decodedActionHex || null,
+	)
 	// Despite its name, useCurrentThreshold reads the TARGET's threshold, not the signing
 	// threshold — its only consumer compares it to action.newThreshold (multisig-update-changes.ts).
 	// For a council rotation the target authority (action.role) differs from the signing role, so
@@ -110,7 +109,7 @@ export function SignScreen() {
 			)
 			return
 		}
-		if (!deviceMessage || sighashHex.length === 0) {
+		if (sighashHex.length === 0) {
 			setSignError('Sighash is not available yet. Please retry loading this proposal.')
 			return
 		}
@@ -186,9 +185,9 @@ export function SignScreen() {
 					</div>
 				) : null}
 
-				{loadError || messageError ? (
+				{loadError ? (
 					<div className="mt-5 rounded-xl border border-danger-border bg-danger-surface px-4 py-3">
-						<p className="m-0 text-body text-danger-deep">{loadError || messageError}</p>
+						<p className="m-0 text-body text-danger-deep">{loadError}</p>
 						<button
 							type="button"
 							className="mt-3 inline-flex items-center rounded-md border border-danger-deep bg-white px-3 py-1.5 text-label font-medium text-danger-deep transition hover:bg-danger-surface"
@@ -262,7 +261,7 @@ export function SignScreen() {
 					</div>
 				)}
 
-				{!isLoading && proposal !== null && (canSign || signResult) && !messageError && loadError === null ? (
+				{!isLoading && proposal !== null && (canSign || signResult) && loadError === null ? (
 					<div className="mt-5">
 						<SignProposalView
 							authorityLabel={authorityLabel}
@@ -274,7 +273,7 @@ export function SignScreen() {
 							deviceDisplay={deviceDisplay}
 							signingMessage={signingMessageSection(deviceDisplay, deviceMessage)}
 							signResult={signResult}
-							isSigning={isSigning || !sighashHex || !deviceMessage}
+							isSigning={isSigning || !sighashHex}
 							error={signError}
 							walletVendor={adapter.vendor}
 							onSign={() => void handleSignWithHw()}

@@ -108,7 +108,6 @@ export function CreateProposalPreview({
 		<div className="flex flex-col gap-6">
 			<div>
 				<p className="m-0 text-label font-semibold uppercase tracking-[0.12em] text-[#9ca3af]">Proposal</p>
-
 				<p className="m-0 mt-2 font-display text-[1.75rem] font-normal leading-tight text-[#0a0a0a]">
 					{`Proposal #${seqNo} - ${actionTypeLabel}`}
 				</p>
@@ -240,15 +239,6 @@ export function CreateProposalPreview({
 						<p className="m-0 mt-1 text-body text-[#6b7280]">{signerCopy.verifyHint}</p>
 					</div>
 				</div>
-				{signingMessage && actionType !== 'safe_harbor_address_update' && (
-					<SigningMessagePanel
-						message={signingMessage}
-						placeholder=""
-						error={null}
-						testId="e2e-create-signing-message"
-						labelId="create-signing-message"
-					/>
-				)}
 				{deviceDisplay.kind !== 'none' && (
 					<div className="mt-3">
 						<DeviceSigningHint display={deviceDisplay} />
