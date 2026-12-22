@@ -159,8 +159,9 @@ Wallet Connect → Address Select → Authority Select → Dashboard
 
 Workspace member crate, using the root `rust-toolchain.toml` (nightly).
 
-**`e2e_admin_subprotocol`** — Full admin action flow against real Alpen/Strata crates:
-1. Generate signer keys → 2. Build `MultisigAction` → 3. Compute SPS-65 sighash → 4. ECDSA sign (threshold) → 5. Construct Bitcoin tx (SPS-50 OP_RETURN + SPS-51 witness) → 6. Parse back and verify signatures
+**`e2e_asm_admin`** — Three ASM flows with two apps, a regtest node and an ASM worker: propose to Enacted,
+cancel, and offline exchange. Each runs with the coordinator in memory and on Postgres. See the
+[test README](../../e2e-tests/README.md).
 
 ## Protocol Integration Points
 
