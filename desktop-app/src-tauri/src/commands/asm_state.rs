@@ -126,7 +126,7 @@ pub async fn check_authority_memberships(
 ) -> Result<HashMap<String, bool>, String> {
     let rpc_url = strata_rpc_url(&node_config)?;
     app.select_signer(&pubkey_hex).await?;
-    let (role_to_admin_ids, _) = asm_status_rpc::fetch_role_membership(&rpc_url).await?;
+    let role_to_admin_ids = asm_status_rpc::fetch_role_membership(&rpc_url).await?;
     Ok(memberships(&role_to_admin_ids, &pubkey_hex))
 }
 

@@ -4,7 +4,6 @@
 //! the implementation lives in `crate::infrastructure`.
 
 pub mod asm_admin;
-pub mod authentication;
 pub mod commit_funding;
 pub mod fee_estimation;
 pub mod orchestrator_auth;
