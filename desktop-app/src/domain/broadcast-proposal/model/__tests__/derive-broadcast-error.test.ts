@@ -25,16 +25,12 @@ const mappings: Array<{ code: string; expected: string }> = [
 	{ code: 'insufficient_fee', expected: 'retry' },
 	{ code: 'mempool_rejected', expected: 'retry' },
 	{ code: 'double_spend', expected: 'retry' },
-	{ code: 'consensus_violation', expected: 'resubmit-reveal' },
-	{ code: 'invalid_reveal', expected: 'resubmit-reveal' },
-	{ code: 'orphan_commit', expected: 'resubmit-reveal' },
 	{ code: 'device_disconnected', expected: 'reconnect-device' },
 	{ code: 'session_expired', expected: 're-auth' },
 	{ code: 'broadcast_unavailable', expected: 'manual-broadcast' },
 	{ code: 'broadcast_rejected', expected: 'retry' },
 	{ code: 'broadcast_uncertain', expected: 'await-network' },
 	{ code: 'reveal_not_broadcast', expected: 'await-network' },
-	{ code: 'bundle_in_flight', expected: 'await-network' },
 	{ code: 'unknown_error', expected: 'retry' },
 ]
 for (const { code, expected } of mappings) {
@@ -83,7 +79,6 @@ const retryByCode: Array<{ code: string; retry: boolean }> = [
 	{ code: 'broadcast_uncertain', retry: false },
 	{ code: 'reveal_not_broadcast', retry: false },
 	{ code: 'broadcast_unavailable', retry: false },
-	{ code: 'bundle_in_flight', retry: false },
 ]
 for (const { code, retry } of retryByCode) {
 	assert.equal(offersRetry(deriveBroadcastError(JSON.stringify({ code, message: 'm' }))), retry, code)
@@ -99,7 +94,6 @@ const titleByCode: Array<{ code: string; title: string }> = [
 	{ code: 'broadcast_unavailable', title: 'Nothing was sent' },
 	{ code: 'broadcast_uncertain', title: 'Send not settled yet' },
 	{ code: 'reveal_not_broadcast', title: 'Send not settled yet' },
-	{ code: 'bundle_in_flight', title: 'Send not settled yet' },
 ]
 for (const { code, title } of titleByCode) {
 	assert.equal(broadcastErrorTitle(deriveBroadcastError(JSON.stringify({ code, message: 'm' }))), title, code)

@@ -695,6 +695,7 @@ impl WalletService {
                 commit_addr.script_pubkey(),
                 bdk_wallet::bitcoin::Amount::from_sat(amount_sats),
             );
+            tx_builder.set_exact_sequence(bitcoin::Sequence::ENABLE_LOCKTIME_NO_RBF);
             tx_builder.fee_rate(fee_rate);
             tx_builder.unspendable(self.reserved_outpoints());
             let psbt = tx_builder
@@ -1663,6 +1664,37 @@ mod tests {
                 Err("Request rejected on device".to_string())
             });
             (stub, seen)
+        }
+
+        #[tokio::test]
+        async fn commit_is_not_replaceable_even_after_wallet_restart() {
+            use bdk_wallet::test_utils::{insert_seen_at, insert_tx};
+
+            let service = mnemonic_service(&[40_000, 35_000]);
+            let commit = build_commit(&service).await.unwrap();
+            assert_eq!(commit.input.len(), 2);
+            assert!(commit
+                .input
+                .iter()
+                .all(|input| 0xffff_fffe <= input.sequence.to_consensus_u32()));
+            service.record_broadcast(&commit).await;
+
+            // Rebuild a fresh wallet from only the transactions a sync would see.
+            let mut wallet = wallet_with_utxos(&[]);
+
+            for entry in service.wallet.lock().await.transactions() {
+                insert_tx(&mut wallet, entry.tx_node.tx.as_ref().clone());
+                insert_seen_at(&mut wallet, entry.tx_node.txid, 4_000_000_100);
+            }
+
+            let restarted = WalletService::new(wallet, test_node_config());
+
+            for session in [service, restarted] {
+                let rows = session.list_unconfirmed_sent_txs().await.unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].txid, commit.compute_txid().to_string());
+                assert!(!rows[0].is_rbf_signaling);
+            }
         }
 
         #[tokio::test]

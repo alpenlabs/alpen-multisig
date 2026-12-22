@@ -77,13 +77,10 @@ export type AdminWalletError =
 	| { type: 'TxNotFound'; message: string }
 	| { type: 'TxAlreadyConfirmed'; message: string }
 	| { type: 'TxNotReplaceable'; message: string }
-	| { type: 'CpfpOutputUnavailable'; message: string }
 	| { type: 'FeeTooLow'; message: string }
 	| { type: 'FeeRateTooLow'; message: string }
-	| { type: 'FeeRateTooHigh'; message: string }
 	| { type: 'InvalidFeeRate'; message: string }
 	| { type: 'InsufficientFunds'; message: string }
-	| { type: 'CpfpFundingUnavailable'; message: string }
 	| { type: 'BuildFailed'; message: string }
 	| { type: 'SignFailed'; message: string }
 	| { type: 'BroadcastFailed'; message: string }
@@ -137,8 +134,6 @@ export function getAdminWalletSyncStatus(): Promise<ApiResult<SyncStatusDto>> {
 }
 
 // Phase 5 (PRD §4.3.3): how an unconfirmed transaction's fee can be bumped.
-// Governance commits use CPFP (a child on the reveal's change); plain sends use RBF.
-export type BumpMethodDto = 'rbf' | 'cpfp'
 
 // Phase 5 (PRD §4.3.3): one unconfirmed transaction sent from the Admin Wallet.
 export type UnconfirmedTxDto = {
@@ -150,17 +145,6 @@ export type UnconfirmedTxDto = {
 	feeRateSatPerKvb: number | null
 	vsizeVbytes: number
 	isRbfSignaling: boolean
-	isGovernanceCommit: boolean
-	bumpMethod: BumpMethodDto | null
-	// commit + reveal package stats — present only for governance commits whose
-	// reveal is known to the wallet graph.
-	packageFeeSats: number | null
-	packageVsizeVbytes: number | null
-	packageFeeRateSatPerKvb: number | null
-	// Highest rate this row can be bumped to. Set only for CPFP rows: the child pays the
-	// package's shortfall out of its own vsize, so the package rate tops out well below the
-	// general 10,000 sat/vB ceiling (#431). Null for RBF rows.
-	maxBumpRateSatPerKvb: number | null
 	lastSeenSecs: number | null
 }
 
@@ -170,14 +154,10 @@ export type BumpFeeInput = {
 }
 
 export type BumpFeeResultDto = {
-	// RBF: replacement txid. CPFP: child txid.
 	newTxid: string
 	targetTxid: string
-	// RBF: replacement fee. CPFP: child fee.
 	feeSats: number
-	// RBF: replacement rate. CPFP: resulting package rate.
 	feeRateSatPerKvb: number
-	method: BumpMethodDto
 }
 
 export function listAdminWalletUnconfirmedTxs(): Promise<ApiResult<UnconfirmedTxDto[]>> {

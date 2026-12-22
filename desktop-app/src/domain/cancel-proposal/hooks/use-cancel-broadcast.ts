@@ -24,7 +24,6 @@ type UseCancelBroadcastReturn = {
 	result: BroadcastResult | null
 	proposal: Proposal | null
 	error: BroadcastError | null
-	canResubmit: boolean
 	prepare: () => Promise<void>
 	broadcast: () => Promise<void>
 }

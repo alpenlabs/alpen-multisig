@@ -10,7 +10,6 @@ pub mod fee_estimation;
 pub mod orchestrator_auth;
 pub mod orchestrator_client;
 pub mod orchestrator_url;
-pub mod pending_reveals;
 pub mod proposals;
 pub mod psbt_signer;
 pub mod tx_broadcaster;

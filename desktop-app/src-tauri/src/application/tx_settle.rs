@@ -1,9 +1,7 @@
 //! Settling transactions whose broadcast got no definitive answer (#516).
 //!
-//! A broadcaster's answer settles most broadcasts on the spot (see `tx_broadcaster`). What it
-//! leaves open — a send or bundle that may be live (`Ambiguous`), a bundle nothing could deliver
-//! (`NotDelivered`, handed over for a manual broadcast), a commit whose reveal was not accepted —
-//! is settled here, by asking every configured source whether it holds the transaction.
+//! An ambiguous wallet send or replacement is settled by asking every configured source
+//! whether it holds the transaction.
 //!
 //! One rule for every open transaction:
 //!

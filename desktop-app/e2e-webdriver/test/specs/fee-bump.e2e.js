@@ -1,13 +1,10 @@
 /**
  * Fee-bump E2E test — validates the wallet panel UI exists (PRD §4.3.3):
  *
- * Note: Full fee-bump flow requires the Send BTC feature (Phase 6) which is not yet
- * implemented. This test validates that:
  * 1. The wallet panel opens and shows balance
  * 2. Balance updates correctly after funding
  * 3. Balance is confirmed after mining
  *
- * Full fee-bump testing (RBF/CPFP) will be added when Phase 6 is complete.
  *
  * Requires the full regtest stack (bitcoind, ASM, orchestrator, Postgres, electrs) and .env.
  */

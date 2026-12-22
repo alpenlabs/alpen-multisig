@@ -39,8 +39,6 @@ pub struct BroadcastEnv {
     pub magic_bytes: MagicBytes,
     pub asm_rpc_url: String,
     pub network: Network,
-    pub confirm_poll_interval_ms: u64,
-    pub confirm_timeout_ms: u64,
     /// Device holding this session, or `None` for a software signer. Needed wherever the app
     /// shows a value the signer is meant to compare against the device screen — the device
     /// renders addresses under its own coin, not the session network (see
@@ -72,14 +70,6 @@ pub fn load_broadcast_env(
     let asm_rpc_url = node_config.strata_rpc_url().to_string();
     let magic_hex =
         std::env::var("BITCOIN_MAGIC_BYTES_HEX").unwrap_or_else(|_| "414c504e".to_string());
-    let confirm_poll_interval_ms = std::env::var("BROADCAST_CONFIRM_POLL_MS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(5_000);
-    let confirm_timeout_ms = std::env::var("BROADCAST_CONFIRM_TIMEOUT_MS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(600_000);
 
     let hw_device = wallet_session
         .current()
@@ -92,8 +82,6 @@ pub fn load_broadcast_env(
         magic_bytes: parse_magic_bytes(&magic_hex)?,
         asm_rpc_url,
         network,
-        confirm_poll_interval_ms,
-        confirm_timeout_ms,
         hw_device,
     })
 }
@@ -140,12 +128,7 @@ mod tests {
     }
 
     fn clear_dev_env() {
-        for k in [
-            "BITCOIN_NETWORK",
-            "BITCOIN_MAGIC_BYTES_HEX",
-            "BROADCAST_CONFIRM_POLL_MS",
-            "BROADCAST_CONFIRM_TIMEOUT_MS",
-        ] {
+        for k in ["BITCOIN_NETWORK", "BITCOIN_MAGIC_BYTES_HEX"] {
             std::env::remove_var(k);
         }
     }
@@ -201,8 +184,6 @@ mod tests {
         let _g = ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("BITCOIN_NETWORK", "signet");
         std::env::set_var("BITCOIN_MAGIC_BYTES_HEX", "deadbeef");
-        std::env::set_var("BROADCAST_CONFIRM_POLL_MS", "1234");
-        std::env::set_var("BROADCAST_CONFIRM_TIMEOUT_MS", "56789");
 
         let session = session_with_mnemonic(TEST_MNEMONIC);
         let result = load_broadcast_env(&session, &test_node_config());
@@ -210,8 +191,6 @@ mod tests {
 
         let env = result.expect("expected Ok with session + env");
         assert_eq!(env.network, bitcoin::Network::Signet);
-        assert_eq!(env.confirm_poll_interval_ms, 1234);
-        assert_eq!(env.confirm_timeout_ms, 56789);
     }
 
     fn derive_regtest_xpub(mnemonic_str: &str) -> String {

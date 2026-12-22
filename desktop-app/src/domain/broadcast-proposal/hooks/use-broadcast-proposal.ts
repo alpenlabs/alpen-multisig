@@ -27,7 +27,6 @@ const inFlightActionIds = new Set<string>()
 /** Interval between confirmation polls while in `awaiting-confirmation`. */
 const CONFIRMATION_POLL_INTERVAL_MS = 8000
 
-/** A `failed` row the settle loop (or a rejected send) already closed. Retry is safe. */
 function settledFailure(broadcastError: string | null | undefined): BroadcastError {
 	return deriveBroadcastError(
 		JSON.stringify({
@@ -47,8 +46,6 @@ type UseBroadcastProposalReturn = {
 	/** Authoritative proposal row from orchestrator after broadcast (P-062). */
 	proposal: Proposal | null
 	error: BroadcastError | null
-	/** True ONLY when error.recovery === 'resubmit-reveal'; false for all other errors. */
-	canResubmit: boolean
 	prepare: () => Promise<void>
 	broadcast: () => Promise<void>
 }
@@ -349,7 +346,6 @@ export function useBroadcastProposal(
 		result,
 		proposal,
 		error,
-		canResubmit: error?.recovery === 'resubmit-reveal',
 		prepare,
 		broadcast,
 	}

@@ -3,13 +3,10 @@ use desktop_app::application::orchestrator_auth;
 use desktop_app::application::orchestrator_client::{
     OrchestratorClient, OrchestratorError, ReportBroadcastProgressRequest,
 };
-use desktop_app::application::pending_reveals::PendingReveals;
 use desktop_app::application::proposals;
 use desktop_app::application::proposals::{BroadcastError, ProposalError};
 use desktop_app::application::tx_broadcaster::TxBroadcaster;
-use desktop_app::application::tx_settle::{
-    AbsenceTracker, AbsenceWindow, Lookup, TrackedTx, TxLookup,
-};
+use desktop_app::application::tx_settle::{Lookup, TrackedTx, TxLookup};
 use desktop_app::application::wallet_session::WalletSession;
 use desktop_app::domain::fee_rate::{FeeRate, FALLBACK_MIN_RELAY_SAT_PER_KVB};
 use desktop_app::domain::proposal::{
@@ -23,7 +20,7 @@ use desktop_app::infrastructure::node_broadcaster::NodeBroadcaster;
 use desktop_app::infrastructure::node_config_store::NodeConfigState;
 use desktop_app::infrastructure::orchestrator_client::HttpOrchestratorClient;
 use desktop_app::infrastructure::rpc_timeout::RPC_TIMEOUT;
-use desktop_app::infrastructure::tx_lookups::{ElectrumTxLookup, NodeTxLookup};
+use desktop_app::infrastructure::tx_lookups::ElectrumTxLookup;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
@@ -332,30 +329,8 @@ mod map_proposal_tests {
 }
 
 #[cfg(test)]
-mod resubmit_reveal_tests {
-    use super::{proposals_resubmit_reveal, ResubmitRevealInput};
-    use desktop_app::application::pending_reveals::PendingReveals;
-    use desktop_app::application::wallet_session::WalletSession;
-
-    #[test]
-    #[allow(clippy::let_underscore_future)]
-    fn proposals_resubmit_reveal_uses_pending_reveals_state() {
-        use desktop_app::infrastructure::node_config_store::NodeConfigState;
-        fn _check(
-            input: ResubmitRevealInput,
-            s: tauri::State<'_, WalletSession>,
-            nc: tauri::State<'_, NodeConfigState>,
-            p: tauri::State<'_, PendingReveals>,
-        ) {
-            let _ = proposals_resubmit_reveal(input, s, nc, p);
-        }
-    }
-}
-
-#[cfg(test)]
 mod wallet_session_state_tests {
     use super::proposals_broadcast;
-    use desktop_app::application::pending_reveals::PendingReveals;
     use desktop_app::application::wallet_session::WalletSession;
     use desktop_app::infrastructure::admin_wallet::EnvelopeKeyCache;
     use desktop_app::infrastructure::node_config_store::NodeConfigState;
@@ -370,74 +345,16 @@ mod wallet_session_state_tests {
             input: super::BroadcastInput,
             s: tauri::State<'_, WalletSession>,
             nc: tauri::State<'_, NodeConfigState>,
-            p: tauri::State<'_, PendingReveals>,
             ec: tauri::State<'_, EnvelopeKeyCache>,
         ) {
-            let _ = proposals_broadcast(input, s, nc, p, ec);
+            let _ = proposals_broadcast(input, s, nc, ec);
         }
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HasStoredBundleInput {
-    pub action_id: String,
-}
-
-/// Whether this desktop still holds a commit + reveal bundle for the proposal (#605). The settle
-/// loop keeps one until it is mined or dropped, so `false` means any pair this signer sent before
-/// is no longer on its way from here, and another may be offered.
-#[tauri::command]
-pub fn proposals_has_stored_bundle(
-    input: HasStoredBundleInput,
-    pending: tauri::State<'_, PendingReveals>,
-) -> bool {
-    pending
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains_key(&input.action_id)
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResubmitRevealInput {
-    pub base_url: String,
-    pub action_id: String,
-}
-
-#[tauri::command]
-pub async fn proposals_resubmit_reveal(
-    input: ResubmitRevealInput,
-    wallet_session: tauri::State<'_, WalletSession>,
-    node_config: tauri::State<'_, NodeConfigState>,
-    pending: tauri::State<'_, PendingReveals>,
-) -> Result<String, String> {
-    // Validates the base URL and the orchestrator session, as every proposal command does.
-    build_client(input.base_url)?;
-    let cfg = node_config
-        .0
-        .read()
-        .map_err(|e| format!("lock error: {e}"))?
-        .clone();
-    let env =
-        broadcast_env::load_broadcast_env(&wallet_session, &cfg).map_err(|e| e.to_string())?;
-    let btc_rpc: std::sync::Arc<dyn BitcoinRpcClient> = std::sync::Arc::new(
-        HttpBitcoinRpcClient::new(&env.btc_rpc_url, &env.btc_rpc_user, &env.btc_rpc_pass),
-    );
-    let broadcasters = broadcaster_chain(cfg.electrum_url(), btc_rpc);
-    proposals::resubmit_reveal(&pending, &broadcasters, &input.action_id)
-        .await
-        .map_err(|e| match e {
-            BroadcastError::NoPendingReveal { action_id } => {
-                format!("no pending reveal for action {action_id} — re-run broadcast")
-            }
-            other => map_broadcast_error(other),
-        })
-}
-
 #[cfg(test)]
 mod broadcast_error_code_tests {
-    use super::{broadcast_error_code, map_broadcast_error, map_broadcast_error_with_boundary};
+    use super::{broadcast_error_code, map_broadcast_error};
     use desktop_app::application::orchestrator_client::OrchestratorError;
     use desktop_app::application::proposals::BroadcastError;
 
@@ -445,144 +362,16 @@ mod broadcast_error_code_tests {
     ///
     /// When the orchestrator returns 401 during the pre-broadcast proposal fetch,
     /// the error maps to code=OrchestratorUnauthorized with recovery=re-auth→retry.
-    ///
-    /// This is a focused regression test for the 401 case; the full error-code
-    /// matrix is covered by `broadcast_error_code_maps_all_10_codes` (step 01-10).
     #[test]
     fn test_broadcast_error_orchestrator_unauthorized() {
         let error = BroadcastError::Orchestrator(OrchestratorError::Backend {
             status: 401,
             message: "unauthorized".to_string(),
         });
-        let code = broadcast_error_code(&error, false, false);
+        let code = broadcast_error_code(&error);
         assert_eq!(code, "OrchestratorUnauthorized");
     }
 
-    #[test]
-    fn broadcast_error_code_maps_all_10_codes() {
-        let cases = [
-            // OrchestratorUnauthorized: 401 from proposal fetch
-            (
-                BroadcastError::Orchestrator(OrchestratorError::Backend {
-                    status: 401,
-                    message: "unauthorized".to_string(),
-                }),
-                true,
-                false,
-                "OrchestratorUnauthorized",
-            ),
-            // NoPendingReveal
-            (
-                BroadcastError::NoPendingReveal {
-                    action_id: "act-1".to_string(),
-                },
-                false,
-                false,
-                "NoPendingReveal",
-            ),
-            // BitcoinRpc (before broadcast)
-            (
-                BroadcastError::BitcoinRpc("node rejected".to_string()),
-                false,
-                false,
-                "BitcoinRpc",
-            ),
-            // BitcoinRpc (after broadcast reached)
-            (
-                BroadcastError::BitcoinRpc("node rejected".to_string()),
-                true,
-                true,
-                "BitcoinRpc",
-            ),
-            // Timeout
-            (
-                BroadcastError::Timeout {
-                    txid: "tx-1".to_string(),
-                },
-                true,
-                true,
-                "Timeout",
-            ),
-            // Setup errors that are unmapped → Unknown
-            (
-                BroadcastError::Setup("something broke".to_string()),
-                false,
-                false,
-                "Unknown",
-            ),
-            // Orchestrator non-401 → Unknown
-            (
-                BroadcastError::Orchestrator(OrchestratorError::Backend {
-                    status: 500,
-                    message: "server error".to_string(),
-                }),
-                false,
-                false,
-                "Unknown",
-            ),
-        ];
-
-        for (error, broadcast_reached, has_pending, expected_code) in cases {
-            let code = broadcast_error_code(&error, broadcast_reached, has_pending);
-            assert_eq!(
-                code, expected_code,
-                "expected {expected_code} for error: {error:?}"
-            );
-        }
-    }
-
-    /// BE-13: BitcoinRpc failure BEFORE broadcast boundary.
-    ///
-    /// When a Bitcoin RPC error occurs before submit_package is reached (e.g. during
-    /// sync/build), the error maps to code=BitcoinRpc with boundary=BEFORE.
-    /// Recovery is retry-from-scratch and canResubmit=false — even if a PendingReveal
-    /// exists in the store (NIT-3: presence doesn't prove broadcast).
-    #[test]
-    fn test_broadcast_error_bitcoin_rpc_before_boundary() {
-        let error = BroadcastError::BitcoinRpc("node rejected".to_string());
-
-        // BEFORE boundary: broadcast was never reached
-        let code = broadcast_error_code(&error, false, false);
-        assert_eq!(code, "BitcoinRpc");
-
-        // NIT-3: even with a live PendingReveal, BEFORE boundary → canResubmit=false
-        let code_with_pending = broadcast_error_code(&error, false, true);
-        assert_eq!(code_with_pending, "BitcoinRpc");
-
-        // The message should NOT mention resubmit (BEFORE boundary = retry-from-scratch)
-        let error_msg = map_broadcast_error(error);
-        let parsed: serde_json::Value = serde_json::from_str(&error_msg).unwrap();
-        assert_eq!(parsed["code"], "BitcoinRpc");
-        assert!(
-            !parsed["message"].as_str().unwrap().contains("resubmit"),
-            "BEFORE boundary BitcoinRpc message should NOT mention resubmit: {}",
-            parsed["message"]
-        );
-    }
-
-    /// BE-14: BitcoinRpc failure AFTER broadcast boundary — code=BitcoinRpc, boundary=AFTER, recovery=resubmit-reveal, canResubmit=true.
-    ///
-    /// When a Bitcoin RPC error occurs after submit_package was attempted (boundary=AFTER)
-    /// and a live PendingReveal exists, the error maps to code=BitcoinRpc with
-    /// canResubmit=true — the user can resubmit the reveal transaction.
-    /// Resubmit eligibility requires BOTH: AFTER-boundary AND a live PendingReveal.
-    #[test]
-    fn test_broadcast_error_bitcoin_rpc_after_boundary() {
-        let error = BroadcastError::BitcoinRpc("submit_package failed".to_string());
-
-        // AFTER boundary + live PendingReveal → canResubmit=true
-        let error_msg = map_broadcast_error_with_boundary(error, true, true);
-        let parsed: serde_json::Value = serde_json::from_str(&error_msg).unwrap();
-        assert_eq!(parsed["code"], "BitcoinRpc");
-        assert_eq!(parsed["canResubmit"], true);
-        assert!(
-            parsed["message"].as_str().unwrap().contains("resubmit"),
-            "AFTER boundary BitcoinRpc message should mention resubmit: {}",
-            parsed["message"]
-        );
-    }
-
-    /// M3 IPC contract: `AllBroadcastersFailed` serializes to the structured JSON the
     /// frontend parses in `deriveBroadcastError` — code `broadcast_unavailable` plus
     /// both raw tx hexes for the manual copy-paste escape hatch.
     #[test]
@@ -599,7 +388,6 @@ mod broadcast_error_code_tests {
         assert_eq!(parsed["code"], "broadcast_unavailable");
         assert_eq!(parsed["commitTxHex"], "aa01");
         assert_eq!(parsed["revealTxHex"], "bb02");
-        assert_eq!(parsed["canResubmit"], false);
         let msg = parsed["message"].as_str().unwrap();
         assert!(msg.contains("Electrum: connection refused"), "{msg}");
         assert!(msg.contains("Bitcoin node: timeout"), "{msg}");
@@ -632,13 +420,6 @@ mod broadcast_error_code_tests {
                 "reveal_not_broadcast",
             ),
         ];
-        let parsed: serde_json::Value =
-            serde_json::from_str(&map_broadcast_error(BroadcastError::BundleInFlight {
-                commit_txid: "c0".to_string(),
-            }))
-            .unwrap();
-        assert_eq!(parsed["code"], "bundle_in_flight");
-        assert!(parsed.get("commitTxHex").is_none());
         for (error, code) in cases {
             let parsed: serde_json::Value =
                 serde_json::from_str(&map_broadcast_error(error)).unwrap();
@@ -648,72 +429,24 @@ mod broadcast_error_code_tests {
             assert!(msg.contains("Bitcoin node: why"), "{msg}");
         }
     }
-
-    /// BE-12: Confirmation timeout after broadcast (boundary=AFTER).
-    ///
-    /// When the confirmation poll exceeds `confirm_timeout_ms` after the broadcast
-    /// was sent, the error maps to code=Timeout with recovery=resubmit-reveal.
-    /// The user can resubmit the reveal transaction.
-    #[test]
-    fn test_broadcast_error_confirmation_timeout() {
-        let error = BroadcastError::Timeout {
-            txid: "abc123".to_string(),
-        };
-        let code = broadcast_error_code(&error, true, true);
-        assert_eq!(code, "Timeout");
-
-        let error_msg = map_broadcast_error(error);
-        let parsed: serde_json::Value = serde_json::from_str(&error_msg).unwrap();
-        assert_eq!(parsed["code"], "Timeout");
-        assert!(
-            parsed["message"].as_str().unwrap().contains("resubmit"),
-            "Timeout message should mention resubmit: {}",
-            parsed["message"]
-        );
-    }
 }
 
-/// Pure helper: maps a BroadcastError to a stable error code string per the DDD-8 table.
-///
-/// `broadcast_reached`: whether the broadcast call was actually reached/attempted
-/// (e.g. commit_broadcasted report was sent).
-/// `has_pending`: whether a live PendingReveal exists for this action_id.
-///
-/// Used by `map_broadcast_error` to produce structured `{ code, message }` JSON.
-fn broadcast_error_code(
-    error: &BroadcastError,
-    _broadcast_reached: bool,
-    _has_pending: bool,
-) -> &'static str {
+fn broadcast_error_code(error: &BroadcastError) -> &'static str {
     match error {
         BroadcastError::Orchestrator(OrchestratorError::Backend { status: 401, .. }) => {
             "OrchestratorUnauthorized"
         }
-        BroadcastError::NoPendingReveal { .. } => "NoPendingReveal",
-        BroadcastError::BitcoinRpc(_) => "BitcoinRpc",
-        BroadcastError::Timeout { .. } => "Timeout",
         BroadcastError::AllBroadcastersFailed { .. } => "broadcast_unavailable",
         BroadcastError::BroadcastRejected { .. } => "broadcast_rejected",
         BroadcastError::BroadcastUncertain { .. } => "broadcast_uncertain",
         BroadcastError::RevealNotBroadcast { .. } => "reveal_not_broadcast",
-        BroadcastError::BundleInFlight { .. } => "bundle_in_flight",
         BroadcastError::PairNotRegistered => "Unknown",
         BroadcastError::Setup(_) => "Unknown",
         BroadcastError::Orchestrator(_) => "Unknown",
     }
 }
 
-/// Pure helper: maps a BroadcastError to a structured JSON error string with boundary context.
-///
-/// `broadcast_reached`: whether the broadcast call was actually reached/attempted
-/// `has_pending`: whether a live PendingReveal exists for this action_id.
-///
-/// canResubmit = true only when BOTH: AFTER-boundary (broadcast_reached) AND live PendingReveal.
-fn map_broadcast_error_with_boundary(
-    error: BroadcastError,
-    broadcast_reached: bool,
-    has_pending: bool,
-) -> String {
+fn map_broadcast_error(error: BroadcastError) -> String {
     // Manual escape hatch (M3): this is the only error that carries extra payload —
     // the raw tx hexes the frontend needs for copy-paste manual broadcast.
     if let BroadcastError::AllBroadcastersFailed {
@@ -728,30 +461,15 @@ fn map_broadcast_error_with_boundary(
             "message": format!("No broadcast channel could be reached ({errs}), so nothing was sent. Copy and broadcast the transactions manually."),
             "commitTxHex": commit_tx_hex,
             "revealTxHex": reveal_tx_hex,
-            "canResubmit": false,
         })
         .to_string();
     }
 
-    let code = broadcast_error_code(&error, broadcast_reached, has_pending);
-    let can_resubmit = broadcast_reached && has_pending;
+    let code = broadcast_error_code(&error);
     let message = match &error {
         BroadcastError::Orchestrator(OrchestratorError::Backend { status: 401, .. }) => {
             "orchestrator session unauthorized (401). Re-authenticate on this screen and retry."
                 .to_string()
-        }
-        BroadcastError::NoPendingReveal { action_id } => {
-            format!("no pending reveal for action {action_id} — re-run broadcast")
-        }
-        BroadcastError::BitcoinRpc(msg) => {
-            if can_resubmit {
-                format!("The Bitcoin node rejected or could not process the broadcast: {msg}. You can resubmit the reveal.")
-            } else {
-                format!("The Bitcoin node rejected or could not process the broadcast: {msg}")
-            }
-        }
-        BroadcastError::Timeout { txid } => {
-            format!("Broadcast sent but confirmation timed out for tx {txid}. You can resubmit the reveal.")
         }
         // Handled by the early return above; kept non-panicking per backend standards.
         BroadcastError::AllBroadcastersFailed { .. } => "all broadcast channels failed".to_string(),
@@ -775,9 +493,6 @@ fn map_broadcast_error_with_boundary(
             "The commit {commit_txid} is on the network, but its reveal was not accepted ({}). Do not send again: a new send would fund a second commit.",
             join_source_errors(errors)
         ),
-        BroadcastError::BundleInFlight { commit_txid } => format!(
-            "A bundle for this proposal was already sent from this app (commit {commit_txid}) and may be on the network. Do not send again: its coins stay reserved and the app settles it on its own."
-        ),
         BroadcastError::PairNotRegistered => {
             "This commit and reveal was not registered, because the proposal already tracks another pair. Nothing was broadcast."
                 .to_string()
@@ -785,7 +500,7 @@ fn map_broadcast_error_with_boundary(
         BroadcastError::Setup(msg) => msg.clone(),
         BroadcastError::Orchestrator(e) => e.to_string(),
     };
-    serde_json::json!({ "code": code, "message": message, "canResubmit": can_resubmit }).to_string()
+    serde_json::json!({ "code": code, "message": message }).to_string()
 }
 
 /// `source: message` for every broadcaster, as the IPC messages quote them.
@@ -795,10 +510,6 @@ fn join_source_errors(errors: &[(String, String)]) -> String {
         .map(|(name, msg)| format!("{name}: {msg}"))
         .collect::<Vec<_>>()
         .join("; ")
-}
-
-fn map_broadcast_error(error: BroadcastError) -> String {
-    map_broadcast_error_with_boundary(error, false, false)
 }
 
 fn map_proposal_error(error: ProposalError) -> String {
@@ -1048,7 +759,6 @@ pub async fn proposals_broadcast(
     input: BroadcastInput,
     wallet_session: tauri::State<'_, WalletSession>,
     node_config: tauri::State<'_, NodeConfigState>,
-    pending: tauri::State<'_, PendingReveals>,
     envelope_cache: tauri::State<'_, EnvelopeKeyCache>,
 ) -> Result<BroadcastResultDto, String> {
     let wallet_service = wallet_session
@@ -1092,26 +802,11 @@ pub async fn proposals_broadcast(
         fee_rate,
         &commit_funding,
         reveal_change_spk,
-        &pending,
         &envelope_cache,
         mode,
     )
     .await
     .map_err(map_broadcast_error)?;
-
-    // Watch the bundle in the background so the UI unblocks immediately. A slow block leaves the
-    // proposal at `reveal_broadcasted` (PendingConfirmation) — never `failed`; the settle loop
-    // carries on from there.
-    spawn_reveal_confirmation(RevealWatch {
-        client: std::sync::Arc::clone(&client),
-        lookups: lookup_chain(cfg.electrum_url(), btc_rpc),
-        broadcasters,
-        wallet: wallet_service,
-        pending: pending.inner().clone(),
-        action_id: input.action_id.clone(),
-        confirm_poll_interval_ms: env.confirm_poll_interval_ms,
-        confirm_timeout_ms: env.confirm_timeout_ms,
-    });
 
     Ok(BroadcastResultDto {
         action_id: input.action_id,
@@ -1131,134 +826,6 @@ fn broadcaster_chain(
         std::sync::Arc::new(ElectrumBroadcaster::new(electrum_url)),
         std::sync::Arc::new(NodeBroadcaster::new(btc_rpc)),
     ]
-}
-
-/// The sources the settle rule asks (#516): the same two the broadcasters use.
-fn lookup_chain(
-    electrum_url: &str,
-    btc_rpc: std::sync::Arc<dyn BitcoinRpcClient>,
-) -> Vec<std::sync::Arc<dyn TxLookup>> {
-    vec![
-        std::sync::Arc::new(ElectrumTxLookup::new(electrum_url)),
-        std::sync::Arc::new(NodeTxLookup::new(btc_rpc)),
-    ]
-}
-
-/// What the background reveal watcher owns; no `tauri::State` crosses the spawn boundary.
-struct RevealWatch {
-    client: std::sync::Arc<HttpOrchestratorClient>,
-    lookups: Vec<std::sync::Arc<dyn TxLookup>>,
-    broadcasters: Vec<std::sync::Arc<dyn TxBroadcaster>>,
-    wallet: std::sync::Arc<desktop_app::application::wallet_service::WalletService>,
-    pending: PendingReveals,
-    action_id: String,
-    confirm_poll_interval_ms: u64,
-    confirm_timeout_ms: u64,
-}
-
-/// Spawn the background watcher of a just-broadcast bundle: the settle rule, polled until the
-/// reveal confirms, the bundle drops, or the timeout hands over to the settle loop (#516).
-fn spawn_reveal_confirmation(watch: RevealWatch) {
-    tauri::async_runtime::spawn(async move {
-        let funding = AdminWalletCommitFunding::new(watch.wallet);
-        let ctx = proposals::BundleSettleContext {
-            lookups: &watch.lookups,
-            broadcasters: &watch.broadcasters,
-            orchestrator: Some(watch.client.as_ref()),
-            funding: Some(&funding),
-            pending: &watch.pending,
-        };
-        let outcome = proposals::await_reveal_confirmation(
-            &ctx,
-            &watch.action_id,
-            AbsenceWindow::from_env(),
-            watch.confirm_poll_interval_ms,
-            watch.confirm_timeout_ms,
-        )
-        .await;
-        let action_id = &watch.action_id;
-        match outcome {
-            proposals::ConfirmOutcome::Confirmed => {
-                eprintln!("[broadcast] {action_id}: reveal confirmed; orchestrator promoted");
-            }
-            proposals::ConfirmOutcome::PendingConfirmation => {
-                eprintln!(
-                    "[broadcast] {action_id}: bundle not settled before the timeout; the settle loop carries on"
-                );
-            }
-            proposals::ConfirmOutcome::Dropped => {
-                eprintln!(
-                    "[broadcast] {action_id}: bundle dropped from the network; reported failed"
-                );
-            }
-        }
-    });
-}
-
-/// Interval of the settle loop (#516): `SETTLE_INTERVAL_SECS`, 30 s by default.
-fn settle_interval() -> std::time::Duration {
-    let secs = std::env::var("SETTLE_INTERVAL_SECS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|v| *v > 0)
-        .unwrap_or(30);
-    std::time::Duration::from_secs(secs)
-}
-
-/// The settle loop (#516): every [`settle_interval`], one settle pass over the current wallet
-/// session's unsettled sends and fee bumps and over every stored bundle whose proposal is not
-/// closed — see `proposals::settle_in_flight`. Runs for the life of the app and follows whichever
-/// wallet session is current; a pass with nothing open does no I/O.
-pub fn spawn_settle_loop(
-    wallet_session: WalletSession,
-    pending: PendingReveals,
-    node_config: std::sync::Arc<
-        std::sync::RwLock<desktop_app::infrastructure::node_config_store::NodeConfig>,
-    >,
-) {
-    tauri::async_runtime::spawn(async move {
-        let interval = settle_interval();
-        let mut tracker = AbsenceTracker::new(AbsenceWindow::from_env());
-        loop {
-            tokio::time::sleep(interval).await;
-            let wallet = wallet_session.current();
-            let has_bundles = !pending.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
-            if !has_bundles && !wallet.as_ref().is_some_and(|w| w.has_unsettled()) {
-                continue;
-            }
-            let Ok(cfg) = node_config.read().map(|c| c.clone()) else {
-                continue;
-            };
-            let btc_rpc: std::sync::Arc<dyn BitcoinRpcClient> =
-                std::sync::Arc::new(HttpBitcoinRpcClient::new(
-                    cfg.btc_rpc_url(),
-                    cfg.btc_rpc_user(),
-                    cfg.btc_rpc_pass(),
-                ));
-            let lookups = lookup_chain(cfg.electrum_url(), std::sync::Arc::clone(&btc_rpc));
-            let broadcasters = broadcaster_chain(cfg.electrum_url(), btc_rpc);
-            let client = orchestrator_auth::authenticated_client();
-            let funding = wallet
-                .as_ref()
-                .map(|w| AdminWalletCommitFunding::new(std::sync::Arc::clone(w)));
-            let ctx = proposals::BundleSettleContext {
-                lookups: &lookups,
-                broadcasters: &broadcasters,
-                orchestrator: client.as_ref().map(|c| c as &dyn OrchestratorClient),
-                funding: funding
-                    .as_ref()
-                    .map(|f| f as &dyn desktop_app::application::commit_funding::CommitFunding),
-                pending: &pending,
-            };
-            proposals::settle_in_flight(
-                &ctx,
-                wallet.as_deref(),
-                &mut tracker,
-                std::time::Instant::now(),
-            )
-            .await;
-        }
-    });
 }
 
 #[derive(Debug, Deserialize)]
@@ -1336,7 +903,6 @@ pub async fn proposals_broadcast_manual(
     input: BroadcastManualInput,
     wallet_session: tauri::State<'_, WalletSession>,
     node_config: tauri::State<'_, NodeConfigState>,
-    pending: tauri::State<'_, PendingReveals>,
     envelope_cache: tauri::State<'_, EnvelopeKeyCache>,
 ) -> Result<BroadcastResultDto, String> {
     let wallet_service = wallet_session
@@ -1374,7 +940,6 @@ pub async fn proposals_broadcast_manual(
 
     let (commit_txid, reveal_txid) = proposals::broadcast_manual(
         &broadcasters,
-        btc_rpc.as_ref(),
         &env.asm_rpc_url,
         env.magic_bytes,
         env.network,
@@ -1383,11 +948,8 @@ pub async fn proposals_broadcast_manual(
         &input.authority,
         &signatures,
         fee_rate,
-        env.confirm_poll_interval_ms,
-        env.confirm_timeout_ms,
         &commit_funding,
         reveal_change_spk,
-        &pending,
         &envelope_cache,
     )
     .await
