@@ -23,7 +23,6 @@ strata-asm-worker = { git = "https://github.com/alpenlabs/asm", rev = "7ada09058
 strata-btc-verification = { git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
 strata-test-utils-arb = { git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
 strata-test-utils-btcio = { git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
-strata-asm-txs-test-utils.workspace = true
 
 # From alpenlabs/strata-common
 strata-btc-types = { git = "https://github.com/alpenlabs/strata-common", tag = "v0.4.0" }
@@ -57,6 +56,7 @@ sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres"] }
 payout-admin-core = { workspace = true }
 
 [dev-dependencies]
+asm-admin-core.workspace = true
 payout-admin-core = { workspace = true, features = ["test-support"] }
 
 # The regtest bridge needs the public test fixtures. Keep them behind a feature so a workspace

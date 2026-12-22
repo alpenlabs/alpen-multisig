@@ -44,7 +44,7 @@ jobs:
     if: needs.detect-changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     continue-on-error: false
-    # A real Postgres for the orchestrator's repository tests (`--ignored postgres_`).
+    # The coordinator repository tests and ASM regtest flows share this service.
     services:
       postgres:
         image: postgres:15
@@ -132,6 +132,11 @@ jobs:
 
       - name: Test workspace
         run: cargo test --workspace
+
+      - name: ASM admin regtest (memory and Postgres)
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+        run: cargo test --workspace --test e2e_asm_admin -- --ignored
 
       - name: Orchestrator integration tests (Postgres)
         env:

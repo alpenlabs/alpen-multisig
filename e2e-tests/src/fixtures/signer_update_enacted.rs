@@ -20,7 +20,6 @@ use strata_asm_proto_checkpoint::CheckpointSubprotocol;
 /// plus mnemonic metadata used by enacted signer-update tests.
 #[derive(Debug, Clone, Copy)]
 pub struct SignerUpdateEnactedFixture {
-    pub name: &'static str,
     pub mnemonic: &'static str,
     pub passphrase: &'static str,
     /// Prefix without trailing `/index` (e.g. `m/84'/0'/73'/0`).
@@ -30,74 +29,18 @@ pub struct SignerUpdateEnactedFixture {
     pub seq_no: u64,
 }
 
-/// Admin JSON aligned with `repo/asm/asm-params.json` intent: production-like
-/// confirmation depth (144) for Strata admin updates.
-/// Second Strata Administrator seed at the same canonical path as [`DEFAULT_REPO_ASM::mnemonic`].
+/// Second Strata Administrator seed at the same path as the first.
 pub const DEMO_COSIGN_MNEMONIC: &str =
     "multiply toss magic exclude crawl obey garden black apart room village absent";
 
-pub const DEFAULT_REPO_ASM: SignerUpdateEnactedFixture = SignerUpdateEnactedFixture {
-    name: "default_repo_asm",
+/// Five blocks between admission and activation.
+pub const FAST_ENACTMENT: SignerUpdateEnactedFixture = SignerUpdateEnactedFixture {
     mnemonic: "multiply toss magic exclude crawl obey garden black apart room village neglect",
     passphrase: "",
     derivation_path_prefix: "m/84'/0'/73'/0",
-    admin_section_json: DEFAULT_ADMIN_SECTION_JSON,
+    admin_section_json: FAST_ADMIN_SECTION_JSON,
     seq_no: 1,
 };
-
-/// Same signer set and mnemonic as [`DEFAULT_REPO_ASM`], but low confirmation depth for
-/// faster local/CI runs while still exercising the full commit → reveal → enact path.
-pub const FAST_ENACTMENT: SignerUpdateEnactedFixture = SignerUpdateEnactedFixture {
-    name: "fast_enactment",
-    mnemonic: DEFAULT_REPO_ASM.mnemonic,
-    passphrase: DEFAULT_REPO_ASM.passphrase,
-    derivation_path_prefix: DEFAULT_REPO_ASM.derivation_path_prefix,
-    admin_section_json: FAST_ADMIN_SECTION_JSON,
-    seq_no: DEFAULT_REPO_ASM.seq_no,
-};
-
-const DEFAULT_ADMIN_SECTION_JSON: &str = r#"{
-  "strata_administrator": {
-    "signers": [
-      "bcrt1qm0fnqwycsmy5mtnkjxfg40x2es3u8sr7zzrfw8",
-      "bcrt1qry6ppvqzpzsyfsz3lzqw8aqyc7vjq2nx78cujs"
-    ],
-    "threshold": 2
-  },
-  "strata_sequencer_manager": {
-    "signers": [
-      "bcrt1q86edcefehpvevtaaqm8acjtxkakj04nska9c5y"
-    ],
-    "threshold": 1
-  },
-  "alpen_administrator": {
-    "signers": [
-      "bcrt1q86edcefehpvevtaaqm8acjtxkakj04nska9c5y"
-    ],
-    "threshold": 1
-  },
-  "strata_security_council": {
-    "signers": [
-      "bcrt1qm0fnqwycsmy5mtnkjxfg40x2es3u8sr7zzrfw8",
-      "bcrt1qry6ppvqzpzsyfsz3lzqw8aqyc7vjq2nx78cujs"
-    ],
-    "threshold": 2
-  },
-  "confirmation_depths": {
-    "strata_admin_multisig_update": 144,
-    "strata_seq_manager_multisig_update": 144,
-    "alpen_admin_multisig_update": 144,
-    "operator_update": 144,
-    "sequencer_update": 144,
-    "ol_stf_vk_update": 144,
-    "asm_stf_vk_update": 144,
-    "ee_stf_vk_update": 144,
-    "strata_security_council_multisig_update": 144,
-    "defcon3": 144,
-    "safe_harbor_address_update": 144
-  },
-  "max_seqno_gap": 10
-}"#;
 
 const FAST_ADMIN_SECTION_JSON: &str = r#"{
   "strata_administrator": {
