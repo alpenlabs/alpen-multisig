@@ -19,7 +19,7 @@ pub const BUNDLE_VERSION: u32 = 1;
 pub const LIFETIME_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields, remote = "Self")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BundleFile {
     #[serde(rename = "type")]
     pub bundle_type: String,
@@ -32,52 +32,11 @@ pub struct BundleFile {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields, remote = "Self")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SignatureFile {
     pub signer_pubkey: String,
     pub signature_hex: String,
 }
-
-// Serde accepts positional arrays for structs by default. Require named fields,
-// including inside the signatures array, without losing duplicate-field errors.
-macro_rules! json_object {
-    ($name:ident) => {
-        impl Serialize for $name {
-            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                Self::serialize(self, serializer)
-            }
-        }
-
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                struct Object;
-
-                impl<'de> serde::de::Visitor<'de> for Object {
-                    type Value = $name;
-
-                    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                        formatter.write_str(concat!(
-                            "an object with named fields for ",
-                            stringify!($name)
-                        ))
-                    }
-
-                    fn visit_map<M: serde::de::MapAccess<'de>>(
-                        self,
-                        fields: M,
-                    ) -> Result<$name, M::Error> {
-                        $name::deserialize(serde::de::value::MapAccessDeserializer::new(fields))
-                    }
-                }
-
-                deserializer.deserialize_map(Object)
-            }
-        }
-    };
-}
-
-json_object!(BundleFile);
-json_object!(SignatureFile);
 
 impl BundleFile {
     pub fn from_json(text: &str) -> Result<Self, BundleError> {
@@ -112,6 +71,15 @@ pub enum BundleError {
     MissingSigners(Role),
     #[error("cannot merge different actions, sequence numbers or networks")]
     DifferentBundles,
+}
+
+/// An invalid database row is a server error, even when the upload is valid.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum StoredBundleError {
+    #[error("stored bundle does not match the checked upload")]
+    Mismatch,
+    #[error("invalid stored signature: {0}")]
+    Signature(&'static str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,14 +233,14 @@ impl Bundle {
     /// Coordinator only. The locked database row was checked at admission.
     /// Preserve its timestamp and previously accepted signatures through signer
     /// rotations. Return a file so no caller can count an unchecked signature.
-    pub fn merge_into_stored(&self, stored: BundleFile) -> Result<BundleFile, BundleError> {
+    pub fn merge_into_stored(&self, stored: BundleFile) -> Result<BundleFile, StoredBundleError> {
         if stored.bundle_type != BUNDLE_TYPE
             || stored.version != BUNDLE_VERSION
             || stored.network != self.network
             || stored.seq_no != self.seq_no
             || stored.action_hex != hex::encode(self.action.as_ssz_bytes())
         {
-            return Err(BundleError::DifferentBundles);
+            return Err(StoredBundleError::Mismatch);
         }
 
         let digest =
@@ -282,8 +250,8 @@ impl Bundle {
         merged.created_at = merged.created_at.max(stored.created_at_unix_seconds);
 
         for entry in stored.signatures {
-            let (key, signature) = verify(&entry, &message, None)
-                .map_err(|reason| BundleError::File(format!("stored signature: {reason}")))?;
+            let (key, signature) =
+                verify(&entry, &message, None).map_err(StoredBundleError::Signature)?;
             merged.insert(key, signature);
         }
 

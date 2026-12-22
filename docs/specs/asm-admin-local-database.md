@@ -33,7 +33,7 @@ A change to what the ASM receives on chain requires a new file version.
 ### Check and merge
 
 1. Read the original JSON with `BundleFile::from_json`. Reject missing, repeated, unknown or mistyped
-   fields, positional arrays, bare signature lists and old proposal exports. Preserve duplicate-field detection
+   fields, bare signature lists and old proposal exports. Preserve duplicate-field detection
    when reading HTTP responses. For a list, parse the raw JSON of each element independently.
 2. Run `check_incoming(file, network, now, authorities)` on every import, download, POST and POST response.
    It checks type, version, receiver network, hex and canonical SSZ, then uses `MultisigAction::required_role`.
@@ -66,9 +66,10 @@ A number is used if it is at or below the signing role's last used number, inclu
 1. Unused number. At seven days (604800 seconds) since creation the status is Expired. Otherwise count distinct
    current signers with `Bundle::current_signatures`. At or above today's threshold the status is Approved,
    otherwise Pending. For an Approved Defcon 1 show “Quorum reached”.
-2. Used number and matching queued update. Show Awaiting enactment and remember its activation height.
-   `AsmState::queued` matches the update by action equality and takes the first match. Identical queued actions
-   cannot be told apart. A cancel never enters the queue.
+2. Used number and matching queued update. Show Awaiting enactment. On first matching the action,
+   `AsmState::queued` takes the first equal action and `Observation::update` remembers its update ID and
+   activation height. From then on both ID and action must match. Keep both values after the entry leaves.
+   A cancel never enters the queue.
 3. Used number and no matching queued update. The bundle is over. Apply the first matching rule.
    - If already over on the previous refresh, keep the previous answer, including Outcome unknown.
    - If first seen over, show Outcome unknown.
@@ -79,27 +80,45 @@ A number is used if it is at or below the signing role's last used number, inclu
      consumed the number or the ASM may have refused the update.
    - Otherwise the action is immediate. Show Enacted for a visible change, Superseded for a readable but absent
      change and Outcome unknown for a change that cannot be read.
-4. If a reorganization makes a bundle no longer over, steps 1 and 2 start a new observation history.
+4. A used number that becomes unused again clears the remembered entry and restarts the rule. While the
+   number stays used, only the same action with the remembered ID can reopen an over bundle. Without a
+   remembered ID no queue entry can reopen it.
 
-`visibility::change` checks only the change. Multisig updates require the target's new threshold, added signers
-present and removed signers absent. For a Council rotation this reads the Council. OL verification keys match the
-active or a pending checkpoint predicate by type and condition. ASM and EE verification keys cannot be read.
-The sequencer key must match. Operator additions must all be present, including in mixed updates. A removal-only
-operator update cannot be read. An empty operator change is visible. A safe harbor address must match the installed
-descriptor, so a frozen address can give Superseded. Defcon 1 and 3 need active safe harbor. For Defcon 1, if it
-was already active in the previous state the change cannot be read.
+`visibility::change` answers “cannot be read” for every change already visible on the previous refresh.
+An immediate action in that case gives Outcome unknown. Observing an update leave the queue at its
+activation height still gives Enacted when the change cannot be read.
+
+- Multisig updates require the target's new threshold, added signers present and removed signers absent.
+  For a Council rotation this reads the Council.
+- OL verification keys match the active or a pending checkpoint predicate by type and condition.
+  ASM and EE verification keys cannot be read. The sequencer key must match.
+- Use only active operators (`is_in_current_multisig`). Every added key must be active and none of the
+  removed indices can be active. Indices are never reused. This also covers removal-only updates.
+- A safe harbor address must match the installed descriptor, so a frozen address can give Superseded.
+  Defcon 1 and 3 need active safe harbor.
 
 A cancel takes effect immediately. If its exact target (ID and embedded action) was unseen in the previous queue,
 the change cannot be read. Otherwise it is visible only if the target disappeared before activation. A still queued
 target or a height at or beyond activation means the change is absent. In the activation block the ASM processes
 the target first.
 
+### Accepted shortcomings
+
+- Before the app has seen an update ID, a never-sent bundle can follow a queued twin with the same action.
+- A reorganization that replaces an update ID while the number stays used cannot reopen the old bundle.
+- Two cancels of one target can both show Enacted.
+- Two updates of the same value activating in one block can leave the first at Superseded.
+
 ### New sequence number
 
-`status::next_seq_no` takes one plus the highest of the role's last used number and its held Pending and Approved
-numbers on the loaded network. Expired bundles release their numbers. Refuse exhaustion of `u64` and any result
-more than `max_seqno_gap` above the last used number. A gap exactly at the limit is allowed. No number is reserved
-while a signer reviews a new action. Imports can have old or competing numbers.
+`status::next_seq_no` takes one plus the highest of the role's last used number and its held Pending and
+Approved numbers on the loaded network **with at least one current signer's signature**. Expired and
+unsigned bundles release their numbers. Refuse exhaustion of `u64` or a result above the gap.
+
+Use `status::check_seq_no` for create, cancel and send, including previews. The number must be above the
+signing role's last used number and at most `max_seqno_gap` above it. A manually entered number held by
+another bundle is allowed within that range. No number is reserved during review. Import and sync accept
+every number, including used and competing numbers and numbers above the gap.
 
 ## Coordinator HTTP contract
 
@@ -119,7 +138,9 @@ The coordinator reads the administration section for membership and upload check
 - Errors use the existing `{"error":"bad request: invalid actionHex","errorCode":"bad_request"}` shape.
   Use 400 `bad_request` for a permanently invalid file, 401 `unauthorized` for missing or expired credentials,
   404 `not_found` for a different role (same response as a missing item), 503 `unavailable` for unavailable ASM
-  facts, and 500 `internal_error` for storage failures. Return no other role's data in any response.
+  facts, and 500 `internal_error` for storage failures. A damaged stored row, including a file parse
+  failure or `StoredBundleError` from `merge_into_stored`, always yields 500. Reserve 400 for bad input.
+  Return no other role's data in any response.
   A Council signer cannot see the Administrator's Council rotations through a Council session.
 
 ## App storage and sync
@@ -129,10 +150,12 @@ Disconnect keeps them. Exit discards them. Export anything that never reached th
 Scope every lookup to the loaded network and selected authority. The signing role follows from the action,
 never from a caller's assertion. Check the connected wallet's membership for the selected role, including offline.
 
-The screens call `asm_admin_overview` on entry, every 15 seconds and on screen actions, including after a
-local change. Serialize refreshes so a slow response cannot replace newer observations. Each refresh uses one
-ASM read for all checks, counts and observations. A failed ASM read rejects the refresh and leaves the prior
-view intact. Show the ASM error. Do not silently substitute coordinator data.
+Online and offline, use the connected wallet's key for the signer. Never take that key from the coordinator
+session. Mount one `asm_admin_overview` poll above all screens of the open role. Refresh on entry, every
+15 seconds (including on Create and Admin Wallet), and on every screen action, including after local changes.
+Serialize refreshes so a slow response cannot replace newer observations. Each refresh uses one ASM read
+for all checks, counts and observations. A failed ASM read rejects the refresh and leaves the prior view
+intact. Show the ASM error. Session and coordinator failures always return the local view with `syncError`.
 
 - Work offline skips sign-in and sync. The ASM and the normal send facilities are still used.
 - Online, require the native session's authority and base URL to match before syncing. On sign-in enqueue
@@ -141,11 +164,11 @@ view intact. Show the ASM error. Do not silently substitute coordinator data.
 - Upload each queued bundle of this role and network. Send only current signatures, so departed signers cannot
   prevent acknowledgment. Check and merge the response. Acknowledge only the same bundle with a verified
   signature for every signer sent, even if the coordinator kept different bytes for a signer. A new local
-  signature acquired during an upload must still be uploaded. Only acknowledgment or a permanent invalid-file
-  refusal (400) removes the sent work. A different role, a malformed acknowledgment, a missing signature,
-  a session failure or a temporary outage leaves it queued. Retry on refresh.
-- Report sync failures without losing local work. Return refusals and omitted signers for this call only.
-  Do not retain coordinator responses, warnings or observations about the coordinator.
+  signature acquired during an upload must still be uploaded. Only acknowledgment or a final refusal
+  (HTTP 400, 409, 413, 415 or 422) removes the sent work. Every other failure stays queued, including
+  401, 404, 500, timeouts, missing signatures and malformed acknowledgments. Retry on refresh.
+- Report refusals for this call only. Only file import names omitted signers. Do not retain coordinator
+  responses, warnings or observations about the coordinator.
 
 ## App commands for the screens
 
@@ -179,9 +202,9 @@ send screens. Look up by `bundleId`, including cancels. No separate detail reque
       "status":"awaiting_enactment","signedBy":["0279…1798","03ab…1234"],"threshold":2,
       "createdAtUnixSeconds":1766300000,"expiresAtUnixSeconds":1766904800,
       "activationHeight":900110,"updateIdInQueue":7,"isCancelable":true,
-      "target":null,"ownSends":[{"commitTxid":"aa…01","revealTxid":"bb…02"}]
+      "cancelBundleId":null,"target":null,"ownSends":[{"commitTxid":"aa…01","revealTxid":"bb…02"}]
     }],
-    "syncError":null,"refused":[],"leftOut":[]
+    "syncError":null,"refused":[]
   },
   "error":"ASM unreachable"
 }
@@ -194,29 +217,35 @@ An online refresh can succeed locally with sync problems.
   "input":{"authority":"security_council","baseUrl":"https://coordinator.example/api/v1"},
   "output":{
     "asmHeight":900111,"signers":["tb1q…89","tb1q…32"],"bundles":[],
-    "syncError":"Upload timed out",
-    "refused":[{"direction":"download","bundleId":null,"reason":"invalid actionHex"}],
-    "leftOut":[]
+    "syncError":{"code":"failed","message":"Upload timed out"},
+    "refused":[{"direction":"download","bundleId":null,"reason":"invalid actionHex"}]
   },
   "error":"ASM has no authority for Strata Security Council"
 }
 ```
 
-`refused` entries use `download` or `upload` and a nullable ID if the file could not be decoded.
-`leftOut` entries have the import result shape below. A successful offline refresh has null `syncError`
-and empty sync notices. An online refresh with no problems has the same empty notices.
+`asm_admin_overview` never rejects because of a session or coordinator error. A missing, expired or
+rejected session gives `syncError` such as `{"code":"signed_out","message":"Sign in to sync"}`.
+Offer sign-in while keeping the local view. Other sync errors use `failed`. Successful and offline reads
+have null `syncError`. `refused` entries use `download` or `upload` and a nullable ID if the file could
+not be decoded. There is no `leftOut` in this response.
 
 - `signers` lists current Admin IDs in ASM order. `signedBy` lists the compressed public keys counted
   toward the current threshold. Use the existing Admin ID conversion to display signers and missing approvals.
   `ownSends` lists this app's successful pairs, oldest first, or `[]`. A send never changes the status of a bundle.
 - Derive `title` from sequence number and action using the current fallback wording, including `Cancel #43`.
-  The free-text title and its input disappear. Map self-rotations to `multisig_update`, Council rotations to
-  `council_signer_update`, and all verification key updates to `vk_update`. The remaining values are
-  `operator_set_update`, `sequencer_key_update`, `safe_harbor_address_update`, `defcon_1`, `defcon_3` and `cancel`.
-- Only `awaiting_enactment` has non-null `activationHeight` and `updateIdInQueue` and true `isCancelable`.
-  Use `asmHeight` for the countdown. Only a cancel has a non-null `target`, for example
-  `{"updateId":7,"actionHex":"010a","queued":true}`. Match a queued parent by both ID and action.
-  Show the matching cancels' approval counts. A cancel is independently accessible even without a parent file.
+  Remove the free-text title, its input and “Last change”. Bundles have no change timestamp.
+  Map self-rotations to `multisig_update`, Council rotations to `council_signer_update`, and all verification
+  key updates to `vk_update`. The remaining values are `operator_set_update`, `sequencer_key_update`,
+  `safe_harbor_address_update`, `defcon_1`, `defcon_3` and `cancel`.
+- `activationHeight` and `updateIdInQueue` come from `Observation::update`. Both are null until observed
+  and stay available after the update leaves the queue. Keep the existing “Changed nothing on chain” note.
+  Show a countdown from `asmHeight` only while Awaiting enactment. `isCancelable` means a new cancel can
+  be started under the rule below. `cancelBundleId` links the target to the chosen cancel or is null.
+  Only a cancel has a non-null `target`, for example `{"updateId":7,"actionHex":"010a","queued":true}`.
+  `queued` comes from `AsmState::queued_target`, which checks both ID and embedded action.
+- For Superseded say “Another action used the sequence number, or the ASM did not apply the update.”
+  Keep the existing specific text for a safe harbor address change while the harbor is active.
 - Pending shows `pending`. Approved shows `approved` and `awaiting_enactment`. Past shows `expired`,
   `enacted`, `canceled`, `superseded` and `outcome_unknown`. For Outcome unknown explain that the app
   missed the change or could not read its effect. Use `expiresAtUnixSeconds` for the seven-day countdown.
@@ -224,7 +253,8 @@ and empty sync notices. An online refresh with no problems has the same empty no
 
 ### Create and sign
 
-Call `asm_admin_next_seq_no` before reviewing a new update. Show gap and exhaustion errors without signing.
+Call `asm_admin_next_seq_no` before reviewing a new update. Show gap and exhaustion errors.
+The admin can enter a number within the ASM range even if the suggested number is unavailable.
 
 ```json
 {"input":{"authority":"security_council"},"output":"42","error":"sequence number 42 exceeds max_seqno_gap 10 above the last used number 31"}
@@ -282,9 +312,19 @@ clipboard helper. Export remains available if sync or an ASM refresh fails.
 
 ### Cancel
 
-On starting a cancel, call `asm_admin_prepare_cancel` with the queued bundle ID. Rust checks Awaiting
-enactment and returns an unsigned cancel for the matching queue ID and action with the next sequence
-number. This replaces the old separate queue lookup and cancel builder in this flow.
+For a target with a remembered update ID, Rust calls `status::matching_cancel` with all held candidates
+and their current statuses. Match by network, update ID and embedded action. Choose the lowest sequence
+number among matches that are not over. If all are over, choose the highest number. Return its ID in
+`cancelBundleId` so screens can show that cancel's approval count without repeating the matching rule.
+
+Both `asm_admin_prepare_cancel` and `asm_admin_cancel` require the target to be Awaiting enactment.
+Call `matching_cancel` again with only Pending or Approved candidates that have a current signer's signature.
+If any match, both commands refuse with the existing cancel's sequence number, for example
+`"Cancel #43 already exists for this update"`. Apply the same guard to `isCancelable`. An unsigned
+cancel alone cannot block a new one.
+
+Use the target's bundle ID to prepare and create a cancel. Preparation returns the unsigned action for the
+exact queue entry and the next sequence number. This replaces the old separate queue lookup and builder.
 
 ```json
 {
@@ -295,8 +335,9 @@ number. This replaces the old separate queue lookup and cancel builder in this f
 ```
 
 After the wallet signs that action, call `asm_admin_cancel`. Recheck that the exact target is still queued
-and matches the signed cancel. Return the new cancel bundle's ID. Use the normal sign and send commands
-for subsequent approvals and broadcast. Recheck the target before sending a cancel.
+and matches the signed cancel. Return the new cancel bundle's ID. Use the **cancel's own bundle ID** for
+detail, signing and sending. If the original bundle is missing, show the update decoded from the embedded
+action. Recheck the target before sending a cancel.
 
 ```json
 {
@@ -359,7 +400,8 @@ calls retain their nested `input` argument and snake_case response fields.
 ]
 ```
 
-A missing session resolves to `null`. On the role and action screens, keep reading current values for display
+A missing session resolves to `null`. A session's `signer_pubkey` never supplies the wallet key.
+On the role and action screens, keep reading current values for display
 and convert compressed public keys for the approvals list. Separate display calls never feed `observe`.
 
 ```json

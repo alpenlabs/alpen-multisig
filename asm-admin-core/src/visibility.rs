@@ -46,19 +46,20 @@ fn multisig_change(
 pub(crate) fn change(
     action: &MultisigAction,
     state: &AsmState,
-    harbor_was_active: bool,
+    already_visible: bool,
     target_activation: Option<u32>,
 ) -> Result<Change, StateError> {
+    if already_visible {
+        return Ok(CannotRead);
+    }
+
     let update = match action {
         MultisigAction::Update(update) => update,
         MultisigAction::Cancel(cancel) => {
             let Some(activation) = target_activation else {
                 return Ok(CannotRead);
             };
-            let still_queued = state
-                .queue
-                .iter()
-                .any(|queued| queued.id() == cancel.target_id());
+            let still_queued = state.queued_target(cancel).is_some();
 
             // The ASM processes activations before cancels in the same block.
             return Ok(visible_if(!still_queued && state.height < activation));
@@ -73,20 +74,16 @@ pub(crate) fn change(
         }
         UpdateAction::AsmStfVk(_) | UpdateAction::EeStfVk(_) => CannotRead,
         UpdateAction::Sequencer(update) => visible_if(&state.sequencer_key == update.pub_key()),
-        UpdateAction::OperatorSet(update) => {
-            if update.add_members().is_empty() && !update.remove_members().is_empty() {
-                // Removed indices cannot be reconstructed from today's operator set.
-                CannotRead
-            } else {
-                visible_if(
-                    update
-                        .add_members()
-                        .iter()
-                        .all(|key| state.operators.contains(key)),
-                )
-            }
-        }
-        UpdateAction::Defcon1(_) if harbor_was_active => CannotRead,
+        UpdateAction::OperatorSet(update) => visible_if(
+            update
+                .add_members()
+                .iter()
+                .all(|key| state.operators.values().any(|current| current == key))
+                && update
+                    .remove_members()
+                    .iter()
+                    .all(|index| !state.operators.contains_key(index)),
+        ),
         UpdateAction::Defcon1(_) | UpdateAction::Defcon3(_) => visible_if(state.safe_harbor_active),
         UpdateAction::SafeHarborAddress(update) => {
             visible_if(state.safe_harbor_address == update.address().as_descriptor().to_bytes())

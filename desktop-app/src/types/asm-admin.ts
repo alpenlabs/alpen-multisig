@@ -35,9 +35,13 @@ export type AsmBundle = {
 	threshold: number
 	createdAtUnixSeconds: number
 	expiresAtUnixSeconds: number
+	/** Retain both queue values after the observed update leaves the queue. */
 	activationHeight: number | null
 	updateIdInQueue: number | null
+	/** Can start a new cancel now. */
 	isCancelable: boolean
+	/** Rust selects the matching cancel to display, including after activation. */
+	cancelBundleId: string | null
 	/** Only a cancel has a target. It can arrive without the original bundle. */
 	target: { updateId: number; actionHex: string; queued: boolean } | null
 	ownSends: AsmTxids[]
@@ -55,14 +59,19 @@ export type AsmRefusal = {
 	reason: string
 }
 
+export type AsmSyncError = {
+	code: 'signed_out' | 'failed'
+	message: string
+}
+
+/** One poll for the open role. A sync failure still returns the local view. */
 export type AsmOverview = {
 	asmHeight: number
 	/** Admin IDs in ASM order. signedBy contains compressed public keys. */
 	signers: string[]
 	bundles: AsmBundle[]
-	syncError: string | null
+	syncError: AsmSyncError | null
 	refused: AsmRefusal[]
-	leftOut: AsmLeftOut[]
 }
 
 export type AsmSendPreview = {
@@ -85,6 +94,7 @@ export type AsmBroadcastFailure = {
 
 type Scope = { authority: AsmAuthority }
 type SelectedBundle = Scope & { bundleId: string }
+/** Use the connected wallet's key online and offline. */
 type Signature = { signerPubkey: string; signatureHex: string }
 type SignedAction = Scope & Signature & { seqNo: AsmSequenceNumber; actionHex: string }
 
@@ -98,6 +108,7 @@ export type AsmAdminCommands = {
 	asm_admin_sign: Command<SelectedBundle & Signature, string>
 	asm_admin_import_bundle: Command<Scope & { text: string }, { bundleId: string; leftOut: AsmLeftOut[] }>
 	asm_admin_export_bundle: Command<SelectedBundle, string>
+	/** Prepare and create by target ID. View, sign and send by the cancel's own ID. */
 	asm_admin_prepare_cancel: Command<SelectedBundle, { seqNo: AsmSequenceNumber; actionHex: string }>
 	asm_admin_cancel: Command<SignedAction & { targetBundleId: string }, string>
 	asm_admin_prepare_send: Command<SelectedBundle & { feeRateSatPerKvb: number }, AsmSendPreview>

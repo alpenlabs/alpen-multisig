@@ -9,7 +9,7 @@ use strata_asm_proto_administration::{
 };
 use strata_asm_proto_bridge::BridgeSubprotoV1;
 use strata_asm_proto_checkpoint::CheckpointSubprotocol;
-use strata_asm_txs_admin::actions::MultisigAction;
+use strata_asm_txs_admin::actions::{CancelAction, MultisigAction, UpdateAction};
 use strata_crypto::EvenPublicKey;
 use strata_identifiers::Buf32;
 use strata_predicate::PredicateKey;
@@ -83,7 +83,7 @@ pub struct AsmState {
     pub queue: Vec<QueuedUpdate>,
     pub safe_harbor_active: bool,
     pub safe_harbor_address: Vec<u8>,
-    pub operators: Vec<EvenPublicKey>,
+    pub operators: BTreeMap<u32, EvenPublicKey>,
     pub sequencer_key: Buf32,
     /// Active predicate followed by pending transitions.
     pub checkpoint_predicates: Vec<PredicateKey>,
@@ -102,6 +102,16 @@ impl AsmState {
             .ok_or(StateError::MissingSection("checkpoint"))?
             .try_to_state::<CheckpointSubprotocol>()
             .map_err(|error| StateError::Section("checkpoint", format!("{error:?}")))?;
+        // is_in_current_multisig requires a current entry in the script history.
+        let operators = bridge.operators();
+
+        if operators.historical_nn_scripts().next().is_none() {
+            return Err(StateError::Section(
+                "bridge",
+                "missing operator history".into(),
+            ));
+        }
+
         // The ASM defines the mapping from SPS-50 bytes to update types and depths.
         let waiting_times = (0..=u8::MAX)
             .filter_map(|byte| UpdateTxType::try_from(byte).ok())
@@ -116,11 +126,11 @@ impl AsmState {
             queue: admin.queued().to_vec(),
             safe_harbor_active: bridge.safe_harbor().is_activated(),
             safe_harbor_address: bridge.safe_harbor().address().as_descriptor().to_bytes(),
-            operators: bridge
-                .operators()
+            operators: operators
                 .operators()
                 .iter()
-                .map(|operator| *operator.musig2_pk())
+                .filter(|operator| operators.is_in_current_multisig(operator.idx()))
+                .map(|operator| (operator.idx(), *operator.musig2_pk()))
                 .collect(),
             sequencer_key: *checkpoint.sequencer_key(),
             checkpoint_predicates: std::iter::once(checkpoint.checkpoint_predicate())
@@ -152,11 +162,21 @@ impl AsmState {
         }
     }
 
-    pub fn queued(&self, action: &MultisigAction) -> Option<&QueuedUpdate> {
+    pub fn queued(&self, action: &MultisigAction, update_id: Option<u32>) -> Option<&QueuedUpdate> {
         let MultisigAction::Update(update) = action else {
             return None;
         };
 
-        self.queue.iter().find(|queued| queued.action() == update)
+        self.find_update(update, update_id)
+    }
+
+    pub fn queued_target(&self, cancel: &CancelAction) -> Option<&QueuedUpdate> {
+        self.find_update(cancel.update(), Some(*cancel.target_id()))
+    }
+
+    fn find_update(&self, update: &UpdateAction, update_id: Option<u32>) -> Option<&QueuedUpdate> {
+        self.queue.iter().find(|queued| {
+            update_id.is_none_or(|id| id == *queued.id()) && queued.action() == update
+        })
     }
 }

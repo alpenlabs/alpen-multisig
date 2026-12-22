@@ -30,7 +30,7 @@ fn operators(add: Vec<EvenPublicKey>, remove: Vec<u32>) -> UpdateAction {
 }
 
 #[test]
-fn post_conditions_require_last_seqno_at_least_bundle_number() {
+fn consuming_a_number_cannot_prove_an_unchanged_signer_configuration() {
     let bundle = update(
         UpdateAction::StrataAdminMultisig(StrataAdminMultisigUpdate::new(config(2))),
         1,
@@ -39,7 +39,7 @@ fn post_conditions_require_last_seqno_at_least_bundle_number() {
     let before = see(None, &bundle, &facts);
     assert_eq!(before.status(), Pending);
     consume(&mut facts, &bundle);
-    assert_eq!(see(Some(&before), &bundle, &facts).status(), Enacted);
+    assert_eq!(see(Some(&before), &bundle, &facts).status(), OutcomeUnknown);
 }
 
 #[test]
@@ -67,7 +67,7 @@ fn post_conditions_require_added_keys_present_and_removed_absent() {
 #[test]
 fn operator_set_add_only_visible_when_keys_present() {
     let mut facts = state(100);
-    facts.operators = vec![operator(1), operator(2)];
+    facts.operators = [(0, operator(1)), (1, operator(2))].into();
     assert_eq!(
         visible(operators(vec![operator(1)], vec![]), &facts),
         Visible
@@ -81,7 +81,7 @@ fn operator_set_add_only_visible_when_keys_present() {
 #[test]
 fn operator_set_add_only_missing_key() {
     let mut facts = state(100);
-    facts.operators = vec![operator(1), operator(2)];
+    facts.operators = [(0, operator(1)), (1, operator(2))].into();
     assert_eq!(
         visible(operators(vec![operator(1), operator(3)], vec![]), &facts),
         NotThere
@@ -89,17 +89,39 @@ fn operator_set_add_only_missing_key() {
 }
 
 #[test]
-fn operator_set_remove_only_unreadable_when_count_shrank() {
+fn operator_set_removal_reads_permanent_indices() {
     let mut facts = state(100);
-    facts.operators = vec![operator(1), operator(2)];
-    assert_eq!(visible(operators(vec![], vec![2]), &facts), CannotRead);
+    facts.operators = [(0, operator(1)), (2, operator(3))].into();
+    assert_eq!(visible(operators(vec![], vec![1]), &facts), Visible);
+    assert_eq!(visible(operators(vec![], vec![1, 2]), &facts), NotThere);
+    assert_eq!(
+        visible(operators(vec![operator(1)], vec![2]), &facts),
+        NotThere
+    );
 }
 
 #[test]
-fn operator_set_remove_only_unreadable_when_count_unchanged() {
-    let mut facts = state(100);
-    facts.operators = vec![operator(1), operator(2), operator(3)];
-    assert_eq!(visible(operators(vec![], vec![2]), &facts), CannotRead);
+fn readding_an_inactive_operator_does_not_make_it_visible() {
+    use strata_asm_common::{SectionState, SectionStateExt, Subprotocol};
+    use strata_asm_proto_bridge::BridgeSubprotoV1;
+
+    let mut anchor = genesis();
+    let section = anchor
+        .sections
+        .iter_mut()
+        .find(|section| section.id == BridgeSubprotoV1::ID)
+        .unwrap();
+    let mut bridge = section.try_to_state::<BridgeSubprotoV1>().unwrap();
+    let removed = *bridge.operators().operators()[0].musig2_pk();
+    bridge.apply_operator_set_update(&[operator(1)], &[0]);
+    bridge.apply_operator_set_update(&[removed], &[]);
+    assert_eq!(bridge.operators().operators().len(), 2);
+    *section = SectionState::from_state::<BridgeSubprotoV1>(&bridge).unwrap();
+    let facts = AsmState::from_anchor(&anchor).unwrap();
+    assert_eq!(facts.operators.len(), 1);
+    assert_eq!(visible(operators(vec![removed], vec![]), &facts), NotThere);
+    assert_eq!(visible(operators(vec![], vec![0]), &facts), Visible);
+    assert_eq!(visible(operators(vec![], vec![1]), &facts), NotThere);
 }
 
 #[test]
@@ -391,4 +413,22 @@ fn sequencer_key_is_distinct_from_the_checkpoint_predicate() {
     assert_eq!(visible(action.clone(), &facts), NotThere);
     facts.sequencer_key = [1; 32].into();
     assert_eq!(visible(action, &facts), Visible);
+}
+
+#[test]
+fn an_immediate_change_already_in_force_cannot_be_attributed() {
+    let mut facts = state(100);
+    facts.waiting_times.clear();
+    facts.safe_harbor_active = true;
+    facts.sequencer_key = [7; 32].into();
+
+    for action in [
+        DEFCON_THREE,
+        UpdateAction::Sequencer(SequencerUpdate::new([7; 32].into())),
+    ] {
+        let bundle = update(action, 1);
+        let before = see(None, &bundle, &facts);
+        consume(&mut facts, &bundle);
+        assert_eq!(see(Some(&before), &bundle, &facts).status(), OutcomeUnknown);
+    }
 }

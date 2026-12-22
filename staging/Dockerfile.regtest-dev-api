@@ -32,6 +32,7 @@ RUN mkdir -p orchestrator-be/src \
     && echo 'fn main(){}' > regtest-dev-api/src/main.rs
 
 COPY payout-admin-core payout-admin-core/
+COPY asm-admin-core asm-admin-core/
 
 RUN cargo fetch
 

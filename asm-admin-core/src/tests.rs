@@ -15,7 +15,10 @@ use strata_asm_txs_admin::{
 use crate::{
     bundle::*,
     state::{decode_anchor, AsmState, Authority},
-    status::{next_seq_no, observe, Observation, SequenceError, Status::*},
+    status::{
+        check_seq_no, matching_cancel, next_seq_no, observe, Observation, ObservedUpdate,
+        SequenceError, Status::*,
+    },
 };
 
 mod visibility;
@@ -64,14 +67,23 @@ fn state(height: u32) -> AsmState {
         queue: vec![],
         safe_harbor_active: false,
         safe_harbor_address: vec![],
-        operators: vec![],
+        operators: Default::default(),
         sequencer_key: [0; 32].into(),
         checkpoint_predicates: vec![],
     }
 }
 
 fn file(action: MultisigAction, seq_no: u64, seeds: &[u8]) -> BundleFile {
-    let digest = SigningMessage::for_action(&action, seq_no, NETWORK).compute_sighash();
+    file_for_network(action, seq_no, seeds, NETWORK)
+}
+
+fn file_for_network(
+    action: MultisigAction,
+    seq_no: u64,
+    seeds: &[u8],
+    network: Network,
+) -> BundleFile {
+    let digest = SigningMessage::for_action(&action, seq_no, network).compute_sighash();
     let message = Message::from_digest(digest.0);
     let signatures = seeds
         .iter()
@@ -90,7 +102,7 @@ fn file(action: MultisigAction, seq_no: u64, seeds: &[u8]) -> BundleFile {
     BundleFile {
         bundle_type: BUNDLE_TYPE.into(),
         version: BUNDLE_VERSION,
-        network: NETWORK,
+        network,
         created_at_unix_seconds: NOW,
         seq_no,
         action_hex: hex::encode(action.as_ssz_bytes()),
@@ -128,8 +140,7 @@ fn enqueue(state: &mut AsmState, bundle: &Bundle, activation: u32) {
         .push(QueuedUpdate::new(7, action.clone(), activation));
 }
 
-#[test]
-fn one_anchor_supplies_all_facts() {
+fn genesis() -> strata_asm_common::AnchorState {
     use strata_asm_common::AsmSpec;
     use strata_asm_params::AsmParams;
     use strata_asm_spec::StrataAsmSpec;
@@ -139,7 +150,13 @@ fn one_anchor_supplies_all_facts() {
         &"00".repeat(32),
     );
     let params: AsmParams = serde_json::from_str(&example).unwrap();
-    let anchor = StrataAsmSpec.construct_genesis_state(&params);
+
+    StrataAsmSpec.construct_genesis_state(&params)
+}
+
+#[test]
+fn one_anchor_supplies_all_facts() {
+    let anchor = genesis();
     let decoded = decode_anchor(&json!({"cur_state": anchor})).unwrap();
     let facts = AsmState::from_anchor(&decoded).unwrap();
     assert_eq!(facts.height, 101);
@@ -197,26 +214,19 @@ fn export_is_exact_and_id_matches_the_coordinator() {
 }
 
 #[test]
-fn extra_missing_duplicate_and_positional_fields_are_refused() {
+fn extra_missing_duplicate_and_mistyped_fields_are_refused() {
     let source = file(MultisigAction::Update(DEFCON_ONE), 1, &[1]);
     let text = source.to_json();
+    assert!(BundleFile::from_json(&json!(source.signatures).to_string()).is_err());
     let mut extra = json!(source);
     extra["signatures"][0]["role"] = json!("council");
-    let mut positional = json!(source);
-    positional["signatures"][0] = json!(["key", "signature"]);
 
     for (invalid, problem) in [
         (extra.to_string(), "role"),
-        (positional.to_string(), "signatures[0]"),
         (text.replacen('{', "{\"status\":\"approved\",", 1), "status"),
         (text.replacen('{', "{\"seqNo\":2,", 1), "seqNo"),
         (text.replace("\"seqNo\": 1,", ""), "seqNo"),
         (text.replace("\"seqNo\": 1", "\"seqNo\": -1"), "seqNo"),
-        (json!(source.signatures).to_string(), "object"),
-        (
-            json!([BUNDLE_TYPE, 1, "regtest", NOW, 1, "0109", []]).to_string(),
-            "object",
-        ),
         (format!("{text} {{}}"), "trailing"),
     ] {
         let error = BundleFile::from_json(&invalid).unwrap_err().to_string();
@@ -485,17 +495,20 @@ fn pending_and_approved_expire_after_seven_days_until_the_number_is_used() {
 #[test]
 fn next_number_uses_pending_and_approved_of_this_network_and_role_only() {
     let mut facts = state(1);
-    let pending = update(DEFCON_ONE, 4);
+    let pending = check(file(MultisigAction::Update(DEFCON_ONE), 4, &[1])).bundle;
     let approved = check(file(MultisigAction::Update(DEFCON_THREE), 6, &[1, 2])).bundle;
-    let mut old = file(MultisigAction::Update(DEFCON_ONE), 8, &[]);
+    let mut old = file(MultisigAction::Update(DEFCON_ONE), 8, &[1]);
     old.created_at_unix_seconds -= LIFETIME_SECONDS;
     let expired = check(old).bundle;
-    let other_role = update(
-        UpdateAction::Sequencer(SequencerUpdate::new([1; 32].into())),
+    let other_role = check(file(
+        MultisigAction::Update(UpdateAction::Sequencer(SequencerUpdate::new(
+            [1; 32].into(),
+        ))),
         12,
-    );
-    let mut other = update(DEFCON_ONE, 9).to_file();
-    other.network = Network::Signet;
+        &[7],
+    ))
+    .bundle;
+    let other = file_for_network(MultisigAction::Update(DEFCON_ONE), 9, &[1], Network::Signet);
     let foreign = check_incoming(other, Network::Signet, NOW, &facts.authorities)
         .unwrap()
         .bundle;
@@ -515,15 +528,16 @@ fn next_number_uses_pending_and_approved_of_this_network_and_role_only() {
 #[test]
 fn gap_is_inclusive_and_neither_sequence_nor_time_wraps() {
     let mut facts = state(u32::MAX);
+    let signed = |number| check(file(MultisigAction::Update(DEFCON_ONE), number, &[1])).bundle;
     assert_eq!(
-        next_seq_no(&facts, NETWORK, COUNCIL, [&update(DEFCON_ONE, 9)], NOW).unwrap(),
+        next_seq_no(&facts, NETWORK, COUNCIL, [&signed(9)], NOW).unwrap(),
         10
     );
     assert!(matches!(
-        next_seq_no(&facts, NETWORK, COUNCIL, [&update(DEFCON_ONE, 10)], NOW),
+        next_seq_no(&facts, NETWORK, COUNCIL, [&signed(10)], NOW),
         Err(SequenceError::Gap { .. })
     ));
-    let mut source = file(MultisigAction::Update(DEFCON_ONE), u64::MAX, &[]);
+    let mut source = file(MultisigAction::Update(DEFCON_ONE), u64::MAX, &[1]);
     source.created_at_unix_seconds = u64::MAX;
     let bundle = check_incoming(source, NETWORK, u64::MAX, &facts.authorities)
         .unwrap()
@@ -717,9 +731,161 @@ fn stored_union_preserves_signatures_through_rotation_and_clock_rollback() {
     );
     assert_eq!(
         incoming.merge_into_stored(update(DEFCON_THREE, 1).to_file()),
-        Err(BundleError::DifferentBundles)
+        Err(StoredBundleError::Mismatch)
     );
     let mut corrupt = first.to_file();
     corrupt.signatures[0].signature_hex = "00".repeat(64);
-    assert!(incoming.merge_into_stored(corrupt).is_err());
+    assert!(matches!(
+        incoming.merge_into_stored(corrupt),
+        Err(StoredBundleError::Signature(_))
+    ));
+}
+
+#[test]
+fn canceled_update_stays_canceled_when_the_same_action_is_queued_again() {
+    let first = update(DEFCON_THREE, 1);
+    let later = update(DEFCON_THREE, 3);
+    let mut facts = state(100);
+    enqueue(&mut facts, &first, 105);
+    let queued = see(None, &first, &facts);
+    facts.queue.clear();
+    facts.height += 1;
+    facts.authorities.get_mut(&COUNCIL).unwrap().last_seqno = 2;
+    let canceled = see(Some(&queued), &first, &facts);
+    assert_eq!(canceled.status(), Canceled);
+    assert_eq!(
+        canceled.update(),
+        Some(ObservedUpdate {
+            update_id: 7,
+            activation_height: 105
+        })
+    );
+    consume(&mut facts, &later);
+    facts.height += 1;
+    facts.queue.push(QueuedUpdate::new(8, DEFCON_THREE, 107));
+    let still_canceled = see(Some(&canceled), &first, &facts);
+    assert_eq!(still_canceled.status(), Canceled);
+    assert_eq!(still_canceled.update(), canceled.update());
+    assert_eq!(see(None, &later, &facts).status(), AwaitingEnactment);
+    facts.queue.clear();
+    facts.safe_harbor_active = true;
+    facts.height = 107;
+    assert_eq!(
+        see(Some(&still_canceled), &first, &facts).status(),
+        Canceled
+    );
+}
+
+#[test]
+fn queued_update_needs_both_original_id_and_action() {
+    let bundle = update(DEFCON_THREE, 1);
+    let mut facts = state(100);
+    enqueue(&mut facts, &bundle, 105);
+    let queued = see(None, &bundle, &facts);
+    facts
+        .queue
+        .insert(0, QueuedUpdate::new(8, DEFCON_THREE, 110));
+    let still_queued = see(Some(&queued), &bundle, &facts);
+    assert_eq!(still_queued.update(), queued.update());
+    facts.queue[1] = QueuedUpdate::new(7, DEFCON_ONE, 105);
+    let canceled = see(Some(&still_queued), &bundle, &facts);
+    assert_eq!(canceled.status(), Canceled);
+    let unused = see(Some(&canceled), &bundle, &state(99));
+    assert_eq!(unused.update(), None);
+    assert_eq!(
+        see(Some(&unused), &bundle, &facts)
+            .update()
+            .unwrap()
+            .update_id,
+        8
+    );
+}
+
+#[test]
+fn first_seen_over_cannot_reopen_from_a_queue_entry_without_a_remembered_id() {
+    let bundle = update(DEFCON_THREE, 1);
+    let mut facts = state(100);
+    consume(&mut facts, &bundle);
+    let over = see(None, &bundle, &facts);
+    enqueue(&mut facts, &bundle, 105);
+    let later = see(Some(&over), &bundle, &facts);
+    assert_eq!(later.status(), OutcomeUnknown);
+    assert_eq!(later.update(), None);
+}
+
+#[test]
+fn numbers_are_held_only_by_a_current_signature() {
+    let unsigned = update(DEFCON_ONE, u64::MAX);
+    let signed = check(file(MultisigAction::Update(DEFCON_ONE), 8, &[1])).bundle;
+    let mut facts = state(100);
+    let held = [&unsigned, &signed];
+    assert_eq!(next_seq_no(&facts, NETWORK, COUNCIL, held, NOW).unwrap(), 9);
+    facts.authorities.get_mut(&COUNCIL).unwrap().signers[0] = signer(4);
+    assert_eq!(next_seq_no(&facts, NETWORK, COUNCIL, held, NOW).unwrap(), 1);
+}
+
+#[test]
+fn create_cancel_and_send_check_only_the_asm_range() {
+    let mut facts = state(100);
+    facts.authorities.get_mut(&COUNCIL).unwrap().last_seqno = 3;
+
+    for used in [0, 2, 3] {
+        assert!(matches!(
+            check_seq_no(&facts, COUNCIL, used),
+            Err(SequenceError::Used { .. })
+        ));
+    }
+
+    assert!(check_seq_no(&facts, COUNCIL, 4).is_ok());
+    assert!(check_seq_no(&facts, COUNCIL, 13).is_ok());
+    assert!(matches!(
+        check_seq_no(&facts, COUNCIL, 14),
+        Err(SequenceError::Gap { .. })
+    ));
+    facts.authorities.get_mut(&COUNCIL).unwrap().last_seqno = u64::MAX - 1;
+    assert!(check_seq_no(&facts, COUNCIL, u64::MAX).is_ok());
+    assert!(matches!(
+        check_seq_no(&facts, COUNCIL, 1),
+        Err(SequenceError::Used { .. })
+    ));
+}
+
+#[test]
+fn cancel_selection_matches_the_target_and_orders_by_number_and_outcome() {
+    let target = update(DEFCON_THREE, 1);
+    let cancel = |id, action, number| {
+        check(file(
+            MultisigAction::Cancel(CancelAction::new(id, action)),
+            number,
+            &[1],
+        ))
+        .bundle
+    };
+    let wrong_id = cancel(8, DEFCON_THREE, 2);
+    let wrong_action = cancel(7, DEFCON_ONE, 3);
+    let first = cancel(7, DEFCON_THREE, 4);
+    let last = cancel(7, DEFCON_THREE, u64::MAX);
+    let candidates = [
+        (&wrong_id, Pending),
+        (&wrong_action, Pending),
+        (&last, Approved),
+        (&first, Pending),
+    ];
+    assert_eq!(matching_cancel(&target, 7, candidates), Some(&first));
+    assert_eq!(
+        matching_cancel(&target, 7, [(&first, Superseded), (&last, Pending)]),
+        Some(&last)
+    );
+    assert_eq!(
+        matching_cancel(&target, 7, [(&last, OutcomeUnknown), (&first, Enacted)]),
+        Some(&last)
+    );
+    assert_eq!(matching_cancel(&target, 9, candidates), None);
+}
+
+#[test]
+fn coordinator_list_contains_plain_bundle_files() {
+    let source = update(DEFCON_THREE, 1).to_file();
+    let list: crate::wire::ListResponse = vec![source.clone()];
+    assert_eq!(serde_json::to_value(list).unwrap(), json!([source]));
 }
