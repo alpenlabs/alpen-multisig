@@ -1,3 +1,5 @@
+> **Outdated** — Coordinator proposal handling, status and cancellation. See [ASM admin local database](asm-admin-local-database.md).
+
 # Security Council — Safe Harbour Address Update (V4) Implementation Plan
 
 **Functional contract:** [`security-council-safe-harbor-address.md`](./security-council-safe-harbor-address.md)

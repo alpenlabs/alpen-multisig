@@ -1,3 +1,5 @@
+> **Outdated** — Coordinator proposal handling, status and cancellation. See [ASM admin local database](asm-admin-local-database.md).
+
 # Security Council — Defcon 1 (V1) Implementation Plan
 
 **Functional contract:** [`security-council-defcon.md`](./security-council-defcon.md) — the SSOT for *what*

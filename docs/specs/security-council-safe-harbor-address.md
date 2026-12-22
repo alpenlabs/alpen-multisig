@@ -1,3 +1,5 @@
+> **Outdated** — Coordinator proposal handling, status and cancellation. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Security Council — Safe Harbor Address Update
 
 **Status:** Shipped — four phases, PRs #548, #549, #550, #563; manual walks 2026-09-10 (enacted,

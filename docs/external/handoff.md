@@ -1,3 +1,5 @@
+> **Outdated** — ASM access, send tracking, recovery and fee bumps for commits. See [ASM admin local database](../specs/asm-admin-local-database.md).
+
 # Strata Multisig — Handoff
 
 **Audience:** the Alpen engineers taking ownership of Strata Multisig.

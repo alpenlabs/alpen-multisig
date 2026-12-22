@@ -1,3 +1,5 @@
+> **Outdated** — Proposal storage, quorum checks and enactment detection. See [ASM admin local database](asm-admin-local-database.md).
+
 # ASM v0.5 — Signer Address and Harbor: Master Plan
 
 **Source:** feedback item 60 (feedback document, added after rev. 4). Not filed as a GitHub issue — each

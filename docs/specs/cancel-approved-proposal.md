@@ -1,3 +1,5 @@
+> **Outdated** — Cancel creation, signing, sending and status. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Cancel an Approved Proposal
 
 ## Objective

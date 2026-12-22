@@ -25,8 +25,6 @@ The desktop-app binary build requires Linux system libraries (`libgtk-3-dev`, `l
 
 ### E2E tests in build-test job
 
-The e2e tests (`e2e-tests/tests/e2e_propose_sign.rs`) compile the orchestrator binary and spawn it as a subprocess. Running them in the same job as `cargo build` avoids artifact passing overhead — the binary is already compiled.
-
 The e2e-tests crate is a workspace member, so `cargo test --workspace` covers it alongside the other crates.
 
 ### Caching

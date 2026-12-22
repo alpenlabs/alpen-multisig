@@ -1,3 +1,5 @@
+> **Outdated** — Coordinator proposal handling, status and cancellation. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Security Council — Signer Update
 
 **Status:** Shipped — four phases, PRs #536, #541, #542, #544; manual walk 2026-09-09 over the

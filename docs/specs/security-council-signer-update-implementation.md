@@ -1,3 +1,5 @@
+> **Outdated** — Coordinator proposal handling, status and cancellation. See [ASM admin local database](asm-admin-local-database.md).
+
 # Security Council — Signer Update (V3) Implementation Plan
 
 **Functional contract:** [`security-council-signer-update.md`](./security-council-signer-update.md) —

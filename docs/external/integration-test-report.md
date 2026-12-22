@@ -1,3 +1,5 @@
+> **Outdated** — Coverage of the proposal API and status tests. See [ASM admin local database](../specs/asm-admin-local-database.md).
+
 # Integration Test Report
 
 **Satisfies: Proposal §Deliverables** — Automated integration test suite

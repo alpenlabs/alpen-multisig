@@ -1,3 +1,5 @@
+> **Outdated** — Proposal commands, send progress and reveal recovery. See [ASM admin local database](asm-admin-local-database.md).
+
 # Admin Wallet — Session-Driven Broadcast Signing (R1.1)
 
 **Status:** Shipped — merged to `develop` (R1.1 complete). Evolution: [`admin-wallet-session-driven-broadcast-signing-evolution.md`](../archive/evolution/admin-wallet-session-driven-broadcast-signing-evolution.md).

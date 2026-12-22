@@ -1,3 +1,5 @@
+> **Outdated** — Send claims, stored reveals, retries and progress reports. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Admin Wallet — Pre-sign Commit + Reveal Before Broadcasting (R1.0.1)
 
 > Release 1, step R1.0.1 of the [Admin Wallet implementation plan](./admin-wallet-implementation-plan.md).
