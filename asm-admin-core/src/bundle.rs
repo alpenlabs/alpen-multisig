@@ -28,6 +28,7 @@ pub struct BundleFile {
     pub created_at_unix_seconds: u64,
     pub seq_no: u64,
     pub action_hex: String,
+    #[serde(deserialize_with = "signature_objects")]
     pub signatures: Vec<SignatureFile>,
 }
 
@@ -38,10 +39,45 @@ pub struct SignatureFile {
     pub signature_hex: String,
 }
 
+// Serde also accepts positional arrays for named structs. Require the field names
+// without going through a JSON value, which would discard duplicate fields.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<Self::Value, M::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+
+        reader.deserialize_map(ObjectVisitor(std::marker::PhantomData))
+    }
+}
+
+fn signature_objects<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> Result<Vec<SignatureFile>, D::Error> {
+    let objects = Vec::<Object<SignatureFile>>::deserialize(reader)?;
+
+    Ok(objects.into_iter().map(|object| object.0).collect())
+}
+
 impl BundleFile {
     pub fn from_json(text: &str) -> Result<Self, BundleError> {
         let mut reader = serde_json::Deserializer::from_str(text);
-        let file = serde_path_to_error::deserialize(&mut reader)
+        let Object(file) = serde_path_to_error::deserialize(&mut reader)
             .map_err(|error| BundleError::File(error.to_string()))?;
         reader
             .end()
@@ -136,43 +172,12 @@ pub fn check_incoming(
     now: u64,
     authorities: &Authorities,
 ) -> Result<Checked, BundleError> {
-    if file.bundle_type != BUNDLE_TYPE {
-        return Err(BundleError::WrongType);
-    }
-
-    if file.version != BUNDLE_VERSION {
-        return Err(BundleError::Version(file.version));
-    }
-
-    if file.network != network {
-        return Err(BundleError::Network {
-            expected: network,
-            found: file.network,
-        });
-    }
-
-    let bytes =
-        hex::decode(file.action_hex).map_err(|error| BundleError::Action(error.to_string()))?;
-    let action = MultisigAction::from_ssz_bytes(&bytes)
-        .map_err(|error| BundleError::Action(format!("invalid SSZ: {error:?}")))?;
-
-    if action.as_ssz_bytes() != bytes {
-        return Err(BundleError::Action("noncanonical SSZ".into()));
-    }
-
-    let role = action.required_role();
+    let mut bundle = file.unsigned_bundle(network, now)?;
+    let role = bundle.role();
     let authority = authorities
         .get(&role)
         .ok_or(BundleError::MissingSigners(role))?;
-    let digest = SigningMessage::for_action(&action, file.seq_no, network).compute_sighash();
-    let message = Message::from_digest(digest.0);
-    let mut bundle = Bundle {
-        network,
-        created_at: file.created_at_unix_seconds.min(now),
-        seq_no: file.seq_no,
-        action,
-        signatures: BTreeMap::new(),
-    };
+    let message = bundle.message();
     let mut left_out = Vec::new();
 
     for entry in file.signatures {
@@ -195,7 +200,72 @@ pub fn check_incoming(
     Ok(Checked { bundle, left_out })
 }
 
+impl BundleFile {
+    fn unsigned_bundle(&self, network: Network, now: u64) -> Result<Bundle, BundleError> {
+        if self.bundle_type != BUNDLE_TYPE {
+            return Err(BundleError::WrongType);
+        }
+
+        if self.version != BUNDLE_VERSION {
+            return Err(BundleError::Version(self.version));
+        }
+
+        if self.network != network {
+            return Err(BundleError::Network {
+                expected: network,
+                found: self.network,
+            });
+        }
+
+        let bytes = hex::decode(&self.action_hex)
+            .map_err(|error| BundleError::Action(error.to_string()))?;
+        let action = MultisigAction::from_ssz_bytes(&bytes)
+            .map_err(|error| BundleError::Action(format!("invalid SSZ: {error:?}")))?;
+
+        if action.as_ssz_bytes() != bytes {
+            return Err(BundleError::Action("noncanonical SSZ".into()));
+        }
+
+        Ok(Bundle {
+            network,
+            created_at: self.created_at_unix_seconds.min(now),
+            seq_no: self.seq_no,
+            action,
+            signatures: BTreeMap::new(),
+        })
+    }
+
+    /// Coordinator reads must not expose another role's file, even if a row is damaged.
+    /// Check the stored signatures without applying today's signer list or clock.
+    pub fn validate_stored(
+        &self,
+        network: Network,
+        role: Role,
+        id: &str,
+    ) -> Result<(), StoredBundleError> {
+        let bundle = self
+            .unsigned_bundle(network, self.created_at_unix_seconds)
+            .map_err(|_| StoredBundleError::Mismatch)?;
+
+        if bundle.role() != role
+            || bundle.id().to_string() != id
+            || bundle.merge_into_stored(self.clone())? != *self
+        {
+            return Err(StoredBundleError::Mismatch);
+        }
+
+        Ok(())
+    }
+}
+
 impl Bundle {
+    fn message(&self) -> Message {
+        let digest =
+            SigningMessage::for_action(&self.action, self.seq_no, self.network).compute_sighash();
+
+        Message::from_digest(digest.0)
+    }
+
     /// Returns whether this signer was already present.
     fn insert(&mut self, key: PublicKey, signature: [u8; 64]) -> bool {
         use std::collections::btree_map::Entry;
@@ -243,9 +313,7 @@ impl Bundle {
             return Err(StoredBundleError::Mismatch);
         }
 
-        let digest =
-            SigningMessage::for_action(&self.action, self.seq_no, self.network).compute_sighash();
-        let message = Message::from_digest(digest.0);
+        let message = self.message();
         let mut merged = self.clone();
         merged.created_at = merged.created_at.max(stored.created_at_unix_seconds);
 

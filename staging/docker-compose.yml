@@ -89,18 +89,12 @@ services:
     environment:
       SERVER_HOST: "0.0.0.0"
       SERVER_PORT: "3000"
-      BITCOIN_RPC_URL: http://18.209.229.98:18443
-      BITCOIN_RPC_USER: user
-      BITCOIN_RPC_PASS: password
       STRATA_ADMIN_STATE_RPC_URL: http://18.209.229.98:8080
       ORCHESTRATOR_PROFILE: production
       DATABASE_URL: "${DATABASE_URL:-}"
       AUTH_SESSION_TTL_MS: "86400000"
-      PROPOSAL_EXPIRY_DAYS: "1"
       BITCOIN_NETWORK: regtest
     depends_on:
-      bitcoin:
-        condition: service_healthy
       asm:
         condition: service_healthy
     restart: unless-stopped
