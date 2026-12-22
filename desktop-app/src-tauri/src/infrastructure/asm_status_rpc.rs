@@ -13,10 +13,6 @@ use crate::domain::auth::AuthRole;
 use crate::domain::signer_id::SignerId;
 use crate::infrastructure::network_env;
 
-pub fn default_rpc_url() -> String {
-    "http://127.0.0.1:8080".to_string()
-}
-
 pub struct MultisigConfig {
     /// Admin IDs, in the ASM's canonical order, rendered on the process network.
     pub signers: Vec<String>,
@@ -49,7 +45,7 @@ pub async fn fetch_multisig_config(
 
 pub async fn fetch_role_membership(
     rpc_url: &str,
-) -> Result<(HashMap<AuthRole, Vec<String>>, u64), String> {
+) -> Result<HashMap<AuthRole, Vec<String>>, String> {
     let status_result = rpc_call(rpc_url, "strata_asm_getStatus", json!([])).await?;
     let anchor = decode_anchor_state_from_status(&status_result)?;
     let admin = decode_admin_state(&anchor)?;
@@ -76,7 +72,7 @@ pub async fn fetch_role_membership(
         }
     }
 
-    Ok((role_to_keys, now_unix_ms()))
+    Ok(role_to_keys)
 }
 
 pub async fn fetch_current_vk(rpc_url: &str) -> Result<CurrentVk, String> {
@@ -278,14 +274,6 @@ fn admin_ids(config: &ThresholdConfig) -> Result<Vec<String>, String> {
         .iter()
         .map(|signer| SignerId::from_program(signer.to_byte_array()).admin_id(network))
         .collect())
-}
-
-fn now_unix_ms() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let duration = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    duration.as_millis() as u64
 }
 
 #[cfg(test)]

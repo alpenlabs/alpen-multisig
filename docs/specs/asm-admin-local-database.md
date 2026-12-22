@@ -12,7 +12,8 @@ every bundle, observation, upload and record of a send. Sign in again to sync or
 - Each role has its own bundles on the loaded network. The app checks the connected wallet's key against
   the current ASM signer list. A coordinator session never supplies the signing key.
 - Offline skips sign-in and sync. Admins exchange whole bundles to combine signatures. The app still needs
-  the ASM for checks and the usual Bitcoin connections for sends. Export works even when the ASM is unreachable.
+  the ASM for checks and the usual Bitcoin connections for sends. Already listed bundles remain exportable
+  if the ASM becomes unreachable.
 - Bundle files are unencrypted. Anyone with a copy can read the action and use the signatures.
 
 ## Bundle file
@@ -101,6 +102,10 @@ It computes no ASM status and receives no send reports. One database serves one 
 - A covering copy or a final refusal (HTTP 400, 409, 413, 415 or 422) clears the sent work.
   Other failures leave it queued for another refresh. A timeout, connection failure or HTTP 401 ends the sync
   for this refresh. After another error, such as HTTP 500, the app still tries the other uploads.
+  If the reply lacks a signature for a signer in the upload, the app reports a refusal and keeps the upload
+  queued. An older timestamp alone leaves it queued without a warning because the coordinator's clock may be behind.
+  The entire download and upload pass has 30 seconds. At the deadline the app keeps completed merges and
+  upload results, leaves outstanding work queued and returns the local view with a `failed` sync error.
   Session and sync errors accompany the local view.
   Sign in again for `signed_out`. A damaged row that fails to parse gives 500.
 - Existing coordinator databases must be recreated. The fresh migration does not convert proposals.
@@ -114,9 +119,10 @@ that output and returns 1,500 sats to the wallet. Both fees round up to whole sa
 requires another review.
 
 The app submits the signed pair through Electrum with Bitcoin RPC fallback. Only the sending app remembers
-successful transaction IDs for the bundle. If delivery fails or is uncertain after signing both transactions,
-the error includes both raw transactions. [Save them before closing](../operations/runbook.md#incidents).
-There is no automatic reveal retry or recovery.
+the transaction IDs for each attempt. If delivery fails or is uncertain after signing both transactions,
+the error includes both raw transactions. The app keeps the error and both transactions with the bundle
+in memory, even after leaving Send or disconnecting. Reopen the proposal or cancel to find **Send manually**.
+[Save both transactions before quitting the app](../operations/runbook.md#incidents). There is no automatic reveal retry.
 
 ## Invariants
 
@@ -142,9 +148,12 @@ There is no automatic reveal retry or recovery.
 11. If the app builds a pair, then each fee uses the requested rate and actual virtual size and the commit
     carries no replace signal (`commit_funding::build_pair`, `check_pair`, `FeeRate::fee_sats`).
 12. If the app restarts, then no bundle, send or status survives (`AsmAdminState::new` starts with an empty store).
+13. If delivery of a signed pair fails or is uncertain, then the app keeps the error and both raw transactions
+    with the bundle until exit and shows them only in the sending app (`AsmAdminState::submit`, `OwnSends`).
 
 ## Accepted shortcomings
 
+- If the ASM is unreachable when a role opens, the app lists no bundles, so none can be exported until the ASM answers.
 - Most Past bundles first seen after sign-in, restart or late import have Outcome unknown. Two blocks between refreshes
   can obscure the outcome even while the app runs. Another app may have seen the change. Record outcomes separately
   and check current ASM values where readable. A lagging or dishonest ASM node can give stale or false results.

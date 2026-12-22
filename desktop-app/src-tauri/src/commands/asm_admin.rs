@@ -1,6 +1,6 @@
 use desktop_app::{
     application::asm_admin::{
-        AsmAdminState, ImportResult, Overview, PreparedCancel, SendPreview, SignatureFile, Txids,
+        AsmAdminState, ImportResult, Overview, OwnSend, PreparedCancel, SendPreview, SignatureFile,
     },
     domain::authority::Authority,
 };
@@ -133,7 +133,7 @@ pub async fn asm_admin_send(
     app: State<'_, AsmAdminState>,
     authority: Authority,
     preview: SendPreview,
-) -> Result<Txids, String> {
+) -> Result<OwnSend, String> {
     app.send(authority, preview).await
 }
 

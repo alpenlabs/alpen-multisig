@@ -1,3 +1,4 @@
+import { SendResultCard } from '@/domain/broadcast-proposal/components/send-result-card'
 import { HexCopyRow } from '@/domain/broadcast-proposal/components/hex-copy-row'
 import { ProposalBundleActions } from '@/domain/proposal-detail/components/proposal-bundle-actions'
 import type { Proposal } from '@/hooks/use-asm'
@@ -184,12 +185,16 @@ export function ProposalDetail({ proposal, signerPubkey, decodedData, onSign, on
 export function OwnSends({ pairs }: { pairs: Proposal['ownSends'] }) {
 	return (
 		<>
-			{pairs.map((pair) => (
-				<div key={pair.revealTxid} className="space-y-3 rounded-xl border border-[#e5e7eb] bg-white p-5 shadow-sm">
-					<HexCopyRow label="Commit TXID" value={pair.commitTxid} />
-					<HexCopyRow label="Reveal TXID" value={pair.revealTxid} />
-				</div>
-			))}
+			{pairs.map((pair) =>
+				pair.failure ? (
+					<SendResultCard key={pair.revealTxid} error={pair.failure} />
+				) : (
+					<div key={pair.revealTxid} className="space-y-3 rounded-xl border border-[#e5e7eb] bg-white p-5 shadow-sm">
+						<HexCopyRow label="Commit TXID" value={pair.commitTxid} />
+						<HexCopyRow label="Reveal TXID" value={pair.revealTxid} />
+					</div>
+				),
+			)}
 		</>
 	)
 }

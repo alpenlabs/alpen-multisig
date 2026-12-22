@@ -44,7 +44,7 @@ export type AsmBundle = {
 	cancelBundleId: string | null
 	/** Only a cancel has a target. It can arrive without the original bundle. */
 	target: { updateId: number; actionHex: string; queued: boolean } | null
-	ownSends: AsmTxids[]
+	ownSends: (AsmTxids & { failure?: AsmBroadcastFailure })[]
 }
 
 export type AsmLeftOut = {

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { AsmAdminCommands, AsmOverview } from '@/types/asm-admin'
+import { broadcastFailureSchema } from './ipc-schemas'
 import { tauriCall } from './tauri-bridge'
 
 const sequenceNumber = z.string().refine((value) => /^\d+$/.test(value) && BigInt(value) <= 18446744073709551615n)
@@ -44,7 +45,7 @@ const overview: z.ZodType<AsmOverview> = z.object({
 			isCancelable: z.boolean(),
 			cancelBundleId: z.string().nullable(),
 			target: z.object({ updateId: z.number(), actionHex: z.string(), queued: z.boolean() }).nullable(),
-			ownSends: z.array(pair),
+			ownSends: z.array(pair.extend({ failure: broadcastFailureSchema.optional() })),
 		}),
 	),
 	syncError: z.object({ code: z.enum(['signed_out', 'failed']), message: z.string() }).nullable(),
