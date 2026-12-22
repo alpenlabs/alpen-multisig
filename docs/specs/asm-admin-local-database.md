@@ -128,7 +128,8 @@ The coordinator reads the administration section for membership and upload check
 `authorities`). It never computes the status of a bundle, polls Bitcoin or receives sends.
 
 - GET with no body returns 200 and `wire::ListResponse`, a JSON array of all stored bundle objects for
-  the session role, including old and unsigned bundles. An empty list is `[]`.
+  the session role, including old and unsigned bundles. An empty list is `[]`. Select by stored role
+  and parse the stored text. The receiving app checks the signatures on download.
 - POST with `Content-Type: application/json` takes `wire::UploadRequest`, one bundle object.
   Return 200 and `wire::UploadResponse`, the merged stored object, including on first upload or a repeat.
   No wrapper or separate signature endpoint. Omitted signatures alone never cause a refusal.
@@ -138,8 +139,9 @@ The coordinator reads the administration section for membership and upload check
 - Errors use the existing `{"error":"bad request: invalid actionHex","errorCode":"bad_request"}` shape.
   Use 400 `bad_request` for a permanently invalid file, 401 `unauthorized` for missing or expired credentials,
   404 `not_found` for a different role (same response as a missing item), 503 `unavailable` for unavailable ASM
-  facts, and 500 `internal_error` for storage failures. A damaged stored row, including a file parse
-  failure or `StoredBundleError` from `merge_into_stored`, always yields 500. Reserve 400 for bad input.
+  facts, and 500 `internal_error` for storage failures. Both routes return 500 if a stored file fails
+  to parse. POST also returns 500 for a stored role mismatch or `StoredBundleError` from
+  `merge_into_stored`. Reserve 400 for bad input.
   Return no other role's data in any response.
   A Council signer cannot see the Administrator's Council rotations through a Council session.
 

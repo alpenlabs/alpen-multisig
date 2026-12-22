@@ -1141,10 +1141,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
- "js-sys",
  "num-traits",
  "serde",
- "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -4380,14 +4378,12 @@ name = "orchestrator-be"
 version = "0.5.0-rc.1"
 dependencies = [
  "anyhow",
+ "asm-admin-core",
  "async-trait",
  "axum",
  "bdk_electrum",
  "bitcoin",
- "bitcoin-bosd",
- "chrono",
  "dotenvy",
- "futures",
  "hex",
  "http-body-util",
  "payout-admin-core",
@@ -4395,22 +4391,15 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "sqlx",
  "ssz",
  "strata-asm-admin-threshold-sig",
  "strata-asm-admin-types",
- "strata-asm-bridge-types 0.1.0 (git+https://github.com/alpenlabs/asm?rev=7ada090580ac12af9cd411254415090725efcec1)",
  "strata-asm-common 0.1.0 (git+https://github.com/alpenlabs/asm?rev=7ada090580ac12af9cd411254415090725efcec1)",
  "strata-asm-params",
- "strata-asm-proto-admin",
  "strata-asm-proto-admin-txs",
  "strata-asm-proto-bridge",
- "strata-asm-proto-checkpoint",
- "strata-crypto",
- "strata-l1-envelope-fmt",
- "strata-l1-txfmt",
- "strata-predicate",
+ "strata-asm-spec",
  "thiserror 1.0.69",
  "tokio",
  "tower",
@@ -6163,7 +6152,6 @@ checksum = "ee6798b1838b6a0f69c007c133b8df5866302197e404e8b6ee8ed3e3a5e68dc6"
 dependencies = [
  "base64 0.22.1",
  "bytes",
- "chrono",
  "crc",
  "crossbeam-queue",
  "either",
@@ -6241,7 +6229,6 @@ dependencies = [
  "bitflags 2.13.0",
  "byteorder",
  "bytes",
- "chrono",
  "crc",
  "digest 0.10.7",
  "dotenvy",
@@ -6283,7 +6270,6 @@ dependencies = [
  "base64 0.22.1",
  "bitflags 2.13.0",
  "byteorder",
- "chrono",
  "crc",
  "dotenvy",
  "etcetera",
@@ -6318,7 +6304,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2d12fe70b2c1b4401038055f90f151b78208de1f9f89a7dbfd41587a10c3eea"
 dependencies = [
  "atoi",
- "chrono",
  "flume",
  "futures-channel",
  "futures-core",
@@ -8184,7 +8169,6 @@ dependencies = [
  "tower-layer",
  "tower-service",
  "tracing",
- "uuid",
 ]
 
 [[package]]

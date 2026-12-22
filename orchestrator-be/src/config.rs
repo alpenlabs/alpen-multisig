@@ -11,12 +11,6 @@ pub struct Config {
     pub auth_session_ttl_ms: u64,
     pub strata_admin_state_rpc_url: String,
     pub database_url: Option<String>,
-    /// Bitcoin RPC for `/ready` health checks only (broadcast runs in the desktop app).
-    pub bitcoin_rpc_url: String,
-    pub bitcoin_rpc_user: String,
-    pub bitcoin_rpc_pass: String,
-    /// How many days a pending proposal stays valid before it expires. Env: PROPOSAL_EXPIRY_DAYS.
-    pub proposal_expiry_days: u64,
     /// The chain the ASM is anchored to. Env: BITCOIN_NETWORK (default `regtest`).
     pub bitcoin_network: bitcoin::Network,
 }
@@ -98,16 +92,6 @@ impl Config {
                 }
                 url
             },
-            bitcoin_rpc_url: std::env::var("BITCOIN_RPC_URL")
-                .unwrap_or_else(|_| "http://127.0.0.1:18443".to_string()),
-            bitcoin_rpc_user: std::env::var("BITCOIN_RPC_USER")
-                .unwrap_or_else(|_| "rpcuser".to_string()),
-            bitcoin_rpc_pass: std::env::var("BITCOIN_RPC_PASS")
-                .unwrap_or_else(|_| "rpcpass".to_string()),
-            proposal_expiry_days: std::env::var("PROPOSAL_EXPIRY_DAYS")
-                .unwrap_or_else(|_| "7".to_string())
-                .parse()
-                .context("PROPOSAL_EXPIRY_DAYS must be a valid u64")?,
             bitcoin_network: parse_network(
                 &std::env::var("BITCOIN_NETWORK").unwrap_or_else(|_| "regtest".to_string()),
             )?,
