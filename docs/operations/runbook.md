@@ -52,10 +52,10 @@ The wallet panel and commit funding use the connected wallet:
 
 ### Failed or uncertain ASM send
 
-**The app never recovers a reveal.** If the commit confirms without the reveal, the commit output may be lost.
+**The app never retries a reveal automatically.** If the commit confirms without the reveal, the commit output may be lost.
 A second send can cost a second pair of fees.
 
-1. Save both raw transactions from the error, if present, before leaving the result.
+1. Save both raw transactions from **Send manually** before quitting the app. You can reopen the proposal or cancel in the sending app to find them.
 2. Check the commit and reveal with your Bitcoin node, especially if delivery was uncertain.
 3. For a delivery failure, submit the saved commit if missing.
 4. Submit the saved reveal if missing once the node knows the commit.

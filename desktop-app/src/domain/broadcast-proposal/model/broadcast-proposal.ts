@@ -1,18 +1,11 @@
 import { deviceCopy } from '@/lib/device-copy'
 import type { WalletVendor } from '@/wallet/types'
-import { z } from 'zod'
+import { broadcastFailureSchema } from '@/api/ipc-schemas'
 import type { AsmBroadcastFailure } from '@/types/asm-admin'
-
-const failure: z.ZodType<AsmBroadcastFailure> = z.object({
-	code: z.literal('broadcast_failed'),
-	message: z.string(),
-	commitTxHex: z.string().min(1),
-	revealTxHex: z.string().min(1),
-})
 
 export function broadcastFailure(raw: string): AsmBroadcastFailure | null {
 	try {
-		return failure.safeParse(JSON.parse(raw)).data ?? null
+		return broadcastFailureSchema.safeParse(JSON.parse(raw)).data ?? null
 	} catch {
 		return null
 	}

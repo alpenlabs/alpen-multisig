@@ -130,7 +130,7 @@ impl CommitFunding for AdminWalletCommitFunding {
 }
 
 /// Check the signed transactions before either can leave the app.
-fn check_pair(
+pub(crate) fn check_pair(
     commit: &Transaction,
     commit_fee: u64,
     reveal: &Transaction,
@@ -170,42 +170,22 @@ fn check_pair(
     Ok(())
 }
 
-/// Once both transactions exist, every failure must let the admin copy both.
-pub(crate) fn pair_failure(message: &str, commit: &Transaction, reveal: &Transaction) -> String {
-    use crate::infrastructure::broadcast_tx::tx_to_hex;
-
-    serde_json::json!({
-        "code": "broadcast_failed",
-        "message": message,
-        "commitTxHex": tx_to_hex(commit),
-        "revealTxHex": tx_to_hex(reveal),
-    })
-    .to_string()
-}
-
-pub async fn build_pair(
+pub(crate) async fn build_pair(
     funding: &dyn CommitFunding,
     reveal: Reveal,
     keypair: &bitcoin::key::UntweakedKeypair,
     rate: FeeRate,
-) -> Result<(Transaction, Transaction), String> {
+) -> Result<(Transaction, Transaction, u64), String> {
     let amount = reveal.commit_amount(rate)?;
     let (commit, paid) = funding
         .build_signed_commit(&reveal.commit_address, amount, rate)
         .await
         .map_err(|error| error.to_string())?;
-    let signed = reveal.sign(keypair, &commit).and_then(|signed| {
-        check_pair(&commit, paid, &signed, rate)
-            .map_err(|error| pair_failure(&format!("Pair not sent. {error}"), &commit, &signed))?;
-
-        Ok(signed)
-    });
-
-    if signed.is_err() {
+    let signed = reveal.sign(keypair, &commit).inspect_err(|_| {
         funding.release(commit.compute_txid());
-    }
+    })?;
 
-    Ok((commit, signed?))
+    Ok((commit, signed, paid))
 }
 
 #[cfg(test)]
@@ -335,6 +315,9 @@ mod tests {
                 address.script_pubkey()
             );
             assert!(check_pair(&commit, paid + 1, &signed, rate).is_err());
+            let mut underpaid = signed.clone();
+            underpaid.output[1].value += Amount::ONE_SAT;
+            assert!(check_pair(&commit, paid, &underpaid, rate).is_err());
             signed.input[0].witness.push([0; 8]);
             assert!(check_pair(&commit, paid, &signed, rate).is_err());
             commit.input[0].sequence = bitcoin::Sequence::ENABLE_RBF_NO_LOCKTIME;

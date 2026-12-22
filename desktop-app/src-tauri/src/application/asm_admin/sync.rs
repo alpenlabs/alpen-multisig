@@ -1,5 +1,8 @@
+use std::time::Duration;
+
 use asm_admin_core::bundle::{Bundle, BundleFile};
 use serde::Serialize;
+use tokio::time::timeout;
 
 use super::local_database::{LocalDatabase, Refresh};
 use crate::application::orchestrator_client::{OrchestratorClient, OrchestratorError};
@@ -48,6 +51,8 @@ impl Sync {
     }
 }
 
+const SYNC_TIMEOUT: Duration = Duration::from_secs(30);
+
 impl LocalDatabase {
     fn download(&mut self, read: &Refresh<'_>, text: &str) -> Result<(), String> {
         let file = BundleFile::from_json(text).map_err(|error| error.to_string())?;
@@ -81,12 +86,12 @@ impl LocalDatabase {
 
         // Check the response against what was sent. Merge compares it with
         // what we hold now, including any signatures added during the upload.
-        let complete = read.covers(&answer, sent);
+        let complete = read.covers_signers(&answer, sent);
         let id = self.merge(read, answer, false)?;
 
         if !complete {
             return Err(format!(
-                "The coordinator did not acknowledge the creation time and all signers of {id}"
+                "The coordinator did not acknowledge all signers of {id}"
             ));
         }
 
@@ -98,8 +103,37 @@ impl LocalDatabase {
         read: &Refresh<'_>,
         client: &impl OrchestratorClient,
     ) -> Sync {
+        self.synchronize_with_limit(read, client, SYNC_TIMEOUT)
+            .await
+    }
+
+    pub(super) async fn synchronize_with_limit(
+        &mut self,
+        read: &Refresh<'_>,
+        client: &impl OrchestratorClient,
+        limit: Duration,
+    ) -> Sync {
         let mut sync = Sync::default();
 
+        if timeout(limit, self.sync_bundles(read, client, &mut sync))
+            .await
+            .is_err()
+        {
+            sync.sync_error = Some(SyncError {
+                code: "failed",
+                message: "Coordinator sync timed out.".into(),
+            });
+        }
+
+        sync
+    }
+
+    async fn sync_bundles(
+        &mut self,
+        read: &Refresh<'_>,
+        client: &impl OrchestratorClient,
+        sync: &mut Sync,
+    ) {
         match client.bundles().await {
             Ok(files) => {
                 for file in files {
@@ -114,7 +148,7 @@ impl LocalDatabase {
             }
             Err(error) => {
                 if sync.failure(error) {
-                    return sync;
+                    return;
                 }
             }
         }
@@ -153,7 +187,5 @@ impl LocalDatabase {
                 reason,
             });
         }
-
-        sync
     }
 }

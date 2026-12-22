@@ -7,7 +7,7 @@ use super::AsmAdminState;
 use crate::{
     application::{
         commit_funding::{
-            build_pair, pair_failure, AdminWalletCommitFunding, CommitFunding, PairPreview,
+            build_pair, check_pair, AdminWalletCommitFunding, CommitFunding, PairPreview,
         },
         tx_broadcaster::{broadcast_pair_with_fallback, FailureKind, TxBroadcaster, TxOutcome},
         wallet_service::WalletService,
@@ -37,9 +37,20 @@ pub struct SendPreview {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Txids {
+pub struct OwnSend {
     pub commit_txid: String,
     pub reveal_txid: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<BroadcastFailure>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BroadcastFailure {
+    pub code: &'static str,
+    pub message: String,
+    pub commit_tx_hex: String,
+    pub reveal_tx_hex: String,
 }
 
 struct Plan {
@@ -159,7 +170,11 @@ impl AsmAdminState {
         Ok(self.plan(authority, id, fee_rate, false).await?.preview)
     }
 
-    pub async fn send(&self, authority: Authority, preview: SendPreview) -> Result<Txids, String> {
+    pub async fn send(
+        &self,
+        authority: Authority,
+        preview: SendPreview,
+    ) -> Result<OwnSend, String> {
         let plan = self
             .plan(
                 authority,
@@ -187,7 +202,7 @@ impl AsmAdminState {
         preview: SendPreview,
         plan: Plan,
         broadcasters: &[Arc<dyn TxBroadcaster>],
-    ) -> Result<Txids, String> {
+    ) -> Result<OwnSend, String> {
         if plan.preview != preview {
             return Err("The preview changed. Review the new amounts before sending.".into());
         }
@@ -197,8 +212,27 @@ impl AsmAdminState {
             preview: preview.pair,
             device: plan.environment.hw_device,
         };
-        let (commit, reveal) = build_pair(&funding, plan.reveal, &plan.keypair, plan.rate).await?;
-        let sent = broadcast(&funding, broadcasters, &commit, &reveal).await?;
+        let (commit, reveal, paid) =
+            build_pair(&funding, plan.reveal, &plan.keypair, plan.rate).await?;
+        // From here on, every error must leave both signed transactions with the bundle.
+        let delivery = match check_pair(&commit, paid, &reveal, plan.rate) {
+            Ok(()) => broadcast(&funding, broadcasters, &commit, &reveal).await,
+            Err(error) => {
+                funding.release(commit.compute_txid());
+
+                Err(format!("Pair not sent. {error}"))
+            }
+        };
+        let sent = OwnSend {
+            commit_txid: commit.compute_txid().to_string(),
+            reveal_txid: reveal.compute_txid().to_string(),
+            failure: delivery.err().map(|message| BroadcastFailure {
+                code: "broadcast_failed",
+                message,
+                commit_tx_hex: broadcast_tx::tx_to_hex(&commit),
+                reveal_tx_hex: broadcast_tx::tx_to_hex(&reveal),
+            }),
+        };
         let mut store = self.store.lock().await;
 
         // Bundles cannot be deleted while the process runs.
@@ -210,6 +244,10 @@ impl AsmAdminState {
             held.own_sends.push(sent.clone());
         }
 
+        if let Some(failure) = sent.failure {
+            return Err(serde_json::json!(failure).to_string());
+        }
+
         Ok(sent)
     }
 }
@@ -219,7 +257,7 @@ async fn broadcast(
     broadcasters: &[Arc<dyn TxBroadcaster>],
     commit: &Transaction,
     reveal: &Transaction,
-) -> Result<Txids, String> {
+) -> Result<(), String> {
     let commit_hex = broadcast_tx::tx_to_hex(commit);
     let reveal_hex = broadcast_tx::tx_to_hex(reveal);
 
@@ -255,20 +293,13 @@ async fn broadcast(
             }
         };
 
-        return Err(pair_failure(
-            &format!("{message} {}", failure.message()),
-            commit,
-            reveal,
-        ));
+        return Err(format!("{message} {}", failure.message()));
     }
 
     funding.record_broadcast(commit).await;
     funding.record_broadcast(reveal).await;
 
-    Ok(Txids {
-        commit_txid: commit.compute_txid().to_string(),
-        reveal_txid: reveal.compute_txid().to_string(),
-    })
+    Ok(())
 }
 
 #[cfg(test)]
@@ -386,6 +417,17 @@ mod tests {
             };
             let commit = decode("commitTxHex");
             let reveal = decode("revealTxHex");
+            let overview = application.overview(COUNCIL, None).await.unwrap();
+            let entry = overview.bundles[0].own_sends.last().unwrap();
+            assert_eq!(entry.commit_txid, commit.compute_txid().to_string());
+            assert_eq!(entry.reveal_txid, reveal.compute_txid().to_string());
+            assert_eq!(serde_json::to_value(entry).unwrap()["failure"], failure);
+            let exported = application.export_bundle(COUNCIL, &id).await.unwrap();
+
+            for field in ["message", "commitTxHex", "revealTxHex"] {
+                assert!(!exported.contains(failure[field].as_str().unwrap()));
+            }
+
             let actual = &commit.output[reveal.input[0].previous_output.vout as usize];
             assert_eq!(actual.script_pubkey, address.script_pubkey());
             assert_eq!(actual.value.to_sat(), preview.pair.commit_amount_sats);
@@ -416,9 +458,12 @@ mod tests {
             .unwrap();
         assert_eq!(wallet.reserved_outpoints().len(), 2);
         let view = application.overview(COUNCIL, None).await.unwrap();
-        assert_eq!(view.bundles[0].own_sends.len(), 1);
-        assert_eq!(view.bundles[0].own_sends[0].commit_txid, sent.commit_txid);
-        assert_eq!(view.bundles[0].own_sends[0].reveal_txid, sent.reveal_txid);
+        let history = &view.bundles[0].own_sends;
+        assert_eq!(history.len(), 5);
+        assert!(history[..4].iter().all(|entry| entry.failure.is_some()));
+        assert!(history[4].failure.is_none());
+        assert_eq!(history[4].commit_txid, sent.commit_txid);
+        assert_eq!(history[4].reveal_txid, sent.reveal_txid);
         let text = application.export_bundle(COUNCIL, &id).await.unwrap();
         let reopened = app(&url, 1).await;
         reopened.import_bundle(COUNCIL, &text).await.unwrap();

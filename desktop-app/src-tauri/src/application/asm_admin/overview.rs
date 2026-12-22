@@ -9,7 +9,7 @@ use strata_asm_txs_admin::actions::{MultisigAction, UpdateAction};
 use super::{
     local_database::{LocalDatabase, Refresh},
     sync::Sync,
-    Txids,
+    OwnSend,
 };
 use crate::domain::authority::Authority;
 
@@ -42,7 +42,7 @@ pub struct BundleView {
     pub is_cancelable: bool,
     pub cancel_bundle_id: Option<String>,
     pub target: Option<Target>,
-    pub own_sends: Vec<Txids>,
+    pub own_sends: Vec<OwnSend>,
 }
 
 #[derive(Debug, Serialize)]

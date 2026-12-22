@@ -26,7 +26,7 @@ use crate::{
 };
 use local_database::{LocalDatabase, Refresh};
 pub use overview::{BundleView, Overview, Target};
-pub use send::{SendPreview, Txids};
+pub use send::{OwnSend, SendPreview};
 pub use sync::{Refusal, Sync, SyncError};
 
 #[derive(Debug, Serialize)]

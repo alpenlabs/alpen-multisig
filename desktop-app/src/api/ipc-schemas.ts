@@ -1,5 +1,12 @@
 import { z } from 'zod'
 
+export const broadcastFailureSchema = z.object({
+	code: z.literal('broadcast_failed'),
+	message: z.string(),
+	commitTxHex: z.string().min(1),
+	revealTxHex: z.string().min(1),
+})
+
 // signing.ts schemas
 export const sighashResultSchema = z.object({
 	sighashHex: z.string(),

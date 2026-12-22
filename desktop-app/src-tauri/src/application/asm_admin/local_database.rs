@@ -20,12 +20,12 @@ use crate::domain::{
     auth::AuthRole, authority::Authority as SelectedAuthority, signer_id::SignerId,
 };
 
-use super::{ImportResult, OmittedSignature, PreparedCancel, Txids};
+use super::{ImportResult, OmittedSignature, OwnSend, PreparedCancel};
 
 pub(super) struct Held {
     pub bundle: Bundle,
     pub observation: Observation,
-    pub own_sends: Vec<Txids>,
+    pub own_sends: Vec<OwnSend>,
     pub queued: bool,
 }
 
@@ -136,12 +136,15 @@ impl<'a> Refresh<'a> {
 
     /// Compare checked copies of the same bundle by signer, regardless of signature bytes.
     pub fn covers(&self, coordinator: &Bundle, held: &Bundle) -> bool {
-        held.created_at() <= coordinator.created_at()
-            && held.current_signatures(self.authority).all(|(key, _)| {
-                coordinator
-                    .current_signatures(self.authority)
-                    .any(|(other, _)| key == other)
-            })
+        held.created_at() <= coordinator.created_at() && self.covers_signers(coordinator, held)
+    }
+
+    pub fn covers_signers(&self, coordinator: &Bundle, held: &Bundle) -> bool {
+        held.current_signatures(self.authority).all(|(key, _)| {
+            coordinator
+                .current_signatures(self.authority)
+                .any(|(other, _)| key == other)
+        })
     }
 
     pub fn check_number(&self, number: u64) -> Result<(), String> {

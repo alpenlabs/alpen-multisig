@@ -23,7 +23,14 @@ const bundle: AsmBundle = {
 	isCancelable: false,
 	cancelBundleId: 'cancel',
 	target: null,
-	ownSends: [],
+	ownSends: [
+		{ commitTxid: 'commit', revealTxid: 'reveal' },
+		{
+			commitTxid: 'other',
+			revealTxid: 'second',
+			failure: { code: 'broadcast_failed', message: 'Commit rejected.', commitTxHex: '0100', revealTxHex: '0200' },
+		},
+	],
 }
 const cancel: AsmBundle = {
 	...bundle,

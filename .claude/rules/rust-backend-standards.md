@@ -35,6 +35,7 @@ paths:
 10. If an upload is valid for the session, then accept it regardless of order.
 11. If the app builds a pair, then use the rate and each signed virtual size for fees and omit the commit's replace signal.
 12. If the app restarts, then no bundle, send or status survives.
+13. If delivery of a signed pair fails or is uncertain, then keep the error and both raw transactions with the bundle until exit and show them only in the sending app.
 
 ## Payout admin local database
 

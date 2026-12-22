@@ -216,6 +216,15 @@ fn import_is_strict_but_names_bad_signatures_and_preserves_large_numbers() {
         assert!(database.import(&read, &bad).is_err());
     }
 
+    let mut other = file(1, &[]);
+    let update = strata_asm_txs_admin::actions::updates::SequencerUpdate::new([1; 32].into());
+    let action =
+        strata_asm_txs_admin::actions::MultisigAction::Update(UpdateAction::Sequencer(update));
+    other.action_hex = hex::encode(ssz::Encode::as_ssz_bytes(&action));
+    assert_eq!(
+        database.import(&read, &other.to_json()).unwrap_err(),
+        "Bundle belongs to another role"
+    );
     assert!(database.held.is_empty());
     let result = database.import(&read, &text).unwrap();
     assert_eq!(result.left_out.len(), 2);
@@ -231,6 +240,25 @@ fn import_is_strict_but_names_bad_signatures_and_preserves_large_numbers() {
         .create(&read, None, 1, ACTION.into(), signature(2, 1, ACTION))
         .is_err());
     assert!(Refresh::new(NETWORK, COUNCIL, key(3), &facts, NOW).is_err());
+}
+
+#[test]
+fn an_expired_bundle_cannot_be_signed() {
+    let facts = AsmState::from_anchor(&genesis()).unwrap();
+    let read = refresh(&facts, 1);
+    let mut database = LocalDatabase::default();
+    let mut expired = file(1, &[]);
+    expired.created_at_unix_seconds -= asm_admin_core::bundle::LIFETIME_SECONDS;
+    let id = database
+        .import(&read, &expired.to_json())
+        .unwrap()
+        .bundle_id;
+    assert_eq!(
+        database
+            .sign(&read, &id, signature(1, 1, ACTION))
+            .unwrap_err(),
+        "Only Pending or Approved bundles can be signed"
+    );
 }
 
 #[test]
@@ -348,6 +376,10 @@ async fn coordinator_list_checks_raw_elements_and_uploads_the_union() {
         .import(&read, &file(1, &[1]).to_json())
         .unwrap()
         .bundle_id;
+    assert_eq!(
+        database.approved(&read, &id).unwrap_err(),
+        "Only Approved bundles can be sent"
+    );
     let second = file(1, &[2, 3]).to_json();
     let duplicate = file(2, &[1]).to_json().replacen('{', r#"{"seqNo":2,"#, 1);
     let list = format!("[{duplicate},{second}]");
@@ -436,6 +468,49 @@ async fn no_response_to_download_or_first_upload_stops_sync_and_keeps_both_bundl
             assert_eq!(requests, ["GET"]);
         }
     }
+}
+
+#[tokio::test]
+async fn sync_deadline_keeps_downloads_and_completed_uploads() {
+    let facts = AsmState::from_anchor(&genesis()).unwrap();
+    let read = refresh(&facts, 1);
+    let mut database = LocalDatabase::default();
+
+    for number in [1, 2, 3] {
+        database
+            .import(&read, &file(number, &[1]).to_json())
+            .unwrap();
+    }
+
+    let first = database.held.values().next().unwrap().bundle.to_file();
+    let url = serve(Router::new().route(
+        BUNDLES,
+        get(|| async { Json(vec![file(4, &[2])]) }).post(
+            move |Json(upload): Json<BundleFile>| async move {
+                if upload != first {
+                    std::future::pending::<()>().await;
+                }
+
+                Json(upload)
+            },
+        ),
+    ))
+    .await;
+    let client = HttpOrchestratorClient::new(url).with_bearer_token("token".into());
+    let sync = database
+        .synchronize_with_limit(&read, &client, std::time::Duration::from_millis(500))
+        .await;
+    let error = sync.sync_error.unwrap();
+    assert_eq!(error.code, "failed");
+    assert!(error.message.contains("timed out"));
+    assert_eq!(database.held.len(), 4);
+    let queued: Vec<_> = database
+        .held
+        .values()
+        .filter(|held| held.bundle.seq_no() != 4)
+        .map(|held| held.queued)
+        .collect();
+    assert_eq!(queued, [false, true, true]);
 }
 
 #[tokio::test]
@@ -602,7 +677,7 @@ fn an_older_copy_with_every_signature_still_needs_an_upload() {
         .merge(&read, read.check(copy.clone()).unwrap().bundle, false)
         .unwrap();
     assert!(database.get(&id).unwrap().queued);
-    assert!(database.reply(&read, &current, &copy.to_json()).is_err());
+    database.reply(&read, &current, &copy.to_json()).unwrap();
     assert!(database.get(&id).unwrap().queued);
     database
         .reply(&read, &current, &current.to_file().to_json())
