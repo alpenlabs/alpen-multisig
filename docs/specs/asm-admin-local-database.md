@@ -171,6 +171,8 @@ intact. Show the ASM error. Session and coordinator failures always return the l
   covers what was sent. Keep any new local signatures missing from the response queued. Only acknowledgment
   or a final refusal (HTTP 400, 409, 413, 415 or 422) removes the sent work. Every other failure stays queued, including
   401, 404, 500, timeouts, missing signatures and malformed acknowledgments. Retry on refresh.
+  Stop sync for this refresh on a timeout, connection failure or HTTP 401, but continue other uploads
+  after a bundle error such as HTTP 500.
 - Report refusals for this call only. Only file import names omitted signers. Do not retain coordinator
   responses, warnings or observations about the coordinator.
 

@@ -36,6 +36,7 @@ impl Sync {
         }
     }
 
+    /// Return whether to stop this refresh instead of trying the next upload.
     fn failure(&mut self, error: OrchestratorError) -> bool {
         let signed_out = matches!(error, OrchestratorError::Backend { status: 401, .. });
         self.sync_error = Some(SyncError {
@@ -43,7 +44,7 @@ impl Sync {
             message: error.to_string(),
         });
 
-        signed_out
+        signed_out || matches!(error, OrchestratorError::Request(_))
     }
 }
 
