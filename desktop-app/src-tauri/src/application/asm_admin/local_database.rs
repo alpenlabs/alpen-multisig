@@ -22,10 +22,12 @@ use crate::domain::{
 
 use super::{ImportResult, OmittedSignature, OwnSend, PreparedCancel};
 
+pub(super) const CHECKING: &str = "The Admin Wallet and Electrum have yet to check previous sends.";
+
 pub(super) struct Held {
     pub bundle: Bundle,
     pub observation: Observation,
-    pub checked: bool,
+    pub check_error: Option<String>,
     pub own_sends: Vec<OwnSend>,
     pub queued: bool,
 }
@@ -202,14 +204,18 @@ impl LocalDatabase {
 
         if let Some(held) = self.held.get_mut(&id) {
             held.queued = queued;
-            held.checked &= held.bundle.sent_reveals() == bundle.sent_reveals();
+
+            if held.bundle.sent_reveals() != bundle.sent_reveals() {
+                held.check_error = Some(CHECKING.into());
+            }
+
             held.bundle = bundle;
             held.observation = observation;
         } else {
             self.held.insert(
                 id.clone(),
                 Held {
-                    checked: bundle.sent_reveals().is_empty(),
+                    check_error: (!bundle.sent_reveals().is_empty()).then(|| CHECKING.into()),
                     bundle,
                     observation,
                     queued,

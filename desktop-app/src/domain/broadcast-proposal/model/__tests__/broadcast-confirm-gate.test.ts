@@ -54,7 +54,13 @@ assert.ok(fundingSignerMismatch('trezor', 'none'))
 assert.ok(!fundingSignerMismatch('ledger', 'hardware'))
 assert.ok(!fundingSignerMismatch('mnemonic', 'mnemonic'))
 
-const rejected = { code: 'broadcast_failed', message: 'Reveal rejected', commitTxHex: '0200', revealTxHex: '0201' }
+const rejected = {
+	code: 'broadcast_failed',
+	message: 'Reveal rejected',
+	commitTxHex: '0200',
+	revealTxHex: '0201',
+	childTxHex: '0202',
+}
 assert.deepEqual(broadcastFailure(JSON.stringify(rejected)), rejected)
 assert.equal(broadcastFailure(JSON.stringify({ ...rejected, revealTxHex: '' })), null)
 assert.equal(broadcastFailure('Insufficient funds'), null)

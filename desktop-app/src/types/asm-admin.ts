@@ -50,6 +50,7 @@ export type AsmRaisePreview = {
 	childFeeSats: number
 	childVbytes: number
 	inputCount: number
+	addsCoins: boolean
 	outputSats: number
 	commitMined: boolean
 }
@@ -76,6 +77,7 @@ export type AsmBundle = {
 	/** Only a cancel has a target. It can arrive without the original bundle. */
 	target: { updateId: number; actionHex: string; queued: boolean } | null
 	canSend: boolean
+	sendUnavailable?: string
 	ownSends: AsmOwnSend[]
 }
 
@@ -127,6 +129,7 @@ export type AsmBroadcastFailure = {
 	message: string
 	commitTxHex: string
 	revealTxHex: string
+	childTxHex: string
 }
 
 type Scope = { authority: AsmAuthority }

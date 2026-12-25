@@ -68,6 +68,7 @@ pub struct AsmAdminState {
     wallet: WalletSession,
     envelopes: EnvelopeKeyCache,
     store: Mutex<Store>,
+    reads: Mutex<()>,
     sync: Mutex<()>,
     delivery: Mutex<()>,
 }
@@ -80,6 +81,7 @@ impl AsmAdminState {
             wallet,
             envelopes: EnvelopeKeyCache::default(),
             store: Mutex::default(),
+            reads: Mutex::default(),
             sync: Mutex::default(),
             delivery: Mutex::default(),
         }
@@ -87,7 +89,6 @@ impl AsmAdminState {
 
     /// The key selected at membership check, independent of any coordinator credentials.
     pub async fn select_signer(&self, pubkey: &str) -> Result<(), String> {
-        let _guard = self.delivery.lock().await;
         let mut store = self.store.lock().await;
         let selected = pubkey.parse().ok();
 
@@ -95,7 +96,8 @@ impl AsmAdminState {
             for database in store.roles.values_mut() {
                 for held in database.held.values_mut() {
                     held.own_sends.clear();
-                    held.checked = held.bundle.sent_reveals().is_empty();
+                    held.check_error = (!held.bundle.sent_reveals().is_empty())
+                        .then(|| local_database::CHECKING.into());
                 }
             }
         }
@@ -137,8 +139,15 @@ impl AsmAdminState {
         authority: Authority,
         action: impl FnOnce(&mut LocalDatabase, &Refresh<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut store = self.store.lock().await;
+        let _read = self.reads.lock().await;
+        let signer = self.store.lock().await.signer;
         let state = self.read().await?;
+        let mut store = self.store.lock().await;
+
+        if store.signer != signer {
+            return Err("The signer changed".into());
+        }
+
         let (database, read) = store.refresh(self.network, authority, &state)?;
 
         let result = action(database, &read);
@@ -148,29 +157,21 @@ impl AsmAdminState {
     }
 
     pub async fn overview(&self, authority: Authority) -> Result<Overview, String> {
-        let needs_check = self
-            .store
-            .lock()
-            .await
-            .roles
-            .get(&authority)
-            .is_some_and(|database| database.held.values().any(|held| !held.checked));
-
-        if needs_check {
-            if let Ok(_guard) = self.delivery.try_lock() {
-                let _ = self.check_pairs(authority, false).await;
+        let unavailable = match self.wallet.current() {
+            Some(wallet) if wallet.network() == self.network => {
+                wallet.sync_status().last_error.map(|error| error.message)
             }
-        }
-
-        let unavailable = self
-            .wallet
-            .current()
-            .is_some_and(|wallet| wallet.sync_status().last_error.is_some());
+            _ => Some("Connect the Admin Wallet".into()),
+        };
         self.local(authority, |database, read| {
             let mut overview = database.overview(read, authority);
 
-            if unavailable {
+            if let Some(reason) = unavailable {
                 for bundle in &mut overview.bundles {
+                    if bundle.status == asm_admin_core::status::Status::Approved {
+                        bundle.send_unavailable = Some(reason.clone());
+                    }
+
                     bundle.can_send = false;
 
                     for send in &mut bundle.own_sends {

@@ -25,6 +25,7 @@ const raise = {
 	childFeeSats: 339,
 	childVbytes: 169,
 	inputCount: 2,
+	addsCoins: false,
 	outputSats: 811,
 	commitMined: true,
 	feeRateSatPerKvb: 1_001,
@@ -52,7 +53,6 @@ for (const [bundle, unavailable, expected] of [
 				maxSatPerKvb: 10_000_000,
 				source: 'node',
 				estimatedAtMs: 1_700_000_000_000,
-				commitDustSats: 1_500,
 			}}
 			selection={{ kind: 'custom', satPerKvb: 1_001 }}
 			onSelectPreset={() => {}}

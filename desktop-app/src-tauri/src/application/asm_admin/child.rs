@@ -44,6 +44,7 @@ pub struct RaisePreview {
     pub child_fee_sats: u64,
     pub child_vbytes: u64,
     pub input_count: usize,
+    pub adds_coins: bool,
     pub output_sats: u64,
     pub commit_mined: bool,
 }
@@ -134,9 +135,19 @@ impl Parents<'_> {
         loop {
             let child_vbytes = child_vbytes(inputs.len());
             // If replacing a child, then cover its fee plus 1 sat/vB for the replacement.
-            let minimum_fee_sats = previous_fee_sats
+            let mut minimum_fee_sats = previous_fee_sats
                 .checked_add(child_vbytes)
                 .ok_or("Fee overflow")?;
+
+            if let Some(old) = self.old_child {
+                // If the child grows, then its own rate must still strictly increase.
+                // Two u64 factors fit in u128. Even an empty transaction has nonzero size.
+                let at_old_rate =
+                    u128::from(previous_fee_sats) * u128::from(child_vbytes) / old.vsize() as u128;
+                minimum_fee_sats = minimum_fee_sats
+                    .max(u64::try_from(at_old_rate + 1).map_err(|_| "Fee overflow")?);
+            }
+
             let child_fee_sats = rate
                 .fee_sats(parent_size + child_vbytes)?
                 .saturating_sub(parent_fee)
@@ -158,6 +169,7 @@ impl Parents<'_> {
                     child_fee_sats,
                     child_vbytes,
                     input_count: inputs.len(),
+                    adds_coins: fixed_inputs < inputs.len(),
                     output_sats,
                     commit_mined: self.commit_mined,
                 };
@@ -282,7 +294,7 @@ impl AsmAdminState {
         id: &str,
         reveal_id: &str,
         fee_rate: u64,
-    ) -> Result<(Arc<WalletService>, OwnSend, Transaction, Child), String> {
+    ) -> Result<(Arc<WalletService>, OwnSend, Child), String> {
         let rate = FeeRate::new(fee_rate, FALLBACK_MIN_RELAY_SAT_PER_KVB)
             .map_err(|error| error.to_string())?;
         let service = self
@@ -290,7 +302,7 @@ impl AsmAdminState {
             .current()
             .filter(|wallet| wallet.can_sign() && wallet.network() == self.network)
             .ok_or("Connect the Admin Wallet")?;
-        self.check_pairs(authority, false).await?;
+        self.check_pairs(authority, Some(id)).await?;
 
         if !self
             .wallet
@@ -300,30 +312,26 @@ impl AsmAdminState {
             return Err("The Admin Wallet changed".into());
         }
 
-        let (send, reveal) = self
+        let send = self
             .local(authority, |database, read| {
                 database.approved(read, id)?;
                 let held = database.get(id)?;
-                let send = held
-                    .own_sends
+                held.own_sends
                     .iter()
-                    .find(|send| send.reveal_txid == reveal_id && send.can_raise && held.checked)
-                    .ok_or("No open pair for this wallet")?;
-                let reveal = held
-                    .bundle
-                    .sent_reveals()
-                    .iter()
-                    .find(|transaction| transaction.compute_txid().to_string() == reveal_id)
-                    .ok_or("Missing signed reveal")?;
-
-                Ok((send.clone(), reveal.clone()))
+                    .find(|send| {
+                        send.reveal_txid == reveal_id
+                            && send.can_raise
+                            && held.check_error.is_none()
+                    })
+                    .cloned()
+                    .ok_or("No open pair for this wallet".into())
             })
             .await?;
         let child = {
             let wallet = service.wallet.lock().await;
             let parents = Parents {
                 commit: &send.commit_tx,
-                reveal: &reveal,
+                reveal: &send.reveal_tx,
                 commit_mined: matches!(send.commit, Delivery::Mined { .. }),
                 old_child: send
                     .child_tx
@@ -340,7 +348,7 @@ impl AsmAdminState {
             )?
         };
 
-        Ok((service, send, reveal, child))
+        Ok((service, send, child))
     }
 
     pub async fn prepare_raise_fee(
@@ -351,7 +359,7 @@ impl AsmAdminState {
         fee_rate: u64,
     ) -> Result<RaisePreview, String> {
         let _guard = self.delivery.lock().await;
-        let (_, _, _, child) = self.replacement(authority, id, reveal_id, fee_rate).await?;
+        let (_, _, child) = self.replacement(authority, id, reveal_id, fee_rate).await?;
 
         Ok(child.preview)
     }
@@ -363,7 +371,7 @@ impl AsmAdminState {
     ) -> Result<OwnSend, String> {
         let _guard = self.delivery.lock().await;
         let id = &preview.bundle_id;
-        let (service, mut send, reveal, child) = self
+        let (service, mut send, child) = self
             .replacement(
                 authority,
                 id,
@@ -379,14 +387,20 @@ impl AsmAdminState {
         let sources = Sources::new(&self.config()?);
         let signed = child.sign(&service).await?;
         let child_id = signed.compute_txid();
-        self.local(authority, |database, read| database.approved(read, id))
-            .await
-            .inspect_err(|_| service.release_reservation(child_id))?;
+        self.local(authority, |database, read| {
+            if database.get(id)?.own_send(&send.reveal_tx).is_none() {
+                return Err("The signer changed".into());
+            }
+
+            database.approved(read, id)
+        })
+        .await
+        .inspect_err(|_| service.release_reservation(child_id))?;
         send.save_bundle = false;
         send.child_tx = Some(Arc::new(signed));
         send.child_txid = Some(child_id.to_string());
         send.child = Delivery::Missing;
-        send.deliver(&service, &sources, &reveal, true).await;
+        send.deliver(&service, &sources, true).await;
         let result = self.remember(authority, id, send).await;
         service.release_reservation(child_id);
 

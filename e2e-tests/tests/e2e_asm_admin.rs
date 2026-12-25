@@ -314,7 +314,7 @@ impl Flow {
         let sent = self
             .proposer
             .state
-            .send(ROLE, preview.clone())
+            .send_with_coordinator(ROLE, preview.clone(), None)
             .await
             .unwrap();
         let [sender, other] = self.both().await;
@@ -499,7 +499,9 @@ async fn propose_to_enacted(database: &str) {
     drop(flow.proposer);
     let restarted = App::open(flow.config, FAST_ENACTMENT.mnemonic).await;
     assert!(restarted.refresh(None).await.bundles.is_empty());
-    let recovered = restarted.refresh(flow.coordinator.as_ref()).await;
+    restarted.refresh(flow.coordinator.as_ref()).await;
+    restarted.state.rebroadcast().await;
+    let recovered = restarted.refresh(None).await;
     let finished = bundle(&recovered, &id, OutcomeUnknown);
     assert_eq!(finished.own_sends.len(), 1);
     assert!(matches!(

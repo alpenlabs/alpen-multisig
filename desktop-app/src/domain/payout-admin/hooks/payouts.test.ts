@@ -122,7 +122,7 @@ const bundling = app.slice(
 assert.match(bundling, /release_stale_reservations\(/)
 assert.ok(
 	bundling.indexOf('release_stale_reservations(') <
-		bundling.indexOf('let reserved = wallet_service.reserved_outpoints()'),
+		bundling.indexOf('let reserved = wallet_service.reserved_outpoints(&wallet)'),
 )
 assert.doesNotMatch(bundling, /pending_payout\.expires_at/)
 const overview = app.slice(app.indexOf('pub async fn pending_and_past('), app.indexOf('pub async fn import_bundle('))

@@ -21,9 +21,10 @@ const { CancelProposalScreen } = await import('../cancel-proposal-screen')
 
 const failure = {
 	code: 'broadcast_failed',
-	message: 'Commit accepted. Reveal delivery is uncertain.',
+	message: 'The node refused the commit.',
 	commitTxHex: '0100aa',
 	revealTxHex: '0200bb',
+	childTxHex: '0300cc',
 } as const
 const session = {
 	selectedRole: AuthRole.StrataSecurityCouncil,
@@ -56,8 +57,8 @@ for (const cancel of [false, true]) {
 				commitTxid: 'commit',
 				revealTxid: 'reveal',
 				childTxid: 'child',
-				commit: { status: 'mempool' },
-				reveal: { status: 'unknown', reason: failure.message },
+				commit: { status: 'refused', reason: failure.message },
+				reveal: { status: 'missing' },
 				child: { status: 'missing' },
 				packageRefused: false,
 				checkedAtUnixSeconds: 1,
@@ -92,15 +93,19 @@ for (const cancel of [false, true]) {
 		)
 	}
 	const html = render(bundle)
+	assert.ok(
+		render({ ...bundle, ownSends: [], sendUnavailable: 'Cannot reach Electrum' }).includes('Cannot reach Electrum'),
+	)
 
 	for (const text of [
 		'Send failed',
-		'Unknown — ' + failure.message,
+		'Refused — ' + failure.message,
 		'Not in the mempool',
 		failure.message,
 		'Send manually',
 		failure.commitTxHex,
 		failure.revealTxHex,
+		failure.childTxHex,
 	]) {
 		assert.ok(html.includes(text), bundle.actionType + ' must show ' + text)
 	}
@@ -108,7 +113,7 @@ for (const cancel of [false, true]) {
 	const [send] = bundle.ownSends
 	const mempool = { status: 'mempool' } as const
 	const refused = { status: 'refused', reason: 'Fee too low' } as const
-	const waiting = { ...send, reveal: mempool, child: mempool, canRaise: true, failure: undefined }
+	const waiting = { ...send, commit: mempool, reveal: mempool, child: mempool, canRaise: true, failure: undefined }
 	const path = cancel ? '/proposals/id/cancel' : '/proposals/id'
 
 	for (const [proposal, canSend, canRaise] of [

@@ -205,7 +205,11 @@ export function BroadcastDetailsCard({
 										<span className="flex min-w-0 flex-col">
 											<span className="text-body-sm font-medium text-[#111827]">Admin wallet</span>
 											<span className="text-mono-sm text-[#9ca3af]">
-												{raising ? 'Uses funds from this send' : 'Pays the network fee'}
+												{raising
+													? bundle.addsCoins
+														? 'Adds confirmed funds from the Admin Wallet'
+														: 'Uses funds from this send'
+													: 'Pays the network fee'}
 											</span>
 										</span>
 									</span>

@@ -832,6 +832,20 @@ pub(super) async fn during_download<T>(
 }
 
 #[tokio::test]
+async fn signer_selection_does_not_wait_for_an_asm_read() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let application = app(&format!("http://{}", listener.local_addr().unwrap()), 1).await;
+
+    tokio::select! {
+        result = application.overview(COUNCIL) => panic!("Read ended early: {result:?}"),
+        () = async {
+            let (_stream, _) = timeout(LOCAL_LIMIT, listener.accept()).await.unwrap().unwrap();
+            timeout(LOCAL_LIMIT, application.select_signer(&key(2).to_string())).await.unwrap().unwrap();
+        } => {}
+    }
+}
+
+#[tokio::test]
 async fn local_work_does_not_wait_for_a_download() {
     use strata_asm_common::{SectionState, SectionStateExt, Subprotocol};
     use strata_asm_proto_administration::AdministrationSubprotocol;

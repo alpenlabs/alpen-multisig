@@ -125,7 +125,10 @@ impl App {
     async fn send(&self, id: &str, rate: u64) -> OwnSend {
         let preview = self.state.prepare_send(ROLE, id, rate).await.unwrap();
 
-        self.state.send(ROLE, preview).await.unwrap()
+        self.state
+            .send_with_coordinator(ROLE, preview, None)
+            .await
+            .unwrap()
     }
 }
 
@@ -143,14 +146,20 @@ async fn offline_replacements_before_and_after_commit_confirmation() {
     let sent = flow
         .proposer
         .state
-        .send(ROLE, preview.clone())
+        .send_with_coordinator(ROLE, preview.clone(), None)
         .await
         .unwrap();
     assert_eq!(sent.child, Delivery::Mempool, "{sent:?}");
-    assert!(flow.proposer.state.send(ROLE, preview).await.is_err());
+    assert!(flow
+        .proposer
+        .state
+        .send_with_coordinator(ROLE, preview, None)
+        .await
+        .is_err());
     assert_eq!(flow.pool().len(), 3);
 
     let restarted = flow.restart(&id).await;
+    restarted.state.rebroadcast().await;
     let view = restarted.refresh(None).await;
     let held = bundle(&view, &id, Approved);
     assert!(!held.can_send);
@@ -232,7 +241,25 @@ async fn lost_reveal_rebroadcast_and_offline_raise_without_old_child() {
     assert!(bundle(&other, &id, Approved).own_sends.is_empty());
     assert!(flow.pool().is_empty());
 
-    let restarted = flow.restart(&id).await;
+    let restarted = App::open(flow.config.clone(), FAST_ENACTMENT.mnemonic).await;
+    let original = flow.proposer.state.export_bundle(ROLE, &id).await.unwrap();
+    let mut file = BundleFile::from_json(&original).unwrap();
+    let mut forged: Transaction =
+        bitcoin::consensus::encode::deserialize_hex(&file.sent_reveals[0]).unwrap();
+    let witness = &forged.input[0].witness;
+    forged.input[0].witness =
+        bitcoin::Witness::from_slice(&[&[0; 64][..], &witness[1], &witness[2]]);
+    assert_eq!(forged.compute_txid().to_string(), sent.reveal_txid);
+    file.sent_reveals = vec![bitcoin::consensus::encode::serialize_hex(&forged)];
+    restarted
+        .state
+        .import_bundle(ROLE, &file.to_json())
+        .await
+        .unwrap();
+    restarted.state.rebroadcast().await;
+    assert!(flow.broadcasts.is_empty());
+    assert!(bundle(&restarted.refresh(None).await, &id, Approved).can_send);
+    flow.proposer.exchange(&restarted, &id).await;
     restarted.state.rebroadcast().await;
     assert_eq!(flow.pool(), [sent.reveal_txid]);
     let view = restarted.refresh(None).await;
@@ -241,6 +268,8 @@ async fn lost_reveal_rebroadcast_and_offline_raise_without_old_child() {
     assert_eq!(recovered.child, Delivery::Missing);
     let wallet = restarted.wallet.current().unwrap();
     assert_eq!(wallet.get_balance().await.unwrap().total_sats, 0);
+    // With the reveal missing again, the package must use the verified witness.
+    flow.expire_mempool().await;
     flow.raise(&restarted, &id, recovered, 5_000, true, 2).await;
 }
 
@@ -307,6 +336,14 @@ async fn full_mempool_refuses_low_commit_but_accepts_package_and_raise() {
     let held = bundle(&view, &id, Approved);
     assert!(held.can_send);
     assert!(!held.own_sends[0].can_raise);
+
+    let electrum = flow.config.read().unwrap().custom_electrum_url.clone();
+    flow.config.write().unwrap().custom_electrum_url = Some("tcp://127.0.0.1:1".into());
+    flow.proposer.state.rebroadcast().await;
+    flow.config.write().unwrap().custom_electrum_url = electrum;
+    flow.proposer.state.rebroadcast().await;
+    assert!(flow.broadcasts.is_empty());
+    assert!(bundle(&flow.proposer.refresh(None).await, &id, Approved).can_send);
 
     let sent = flow.proposer.send(&id, 10_000).await;
     assert_eq!(sent.child, Delivery::Mempool, "{sent:?}");
@@ -450,6 +487,19 @@ async fn expired_and_finished_bundles_leave_missing_reveal_alone() {
         assert!(!held.can_send);
         assert!(!held.own_sends[0].can_raise);
         assert_eq!(held.own_sends[0].reveal, Delivery::Missing);
+        let change = flow.transaction(&sent.commit_txid).await.output[1]
+            .value
+            .to_sat();
+        assert_eq!(
+            app.wallet
+                .current()
+                .unwrap()
+                .get_balance()
+                .await
+                .unwrap()
+                .total_sats,
+            change
+        );
         assert!(app.state.prepare_send(ROLE, &id, RATE).await.is_err());
         assert!(app
             .state
@@ -486,6 +536,7 @@ async fn unreachable_electrum_leaves_delivery_unknown_and_send_disabled() {
     }
 
     let restarted = flow.restart(&id).await;
+    restarted.state.rebroadcast().await;
     let view = restarted.refresh(None).await;
     assert!(!bundle(&view, &id, Approved).can_send);
 }
@@ -665,10 +716,11 @@ async fn coordinator_upload_order_timeout_and_recovery_after_another_signature()
     let from_file = flow.restart(&id).await;
     let online = App::open(flow.config.clone(), FAST_ENACTMENT.mnemonic).await;
 
-    for view in [
-        from_file.refresh(None).await,
-        online.refresh(Some(&server)).await,
-    ] {
+    online.refresh(Some(&server)).await;
+
+    for app in [&from_file, &online] {
+        app.state.rebroadcast().await;
+        let view = app.refresh(None).await;
         let held = bundle(&view, &id, Approved);
         assert_eq!(held.signed_by.len(), 3);
         assert_eq!(held.own_sends.len(), 1);
@@ -681,4 +733,58 @@ async fn coordinator_upload_order_timeout_and_recovery_after_another_signature()
     let deposit = flow.deposit(&flow.cosigner, 100_000).await;
     flow.mine_only(&[&deposit]).await;
     online_send(&mut flow, &server, &id, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bitcoind"]
+async fn raise_with_added_coin_exceeds_old_child_rate() {
+    let flow = Flow::start(None).await;
+    let id = flow.approved().await;
+    let probe = flow
+        .proposer
+        .state
+        .prepare_send(ROLE, &id, 1_000)
+        .await
+        .unwrap();
+    let size = probe.total_fee_sats;
+    let rate = (100_000 - 400) / size * 1_000;
+    let sent = flow.proposer.send(&id, rate).await;
+    let old_child = flow.transaction(sent.child_txid.as_ref().unwrap()).await;
+    let deposit = flow.deposit(&flow.proposer, 200_000).await;
+    flow.mine_only(&[&deposit]).await;
+    let preview = flow
+        .proposer
+        .state
+        .prepare_raise_fee(ROLE, &id, &sent.reveal_txid, rate + 3_000)
+        .await
+        .unwrap();
+    assert_eq!(preview.input_count, 3);
+    let minimum = preview.previous_fee_sats * preview.child_vbytes / old_child.vsize() as u64 + 1;
+    assert_eq!(preview.minimum_fee_sats, minimum);
+    assert_eq!(preview.child_fee_sats, minimum);
+    let raised = flow.proposer.state.raise_fee(ROLE, preview).await.unwrap();
+    assert_eq!(raised.child, Delivery::Mempool);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bitcoind"]
+async fn raise_preview_only_checks_the_selected_bundle() {
+    let flow = Flow::start(None).await;
+    flow.deposit(&flow.proposer, 100_000).await;
+    flow.harness.mine_block(None).await.unwrap();
+    let first = flow.approved().await;
+    let second = flow.update(2, vec![flow.added], vec![]).await;
+    flow.approve(&second).await;
+    let sent = flow.proposer.send(&first, RATE).await;
+    flow.proposer.send(&second, RATE).await;
+    let restarted = flow.restart(&first).await;
+    flow.proposer.exchange(&restarted, &second).await;
+    restarted
+        .state
+        .prepare_raise_fee(ROLE, &first, &sent.reveal_txid, 5_000)
+        .await
+        .unwrap();
+    let view = restarted.refresh(None).await;
+    assert_eq!(bundle(&view, &first, Approved).own_sends.len(), 1);
+    assert!(bundle(&view, &second, Approved).own_sends.is_empty());
 }

@@ -21,7 +21,7 @@ alwaysApply: false
 
 [Invariants and enforcing functions](../../docs/specs/asm-admin-local-database.md#invariants)
 
-1. If a bundle is imported or uploaded, then check the exact fields, type, version and receiver network.
+1. If a bundle is imported or uploaded, then check the exact fields including `sentReveals`, type, version and receiver network.
 2. If the network, number and action bytes match, then merge by signer and keep the later creation time.
 3. If a signature is admitted, then it verifies for the message and key and the key is a current signer of the action's role.
 4. If the app reports a status, then derive it locally from the bundle, one ASM state, the clock and this run's observations.
@@ -39,8 +39,9 @@ alwaysApply: false
 16. If the app restarts, then recover sends only from loaded bundles, the synced wallet and Electrum. If Electrum fails, then infer no absence and disable Send.
 17. If the bundle is not Approved, then do not send, rebroadcast or raise. If the pair belongs to another wallet, then do not display, rebroadcast or raise it.
 18. If a loaded pair is open, then lock the commit change, reveal coin and child output. Keep evicted commit inputs locked until refusal while Approved. Release change if approval lapses and the child is gone.
-19. If a bundle is loaded, then refuse ordinary fee bumps for all three transactions. If raising, then replace only the child, add only confirmed inputs and enforce the replacement minimum.
-20. If the commit is refused, then stop. If fee policy rejects the reveal and a child is available, then package only the reveal and child.
+19. If a bundle is loaded, then refuse ordinary fee bumps for all three transactions. If raising, then replace only the child and add only confirmed inputs. If replacing a child, then pay at least the old fee plus 1 sat/vB of the replacement and strictly increase the child's own fee rate.
+20. If the commit is refused, then stop and preserve the refusal across failed checks. If fee policy rejects the reveal and a child is available, then package only the reveal and child.
+21. If the app treats a stored reveal as a wallet send, then its first input spends output zero of a commit funded by this wallet, its control block and inscription script match that output's Taproot address, and its Schnorr signature verifies (`own_commit`).
 
 ## Payout admin local database
 

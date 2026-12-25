@@ -29,8 +29,6 @@ pub struct BundleFile {
     pub created_at_unix_seconds: u64,
     pub seq_no: u64,
     pub action_hex: String,
-    // Bundles written before fee raises have no sentReveals.
-    #[serde(default)]
     pub sent_reveals: Vec<String>,
     pub signatures: Vec<SignatureFile>,
 }

@@ -178,7 +178,7 @@ impl WalletService {
                 let txid = wtx.tx_node.txid.to_string();
                 let vsize_vbytes = tx.vsize() as u64;
                 let fee_sats = wallet.calculate_fee(tx).ok().map(|fee| fee.to_sat());
-                let is_rbf_signaling = !self.pairs.contains(tx)
+                let is_rbf_signaling = !self.pairs.contains(&wallet, tx)
                     && tx.input.iter().any(|input| input.sequence.is_rbf());
                 Some(UnconfirmedTxDto {
                     txid,
@@ -290,7 +290,7 @@ impl WalletService {
         if wallet
             .tx_graph()
             .get_tx(parsed_txid)
-            .is_some_and(|transaction| self.pairs.contains(&transaction))
+            .is_some_and(|transaction| self.pairs.contains(&wallet, &transaction))
         {
             return Err(BumpFeeError::TxNotReplaceable {
                 txid: txid.to_string(),

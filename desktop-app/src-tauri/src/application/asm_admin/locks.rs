@@ -6,24 +6,73 @@ use std::{
 
 use asm_admin_core::status::Status;
 use bdk_wallet::Wallet;
-use bitcoin::{OutPoint, Transaction, Txid};
+use bitcoin::{
+    secp256k1::{schnorr::Signature, XOnlyPublicKey, SECP256K1},
+    taproot::{ControlBlock, LeafVersion},
+    Amount, OutPoint, Script, Transaction, Txid,
+};
+use strata_l1_envelope_fmt::parse_signed_envelope_leaf;
+
+use crate::infrastructure::broadcast_tx::Reveal;
 
 use super::{Delivery, LocalDatabase};
 
 #[derive(Clone, Default)]
-pub(crate) struct PairLocks(Arc<RwLock<HashMap<Txid, PairLock>>>);
+pub(crate) struct PairLocks(Arc<RwLock<HashMap<Transaction, PairLock>>>);
 
 struct PairLock {
     commit: Txid,
     approved: bool,
     refused: bool,
     child: Option<Txid>,
-    inputs: Vec<OutPoint>,
+    known: Option<Arc<Transaction>>,
     added: Vec<OutPoint>,
 }
 
-pub(super) fn own_commit(wallet: &Wallet, commit: &Transaction) -> bool {
-    wallet.sent_and_received(commit).0 != bitcoin::Amount::ZERO
+// If a stored reveal identifies our commit, then it spends output zero with
+// the committed inscription script and a valid signature. A TXID omits the witness.
+pub(super) fn own_commit(
+    wallet: &Wallet,
+    reveal: &Transaction,
+    known: Option<&Arc<Transaction>>,
+) -> Option<Arc<Transaction>> {
+    let [input] = reveal.input.as_slice() else {
+        return None;
+    };
+    let coin = input.previous_output;
+
+    if coin.vout != 0 || !input.script_sig.is_empty() || input.witness.len() != 3 {
+        return None;
+    }
+
+    let commit = wallet.tx_graph().get_tx(coin.txid).or_else(|| {
+        known
+            .filter(|transaction| transaction.compute_txid() == coin.txid)
+            .cloned()
+    })?;
+    let output = commit.output.first()?;
+
+    if !output.script_pubkey.is_p2tr() || wallet.sent_and_received(&commit).0 == Amount::ZERO {
+        return None;
+    }
+
+    let destination = XOnlyPublicKey::from_slice(&output.script_pubkey.as_bytes()[2..]).ok()?;
+    let script = Script::from_bytes(&input.witness[1]);
+    let control = ControlBlock::decode(&input.witness[2]).ok()?;
+
+    if control.leaf_version != LeafVersion::TapScript
+        || !control.verify_taproot_commitment(SECP256K1, destination, script)
+    {
+        return None;
+    }
+
+    let leaf = parse_signed_envelope_leaf(script).ok()?;
+    let key = XOnlyPublicKey::from_slice(leaf.pubkey()).ok()?;
+    let signature = Signature::from_slice(&input.witness[0]).ok()?;
+    let message = Reveal::message(reveal, output, script).ok()?;
+    SECP256K1.verify_schnorr(&signature, &message, &key).ok()?;
+
+    Some(commit)
 }
 
 impl PairLocks {
@@ -33,16 +82,13 @@ impl PairLocks {
         for held in database.held.values() {
             for reveal in held.bundle.sent_reveals() {
                 let id = reveal.compute_txid();
-                let own = held
-                    .own_sends
-                    .iter()
-                    .find(|send| send.reveal_txid == id.to_string());
-                let lock = locks.entry(id).or_insert_with(|| PairLock {
+                let own = held.own_send(reveal);
+                let lock = locks.entry(reveal.clone()).or_insert_with(|| PairLock {
                     commit: reveal.input[0].previous_output.txid,
                     approved: false,
                     refused: false,
                     child: None,
-                    inputs: vec![],
+                    known: None,
                     added: vec![],
                 });
                 lock.approved = held.observation.status() == Status::Approved;
@@ -62,34 +108,36 @@ impl PairLocks {
                         .map(|input| input.previous_output)
                         .filter(|coin| coin.txid != id && coin.txid != lock.commit)
                         .collect();
-                    lock.inputs = send
-                        .commit_tx
-                        .input
-                        .iter()
-                        .map(|input| input.previous_output)
-                        .collect();
+                    lock.known = Some(send.commit_tx.clone());
                 }
             }
         }
     }
 
-    pub(crate) fn contains(&self, transaction: &Transaction) -> bool {
+    pub(crate) fn contains(&self, wallet: &Wallet, transaction: &Transaction) -> bool {
         let locks = self.0.read().unwrap_or_else(|error| error.into_inner());
         let id = transaction.compute_txid();
 
-        locks.contains_key(&id)
-            || locks
-                .values()
-                .any(|pair| pair.commit == id || pair.child == Some(id))
-            || transaction.input.iter().any(|input| {
-                input.previous_output.vout == 1 && locks.contains_key(&input.previous_output.txid)
-            })
+        locks.iter().any(|(reveal, pair)| {
+            let reveal_id = reveal.compute_txid();
+            let matches = pair.commit == id
+                || reveal_id == id
+                || pair.child == Some(id)
+                || transaction
+                    .input
+                    .iter()
+                    .any(|input| input.previous_output == OutPoint::new(reveal_id, 1));
+
+            matches && own_commit(wallet, reveal, pair.known.as_ref()).is_some()
+        })
     }
 
     pub(crate) fn reserve(&self, wallet: &Wallet, reserved: &mut HashSet<OutPoint>) {
         let locks = self.0.read().unwrap_or_else(|error| error.into_inner());
 
-        for (&reveal, pair) in locks.iter() {
+        for (transaction, pair) in locks.iter() {
+            let reveal = transaction.compute_txid();
+
             if wallet
                 .get_tx(reveal)
                 .is_some_and(|entry| entry.chain_position.is_confirmed())
@@ -97,24 +145,16 @@ impl PairLocks {
                 continue;
             }
 
-            // If a commit is evicted, then keep its inputs locked until refusal.
-            if pair.approved && !pair.refused {
-                reserved.extend(&pair.inputs);
-                reserved.extend(&pair.added);
-            }
-
-            let Some(commit) = wallet
-                .tx_graph()
-                .get_tx(pair.commit)
-                .filter(|transaction| own_commit(wallet, transaction))
-            else {
+            let Some(commit) = own_commit(wallet, transaction, pair.known.as_ref()) else {
                 continue;
             };
             let coin = OutPoint::new(reveal, 1);
             let children = wallet.tx_graph().outspends(coin);
             let waiting = children.iter().any(|id| wallet.get_tx(*id).is_some());
 
+            // If a commit is evicted, then keep its inputs locked until refusal.
             if pair.approved && !pair.refused {
+                reserved.extend(&pair.added);
                 reserved.extend(commit.input.iter().map(|input| input.previous_output));
             }
 

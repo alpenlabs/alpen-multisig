@@ -225,6 +225,7 @@ fn extra_missing_duplicate_and_mistyped_fields_are_refused() {
 
     for (invalid, problem) in [
         (extra.to_string(), "role"),
+        (text.replace("\"sentReveals\": [],", ""), "sentReveals"),
         (text.replacen('{', "{\"status\":\"approved\",", 1), "status"),
         (text.replacen('{', "{\"seqNo\":2,", 1), "seqNo"),
         (text.replace("\"seqNo\": 1,", ""), "seqNo"),

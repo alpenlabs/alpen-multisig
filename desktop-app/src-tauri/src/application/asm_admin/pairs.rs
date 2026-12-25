@@ -65,10 +65,24 @@ pub struct OwnSend {
     pub checked_at_unix_seconds: u64,
     pub can_raise: bool,
     pub save_bundle: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<BroadcastFailure>,
+    #[serde(skip)]
+    pub(super) reveal_tx: Arc<Transaction>,
     #[serde(skip)]
     pub(super) commit_tx: Arc<Transaction>,
     #[serde(skip)]
     pub(super) child_tx: Option<Arc<Transaction>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BroadcastFailure {
+    code: &'static str,
+    message: String,
+    commit_tx_hex: String,
+    reveal_tx_hex: String,
+    child_tx_hex: String,
 }
 
 pub(super) struct Sources {
@@ -98,14 +112,13 @@ impl Sources {
 
                 Delivery::Mempool
             }
-            // Some Electrum servers omit Core's error code. If Core explicitly
-            // refuses the fee, then a code-less relay error must not hide it.
+            // If the node explicitly refuses, then an ambiguous relay error cannot hide it.
             Err(error)
                 if error.outcome == TxOutcome::Rejected
-                    || error.errors.iter().any(|source| {
-                        source.kind == FailureKind::Rejected
-                            && source.message.to_ascii_lowercase().contains("fee")
-                    }) =>
+                    || error
+                        .errors
+                        .last()
+                        .is_some_and(|source| source.kind == FailureKind::Rejected) =>
             {
                 Delivery::Refused {
                     reason: error.message(),
@@ -144,6 +157,8 @@ impl OwnSend {
             checked_at_unix_seconds: now(),
             can_raise: false,
             save_bundle: false,
+            failure: None,
+            reveal_tx: Arc::new(reveal.clone()),
             commit_tx: commit,
             child_tx: child,
         }
@@ -169,9 +184,9 @@ impl OwnSend {
         &mut self,
         wallet: &WalletService,
         sources: &Sources,
-        reveal: &Transaction,
         raising: bool,
     ) {
+        let reveal = self.reveal_tx.as_ref();
         self.checked_at_unix_seconds = now();
 
         if self.commit.absent() {
@@ -225,9 +240,20 @@ impl OwnSend {
 }
 
 impl Held {
+    pub(super) fn own_send(&self, reveal: &Transaction) -> Option<&OwnSend> {
+        self.own_sends
+            .iter()
+            .find(|send| send.reveal_tx.as_ref() == reveal)
+    }
+
+    fn finished(&self, reveal: &Transaction) -> bool {
+        self.observation.status() != Status::Approved
+            && self.own_send(reveal).is_some_and(|send| !send.open())
+    }
+
     pub(super) fn can_send(&self, height: u32) -> bool {
         self.observation.status() == Status::Approved
-            && self.checked
+            && self.check_error.is_none()
             && self.own_sends.iter().all(|send| match send.reveal {
                 Delivery::Mined { height: mined } => mined <= height,
                 _ => send.commit.refused() || send.package_refused,
@@ -236,6 +262,21 @@ impl Held {
 
     pub(super) fn remember(&mut self, mut send: OwnSend) -> OwnSend {
         send.actions(self.observation.status() == Status::Approved);
+        let refused = if send.package_refused {
+            &send.child
+        } else {
+            &send.commit
+        };
+        send.failure = match (refused, &send.child_tx) {
+            (Delivery::Refused { reason }, Some(child)) => Some(BroadcastFailure {
+                code: "broadcast_failed",
+                message: reason.clone(),
+                commit_tx_hex: serialize_hex(&send.commit_tx),
+                reveal_tx_hex: serialize_hex(&send.reveal_tx),
+                child_tx_hex: serialize_hex(child),
+            }),
+            _ => None,
+        };
         self.own_sends
             .retain(|entry| entry.reveal_txid != send.reveal_txid);
         self.own_sends.push(send.clone());
@@ -254,6 +295,12 @@ impl AsmAdminState {
         let mut store = self.store.lock().await;
         let database = store.roles.get_mut(&authority).ok_or("Unknown role")?;
         let held = database.held.get_mut(id).ok_or("Bundle not found")?;
+
+        // If the signer changed during delivery, then discard the previous signer's result.
+        if held.own_send(&send.reveal_tx).is_none() {
+            return Err("The signer changed".into());
+        }
+
         let result = held.remember(send);
         self.wallet.pairs.update(database);
 
@@ -274,33 +321,43 @@ impl AsmAdminState {
             .collect::<Vec<_>>();
 
         for authority in roles {
-            let _ = self.check_pairs(authority, true).await;
+            let _ = self.check_pairs(authority, None).await;
         }
     }
 
+    // A preview checks only its selection. Only the background pass retries.
     pub(super) async fn check_pairs(
         &self,
         authority: Authority,
-        retry: bool,
+        selected: Option<&str>,
     ) -> Result<(), String> {
-        let work = {
+        let (signer, work) = {
             let store = self.store.lock().await;
             let Some(database) = store.roles.get(&authority) else {
                 return Ok(());
             };
 
-            database
+            let work = database
                 .held
                 .iter()
-                .filter(|(_, held)| !held.bundle.sent_reveals().is_empty())
+                .filter(|(id, _)| selected.is_none_or(|selected| selected == *id))
+                .filter(|(_, held)| {
+                    held.bundle
+                        .sent_reveals()
+                        .iter()
+                        .any(|reveal| !held.finished(reveal))
+                })
                 .map(|(id, held)| {
                     (
                         id.clone(),
                         held.bundle.sent_reveals().clone(),
                         held.own_sends.clone(),
+                        held.observation.status() == Status::Approved,
                     )
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+
+            (store.signer, work)
         };
 
         if work.is_empty() {
@@ -324,7 +381,7 @@ impl AsmAdminState {
             });
         let mut error = None;
 
-        for (id, reveals, previous) in work {
+        for (id, reveals, previous, approved) in work {
             let mut found = Vec::new();
             let mut failure = synced.clone().err();
 
@@ -335,7 +392,13 @@ impl AsmAdminState {
 
                 let last = previous
                     .iter()
-                    .find(|entry| entry.reveal_txid == reveal.compute_txid().to_string());
+                    .find(|entry| entry.reveal_tx.as_ref() == reveal);
+
+                if let Some(mined) = last.filter(|send| !approved && !send.open()) {
+                    found.push(mined.clone());
+                    continue;
+                }
+
                 let mut send = match find(&wallet, config.electrum_url(), reveal, last).await {
                     Ok(Some(send)) => send,
                     Ok(None) => continue,
@@ -345,9 +408,15 @@ impl AsmAdminState {
                     }
                 };
 
-                if retry && send.open() {
+                if selected.is_none() && send.open() {
                     let approved = self
-                        .local(authority, |database, read| database.approved(read, &id))
+                        .local(authority, |database, read| {
+                            if Some(read.signer) != signer {
+                                return Err("The signer changed".into());
+                            }
+
+                            database.approved(read, &id)
+                        })
                         .await
                         .is_ok();
 
@@ -357,7 +426,7 @@ impl AsmAdminState {
                             .current()
                             .is_some_and(|active| Arc::ptr_eq(&wallet, &active))
                     {
-                        send.deliver(&wallet, &sources, reveal, false).await;
+                        send.deliver(&wallet, &sources, false).await;
                     }
                 }
 
@@ -366,30 +435,45 @@ impl AsmAdminState {
 
             let mut store = self.store.lock().await;
 
-            if !self
-                .wallet
-                .current()
-                .is_some_and(|active| Arc::ptr_eq(&wallet, &active))
+            if store.signer != signer
+                || !self
+                    .wallet
+                    .current()
+                    .is_some_and(|active| Arc::ptr_eq(&wallet, &active))
             {
                 return Err("The Admin Wallet changed".into());
             }
 
             let database = store.roles.get_mut(&authority).ok_or("Role changed")?;
             let held = database.held.get_mut(&id).ok_or("Bundle not found")?;
-            held.checked = failure.is_none() && held.bundle.sent_reveals() == &reveals;
+
+            if held.bundle.sent_reveals() == &reveals {
+                held.check_error = failure.clone();
+            }
 
             // If Electrum did not answer, then disable both actions. Never infer absence.
             if let Some(message) = failure {
                 error = Some(message.clone());
 
                 for send in &mut held.own_sends {
+                    if !approved && !send.open() {
+                        continue;
+                    }
+
                     send.checked_at_unix_seconds = now();
-                    send.commit = Delivery::Unknown {
-                        reason: message.clone(),
-                    };
-                    send.reveal = send.commit.clone();
-                    send.child = send.commit.clone();
                     send.can_raise = false;
+
+                    // If a broadcast was refused, then an outage cannot undo that refusal.
+                    if !send.commit.refused() {
+                        send.commit = Delivery::Unknown {
+                            reason: message.clone(),
+                        };
+
+                        if !send.package_refused {
+                            send.reveal = send.commit.clone();
+                            send.child = send.commit.clone();
+                        }
+                    }
                 }
             } else {
                 held.own_sends.clear();
@@ -412,25 +496,17 @@ async fn find(
     reveal: &Transaction,
     last: Option<&OwnSend>,
 ) -> Result<Option<OwnSend>, String> {
-    let commit_id = reveal.input[0].previous_output.txid;
     let reveal_id = reveal.compute_txid();
     let commit = {
         let wallet = service.wallet.lock().await;
-        let graph = wallet.tx_graph();
-        let Some(commit) = graph
-            .get_tx(commit_id)
-            .or_else(|| last.map(|send| send.commit_tx.clone()))
-            .filter(|transaction| own_commit(&wallet, transaction))
-        else {
+        let Some(commit) = own_commit(&wallet, reveal, last.map(|send| &send.commit_tx)) else {
             return Ok(None);
         };
         commit
     };
 
-    let Some(output) = commit.output.first() else {
-        return Ok(None);
-    };
-    let history = script_history(url.into(), output.script_pubkey.clone()).await?;
+    let commit_id = commit.compute_txid();
+    let history = script_history(url.into(), commit.output[0].script_pubkey.clone()).await?;
     let mut send = OwnSend::new(commit, reveal, None);
     send.commit = Delivery::from_history(commit_id, &history);
     send.reveal = Delivery::from_history(reveal_id, &history);
@@ -468,6 +544,11 @@ async fn find(
 
         send.save_bundle = last.save_bundle;
         send.package_refused = last.package_refused && send.reveal == Delivery::Missing;
+
+        if send.package_refused {
+            send.reveal = last.reveal.clone();
+            send.child = last.child.clone();
+        }
     }
 
     Ok(Some(send))

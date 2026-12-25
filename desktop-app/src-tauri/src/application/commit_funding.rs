@@ -34,13 +34,6 @@ pub trait CommitFunding: Send + Sync {
     /// The signed commit is not, and will not be, on the network — never broadcast, or
     /// rejected by every source that answered: return its inputs to the spendable pool.
     fn release(&self, _commit_txid: bitcoin::Txid) {}
-
-    /// Keep the commit reserved until a wallet sync or the ordinary send checks settle it.
-    fn track_unsettled(&self, commit: &Transaction);
-
-    /// A transaction of the bundle was accepted by a broadcaster: record it in the wallet so its
-    /// inputs stay spent even if no sync ever sees it (#516).
-    async fn record_broadcast(&self, _tx: &bitcoin::Transaction) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -119,14 +112,6 @@ impl CommitFunding for AdminWalletCommitFunding {
     fn release(&self, commit_txid: bitcoin::Txid) {
         self.wallet_service.release_reservation(commit_txid);
     }
-
-    fn track_unsettled(&self, commit: &Transaction) {
-        self.wallet_service.track_unsettled(commit);
-    }
-
-    async fn record_broadcast(&self, transaction: &Transaction) {
-        self.wallet_service.record_broadcast(transaction).await;
-    }
 }
 
 /// Check the signed transactions before either can leave the app.
@@ -186,7 +171,7 @@ pub(crate) async fn build_pair(
     keypair: &bitcoin::key::UntweakedKeypair,
     rate: FeeRate,
 ) -> Result<(Transaction, Transaction, u64), String> {
-    let amount = reveal.commit_amount(rate)?;
+    let amount = reveal.commit_amount()?;
     let (commit, paid) = funding
         .build_signed_commit(&reveal.commit_address, amount, rate)
         .await
@@ -253,7 +238,7 @@ mod tests {
                 service.preview_change_script().await,
             )
             .unwrap();
-            let amount = preview.commit_amount(rate).unwrap();
+            let amount = preview.commit_amount().unwrap();
             let fee = service
                 .preview_commit_fee(&preview.commit_address, amount, rate)
                 .await

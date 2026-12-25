@@ -17,8 +17,8 @@ use strata_crypto::keys::compressed::CompressedPublicKey;
 use strata_l1_envelope_fmt::EnvelopeScriptBuilder;
 use strata_l1_txfmt::{MagicBytes, ParseConfig};
 
+use crate::domain::fee_constants::COMMIT_DUST_SATS;
 use crate::domain::signer_id::SignerId;
-use crate::domain::{fee_constants::COMMIT_DUST_SATS, fee_rate::FeeRate};
 use crate::infrastructure::admin_wallet::wallet::{device_hrp_network, render_address_with_hrp};
 use crate::infrastructure::hw_wallet::hw_psbt_signer::HwDeviceType;
 pub use asm_admin_core::bundle::SignatureFile;
@@ -265,13 +265,31 @@ impl Reveal {
         self.transaction.vsize() as u64
     }
 
-    pub fn commit_amount(&self, _rate: FeeRate) -> Result<u64, String> {
+    pub fn commit_amount(&self) -> Result<u64, String> {
         // If a reveal is signed, then it pays exactly 1 sat/vB at every chosen rate.
         let fee = self.vbytes();
 
         COMMIT_DUST_SATS
             .checked_add(fee)
             .ok_or_else(|| "commit amount exceeds the satoshi range".into())
+    }
+
+    pub(crate) fn message(
+        reveal: &Transaction,
+        output: &TxOut,
+        script: &bitcoin::Script,
+    ) -> Result<Message, String> {
+        let leaf_hash = bitcoin::TapLeafHash::from_script(script, LeafVersion::TapScript);
+        let sighash = SighashCache::new(reveal)
+            .taproot_script_spend_signature_hash(
+                0,
+                &Prevouts::All(&[output]),
+                leaf_hash,
+                TapSighashType::Default,
+            )
+            .map_err(|error| format!("sighash computation: {error}"))?;
+
+        Ok(Message::from_digest(sighash.to_byte_array()))
     }
 
     pub fn sign(
@@ -292,16 +310,7 @@ impl Reveal {
             OutPoint::new(commit.compute_txid(), index as u32);
         let witness = &self.transaction.input[0].witness;
         let script = bitcoin::Script::from_bytes(&witness[1]);
-        let leaf_hash = bitcoin::TapLeafHash::from_script(script, LeafVersion::TapScript);
-        let sighash = SighashCache::new(&self.transaction)
-            .taproot_script_spend_signature_hash(
-                0,
-                &Prevouts::All(&[output]),
-                leaf_hash,
-                TapSighashType::Default,
-            )
-            .map_err(|error| format!("sighash computation: {error}"))?;
-        let message = Message::from_digest(sighash.to_byte_array());
+        let message = Self::message(&self.transaction, output, script)?;
         let signature = SECP256K1.sign_schnorr(&message, keypair);
         self.transaction.input[0].witness =
             Witness::from_slice(&[signature.as_ref().as_slice(), &witness[1], &witness[2]]);

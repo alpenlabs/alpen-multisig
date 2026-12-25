@@ -68,7 +68,9 @@ Anyone with the bundle can broadcast the reveal, even after expiry. Sending agai
 6. If the commit is present and the reveal is waiting or missing, review **Raise fee** on the bundle.
 7. Confirm the replacement child on the device. A missing reveal travels with the child through Bitcoin Core.
 
-If the node refused the package, then check the node's reason before choosing a raise or another send.
+If the node refused the commit or package, then **Send manually** shows all three signed transactions.
+Check the node's reason before retrying. If the reveal fails for its fee, then submit the reveal and
+fee transaction together with `submitpackage` after the node accepts the commit.
 If approval lapses, then the app stops retries and raises. A stuck child's funds remain tied up until mining or eviction.
 
 ### Access

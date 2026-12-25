@@ -34,9 +34,9 @@ This example is a Defcon 3 update with no signatures yet.
 }
 ```
 
-Older version 1 bundles may omit `sentReveals`, which defaults to an empty array. All other fields are required. The sequence number and Unix time are unsigned 64-bit integers.
+Every field is required, including `sentReveals`. The sequence number and Unix time are unsigned 64-bit integers.
 The action is canonical SSZ in hex. Each signature has only `signerPubkey` (33-byte
-compressed key) and `signatureHex` (64-byte compact ECDSA), both hex without a prefix. Missing required, repeated
+compressed key) and `signatureHex` (64-byte compact ECDSA), both hex without a prefix. Missing, repeated
 or extra fields invalidate the file. The file carries no ID, role, threshold, status or transaction IDs.
 
 - The signed message covers network, sequence number and action. The action determines the role, including
@@ -103,14 +103,16 @@ It computes no ASM status and receives no send reports. One database serves one 
   `POST` takes one JSON bundle and returns the merged copy. Another role's bundle gives 404.
   Storage holds only ID, role and file text in memory or Postgres. There is no cleanup or per-role quota.
 - If a coordinator request is running, then local work does not wait for it. The app shows local bundles
-  as soon as the ASM answers. It reads the ASM under the lock on local data, so a slow ASM can still delay work.
+  as soon as the ASM answers. ASM reads run one at a time. Signer selection can proceed during a
+  network request. If the signer changes, then discard late results for the previous signer. Electrum
+  checks run separately with a 30-second timeout.
 - Online, the app syncs in the background when a role opens, on navigation, after local changes and every
   15 seconds. Only one pass runs at a time. If local work requests another pass during sync, then the app
   starts one more pass when sync ends. Timer ticks do not queue passes.
 - Sign-in waits for a running pass before it queues all held bundles of the role. Creation, signing and
   import queue local changes. Each pass checks and merges downloads independently, then uploads outstanding
   bundles with current signatures only. Before merging a download or an upload reply, the app reads the ASM
-  again under the lock. One read covers the whole download. If the wallet key changes or the read fails,
+  again. One read covers the whole download. If the wallet key changes or the read fails,
   then the app stops the pass, reports a sync error and leaves outstanding uploads queued.
 - A checked copy covers a bundle if its timestamp is at least as recent and it includes a valid signature
   from each current signer who signed, regardless of signature bytes, and every stored reveal. A covering copy or a final refusal
@@ -154,11 +156,18 @@ normal sync retries. Offline the admin must save the bundle after sending to rec
 The app broadcasts commit, reveal and child in order, through Electrum with Bitcoin RPC fallback.
 If the commit is refused, then stop and offer Send. If the reveal is refused for its fee, then submit
 the reveal and child together to Bitcoin Core. A refused package allows both Send and Raise fee.
+If the node explicitly refuses the commit or the package, then show all three signed transactions for
+manual broadcast. An already known or mined transaction counts as accepted. If a check fails after
+the node refused a commit, then keep the refusal and never retry that commit automatically.
 
 ### Recovery and fee raises
 
 Every 30 seconds the app syncs the Admin Wallet and looks for commits named by stored reveals that
-spend coins of this wallet. Electrum history for the commit address shows whether the reveal is mined
+spend coins of this wallet. If a reveal names a commit, then verify the spend before treating it as
+this wallet's send. If the reveal is mined and the bundle is no longer Approved, then stop checking
+that pair. A preview checks only the selected bundle. If the wallet or Electrum is unavailable, then
+the bundle explains why Send is unavailable.
+Electrum history for the commit address shows whether the reveal is mined
 (positive height), waiting (zero or negative height), or absent. A wallet transaction spending output
 one of the reveal is the child. Each check records the time and the result for each transaction,
 including refusal reasons. Other wallets see no attempt. Only the ASM determines the status of a bundle.
@@ -173,13 +182,19 @@ Approved, then Send is available again.
 A raise requires the sending wallet, a fresh preview and one device signature. It spends the old child's
 inputs or, without that child, the reveal's 330 sats and any unspent commit change. Add confirmed coins
 only as needed. The fee is the chosen rate times the virtual size of all unmined transactions including
-the new child, less the fees of the unmined parents. The preview applies and shows a minimum of the old
-child's fee (zero if absent) plus 1 sat/vB of the new child's size. A waiting reveal needs only the new
-child broadcast. A missing reveal goes in a package with the new child. A raise leaves the bundle unchanged.
+the new child, less the fees of the unmined parents. The preview shows whether the raise adds coins.
+If there is no old child, then the minimum is 1 sat/vB of the new child's size. If replacing a child,
+then use the larger of the following two minimum fees in sats, with sizes in virtual bytes.
+
+- `old fee + new size`
+- `floor(old fee × new size / old size) + 1`
+
+If the reveal is waiting, then broadcast only the new child. If the reveal is missing, then package it
+with the new child. A raise leaves the bundle unchanged.
 
 ## Invariants
 
-1. If a file is imported or uploaded, then it has exactly the required fields, type, version and receiver network
+1. If a file is accepted on import or upload, then it has exactly the required fields including `sentReveals`, the expected type and version, and the receiver network
    (`BundleFile::from_json`, `check_incoming`).
 2. If two bundles have the same number and action bytes on one network, then they share an ID and merge by
    signature union (`Bundle::id`, `Bundle::merge`, `Bundle::insert`).
@@ -206,8 +221,9 @@ child broadcast. A missing reveal goes in a package with the new child. A raise 
 16. If the app restarts, then recover sends only from loaded bundles, the synced wallet and Electrum. If Electrum fails, then infer no absence and disable Send.
 17. If the bundle is not Approved, then do not send, rebroadcast or raise. If the pair belongs to another wallet, then do not display, rebroadcast or raise it.
 18. If a loaded pair is open, then lock the commit change, reveal coin and child output. Keep evicted commit inputs locked until refusal while Approved. Release change if approval lapses and the child is gone.
-19. If a bundle is loaded, then refuse ordinary fee bumps for all three transactions. If raising, then replace only the child, add only confirmed inputs and enforce the replacement minimum.
-20. If the commit is refused, then stop. If fee policy rejects the reveal and a child is available, then package only the reveal and child.
+19. If a bundle is loaded, then refuse ordinary fee bumps for all three transactions. If raising, then replace only the child and add only confirmed inputs. If replacing a child, then pay at least the old fee plus 1 sat/vB of the replacement and strictly increase the child's own fee rate.
+20. If the commit is refused, then stop and preserve the refusal across failed checks. If fee policy rejects the reveal and a child is available, then package only the reveal and child.
+21. If the app treats a stored reveal as a wallet send, then its first input spends output zero of a commit funded by this wallet, its control block and inscription script match that output's Taproot address, and its Schnorr signature verifies (`own_commit`).
 
 The checks are in `commit_plan`, `check_pair`, `Parents::plan`, `Child::sign`, `AsmAdminState::submit`,
 `Bundle::add_reveal`, `Refresh::covers_entries`, `check_pairs`, `PairLocks`, `build_rbf_psbt` and `OwnSend::deliver`.
