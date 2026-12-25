@@ -4,9 +4,10 @@ import { deviceCopy } from '@/lib/device-copy'
 type Props = {
 	/** Signer connected in this session — drives the device-specific broadcast copy. */
 	walletVendor: WalletVendor
+	raising: boolean
 }
 
-export function BroadcastDevicePrompt({ walletVendor }: Props) {
+export function BroadcastDevicePrompt({ walletVendor, raising }: Props) {
 	const signerCopy = deviceCopy(walletVendor)
 
 	return (
@@ -27,7 +28,9 @@ export function BroadcastDevicePrompt({ walletVendor }: Props) {
 					<p className="m-0 text-body-sm font-medium text-[#111827]">
 						{signerCopy.isHardware ? `Confirm on your ${signerCopy.label}` : 'Signing the commit transaction'}
 					</p>
-					<p className="m-0 mt-1 text-label text-[#6b7280]">{signerCopy.broadcastHint}</p>
+					<p className="m-0 mt-1 text-label text-[#6b7280]">
+						{raising ? 'Check the new fee and confirm the fee transaction.' : signerCopy.broadcastHint}
+					</p>
 				</div>
 			</div>
 		</div>

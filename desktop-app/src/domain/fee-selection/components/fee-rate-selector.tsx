@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ComponentType } from 'react'
-import type { AsmSendPreview } from '@/types/asm-admin'
+import type { AsmRaisePreview, AsmSendPreview } from '@/types/asm-admin'
 import type { FeeRates } from '@/api/fee-rates'
 import {
 	AlertTriangleIcon,
@@ -18,7 +18,7 @@ import { FEE_RATE_STEP_SAT_PER_KVB, clampCustomRate, formatSatPerVb, parseSatPer
 import type { FeePresetKey, FeeSelection } from '../model/fee-rate'
 
 type Props = {
-	preview: AsmSendPreview | null
+	preview: AsmSendPreview | AsmRaisePreview | null
 	/** The app could not calculate the fee, for example because the Admin Wallet is empty. */
 	unavailable: boolean
 	presets: FeeRates
@@ -55,7 +55,7 @@ function FeeBreakdownRow({ label, sats }: { label: string; sats: number }) {
 
 export function FeeRateSelector({ preview, unavailable, presets, selection, onSelectPreset, onSetCustomRate }: Props) {
 	const [customInput, setCustomInput] = useState('')
-	const [isBreakdownOpen, setIsBreakdownOpen] = useState(false)
+	const [isBreakdownOpen, setIsBreakdownOpen] = useState(true)
 
 	const isCustom = selection.kind === 'custom'
 	const activeSatPerKvb = isCustom ? selection.satPerKvb : presets[selection.preset].satPerKvb
@@ -197,37 +197,46 @@ export function FeeRateSelector({ preview, unavailable, presets, selection, onSe
 				</div>
 			)}
 
-			<div className="overflow-hidden rounded-lg border border-[#e5e7eb]">
-				<button
-					type="button"
-					aria-expanded={isBreakdownOpen}
-					onClick={() => setIsBreakdownOpen((open) => !open)}
-					className="flex w-full items-center justify-between bg-[#f9fafb] px-3 py-2.5 transition hover:bg-[#f3f4f6]"
-				>
-					<span className="flex items-center gap-1.5">
-						<ChevronDownIcon
-							width={12}
-							height={12}
-							className={`text-[#9ca3af] transition-transform ${isBreakdownOpen ? '' : '-rotate-90'}`}
-						/>
-						<span className="text-mono-sm font-semibold uppercase tracking-wider text-[#9ca3af]">Total fee</span>
-					</span>
-					<span className="text-body-sm font-semibold text-[#111827]">
-						{current
-							? `${(preview.commitFeeSats + preview.revealFeeSats).toLocaleString()} sats`
-							: unavailable
-								? 'Unavailable'
-								: 'Updating…'}
-					</span>
-				</button>
-				{current && isBreakdownOpen && (
-					<dl className="m-0 divide-y divide-[#f3f4f6] border-t border-[#e5e7eb] bg-white text-label">
-						<FeeBreakdownRow label={'Commit fee · ' + preview.commitVbytes + ' vB'} sats={preview.commitFeeSats} />
-						<FeeBreakdownRow label={'Reveal fee · ' + preview.revealVbytes + ' vB'} sats={preview.revealFeeSats} />
-						<FeeBreakdownRow label="Reveal change" sats={presets.commitDustSats} />
+			{preview && 'minimumFeeSats' in preview ? (
+				current ? (
+					<dl className="m-0 divide-y divide-[#f3f4f6] rounded-lg border border-[#e5e7eb] bg-white text-body-sm">
+						{preview.previousChildTxid && <FeeBreakdownRow label="Previous fee" sats={preview.previousFeeSats} />}
+						<FeeBreakdownRow label="Minimum fee" sats={preview.minimumFeeSats} />
+						<FeeBreakdownRow label={'New fee · ' + preview.childVbytes + ' vB'} sats={preview.childFeeSats} />
+						<FeeBreakdownRow label="Back to Admin Wallet" sats={preview.outputSats} />
 					</dl>
-				)}
-			</div>
+				) : (
+					<p className="text-body-sm">{unavailable ? 'Unavailable' : 'Updating…'}</p>
+				)
+			) : (
+				<div className="overflow-hidden rounded-lg border border-[#e5e7eb]">
+					<button
+						type="button"
+						aria-expanded={isBreakdownOpen}
+						onClick={() => setIsBreakdownOpen((open) => !open)}
+						className="flex w-full items-center justify-between bg-[#f9fafb] px-3 py-2.5 transition hover:bg-[#f3f4f6]"
+					>
+						<span className="flex items-center gap-1.5">
+							<ChevronDownIcon
+								width={12}
+								height={12}
+								className={`text-[#9ca3af] transition-transform ${isBreakdownOpen ? '' : '-rotate-90'}`}
+							/>
+							<span className="text-mono-sm font-semibold uppercase tracking-wider text-[#9ca3af]">Total fee</span>
+						</span>
+						<span className="text-body-sm font-semibold text-[#111827]">
+							{current ? `${preview.totalFeeSats.toLocaleString()} sats` : unavailable ? 'Unavailable' : 'Updating…'}
+						</span>
+					</button>
+					{current && isBreakdownOpen && (
+						<dl className="m-0 divide-y divide-[#f3f4f6] border-t border-[#e5e7eb] bg-white text-label">
+							<FeeBreakdownRow label={'Commit fee · ' + preview.commitVbytes + ' vB'} sats={preview.commitFeeSats} />
+							<FeeBreakdownRow label={'Reveal fee · ' + preview.revealVbytes + ' vB'} sats={preview.revealFeeSats} />
+							<FeeBreakdownRow label={'Fee transaction · ' + preview.childVbytes + ' vB'} sats={preview.childFeeSats} />
+						</dl>
+					)}
+				</div>
+			)}
 		</div>
 	)
 }

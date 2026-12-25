@@ -131,7 +131,7 @@ export function SignScreen() {
 			if (!approved.ok) throw new Error(approved.error)
 			setSignResult(signed)
 			const updated = await refresh()
-			if (updated?.bundles.find((bundle) => bundle.bundleId === proposal.bundleId)?.status === 'approved') {
+			if (updated?.bundles.find((bundle) => bundle.bundleId === proposal.bundleId)?.canSend) {
 				setShowQuorumPrompt(true)
 			} else {
 				navigate('/proposals')
@@ -223,7 +223,7 @@ export function SignScreen() {
 					</div>
 				)}
 
-				{showQuorumPrompt && actionId !== undefined && (
+				{showQuorumPrompt && proposal?.canSend && actionId !== undefined && (
 					<div
 						className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
 						onClick={(e) => {
@@ -235,16 +235,14 @@ export function SignScreen() {
 					>
 						<div className="w-full max-w-120 rounded-2xl border border-[#e5e7eb] bg-white p-6 shadow-xl">
 							<h2 className="m-0 font-display text-display-sm font-normal text-[#0a0a0a]">Quorum reached</h2>
-							<p className="m-0 mt-2 text-body text-[#6b7280]">
-								This proposal now has enough signatures. Do you want to broadcast the Bitcoin transaction now?
-							</p>
+							<p className="m-0 mt-2 text-body text-[#6b7280]">This proposal now has enough signatures. Send it now?</p>
 							<div className="mt-5 flex gap-3">
 								<button
 									type="button"
 									className="flex-1 rounded-xl border border-[#111827] bg-[#111827] px-4 py-2.5 text-body font-medium text-white transition hover:bg-black"
 									onClick={() => navigate(`/proposals/${actionId}/broadcast`)}
 								>
-									Broadcast now
+									Send
 								</button>
 								<button
 									type="button"

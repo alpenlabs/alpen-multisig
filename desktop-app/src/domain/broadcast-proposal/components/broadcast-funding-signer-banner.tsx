@@ -5,6 +5,7 @@ import { deviceCopy } from '@/lib/device-copy'
 type Props = {
 	backendSignerKind: 'hardware' | 'mnemonic' | 'none'
 	connectVendor: WalletVendor
+	raising: boolean
 }
 
 function labelFor(kind: 'hardware' | 'mnemonic' | 'none', vendor: WalletVendor): string {
@@ -12,12 +13,12 @@ function labelFor(kind: 'hardware' | 'mnemonic' | 'none', vendor: WalletVendor):
 		return `${deviceCopy(vendor).label} (on-device)`
 	}
 	if (kind === 'mnemonic') {
-		return 'Mnemonic / software (no device prompt for commit)'
+		return 'Software wallet'
 	}
 	return 'Not connected'
 }
 
-export function BroadcastFundingSignerBanner({ backendSignerKind, connectVendor }: Props) {
+export function BroadcastFundingSignerBanner({ backendSignerKind, connectVendor, raising }: Props) {
 	const mismatch = fundingSignerMismatch(connectVendor, backendSignerKind)
 
 	return (
@@ -30,15 +31,14 @@ export function BroadcastFundingSignerBanner({ backendSignerKind, connectVendor 
 			].join(' ')}
 		>
 			<p className="m-0 font-medium text-[#111827]">
-				Commit funding signer:{' '}
-				<span data-testid="e2e-broadcast-funding-signer">{labelFor(backendSignerKind, connectVendor)}</span>
+				Signer · <span data-testid="e2e-broadcast-funding-signer">{labelFor(backendSignerKind, connectVendor)}</span>
 			</p>
 			{backendSignerKind === 'hardware' ? (
-				<p className="m-0 mt-1 text-[#6b7280]">{deviceCopy(connectVendor).broadcastHint}</p>
-			) : backendSignerKind === 'mnemonic' ? (
 				<p className="m-0 mt-1 text-[#6b7280]">
-					The commit tx is signed in software (same seed as Mnemonic) — no device will ask for this step.
+					{raising ? 'Confirm the new fee transaction once on your device.' : deviceCopy(connectVendor).broadcastHint}
 				</p>
+			) : backendSignerKind === 'mnemonic' ? (
+				<p className="m-0 mt-1 text-[#6b7280]">Your software wallet signs locally.</p>
 			) : null}
 			{mismatch && (
 				<p className="m-0 mt-2 text-danger-deep">

@@ -75,11 +75,11 @@ assert.ok(branchSplit > 0, 'the actions block must have an outcome branch and a 
 const outcomeBranch = actionsBlock.slice(0, branchSplit)
 const liveBranch = actionsBlock.slice(branchSplit)
 assert.ok(
-	!outcomeBranch.includes('Send cancel tx') && !outcomeBranch.includes('onClick={onSign}'),
-	'a terminal cancel must offer neither Send cancel tx nor Sign',
+	!outcomeBranch.includes('onClick={onBroadcast}') && !outcomeBranch.includes('onClick={onSign}'),
+	'a terminal cancel must offer neither Send nor Sign',
 )
 assert.ok(
-	liveBranch.includes('Send cancel tx') && liveBranch.includes('onClick={onSign}'),
+	liveBranch.includes('onClick={onBroadcast}') && liveBranch.includes('onClick={onSign}'),
 	'a live cancel keeps both actions',
 )
 assert.ok(

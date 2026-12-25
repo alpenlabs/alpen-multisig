@@ -18,7 +18,7 @@ export type DeviceCopy = {
 	verifyHint: string
 	/** Guidance while the app asks the signer to verify the Admin ID on the device screen. */
 	verifyOnDeviceHint: string
-	/** What the signer is asked to approve when broadcasting the commit transaction. */
+	/** What the signer is asked to approve when sending a bundle. */
 	broadcastHint: string
 	/**
 	 * Shown while the app is connecting, for vendors that ask for a passphrase on the device
@@ -52,8 +52,7 @@ const DEVICE_COPY: Record<WalletVendor, DeviceCopy> = {
 			'Your Trezor renders the message text it signs. Compare that text on the device, character for character, before approving.',
 		verifyOnDeviceHint:
 			'Check your Trezor screen: it displays the Admin ID itself, from the seed the device holds. Compare it character for character with the one shown here.',
-		broadcastHint:
-			'Broadcast is not the same as the login “Sign message”: your Trezor shows the commit transaction itself. Confirm every screen — inputs, outputs and fee — until the device is done.',
+		broadcastHint: 'Your Trezor asks twice. Confirm the commit first, then the fee transaction.',
 		passphraseOnDevice: 'If your Trezor asks for your passphrase, enter it on the device.',
 		hiddenWallet: 'Enter passphrase on Trezor',
 	},
@@ -65,8 +64,7 @@ const DEVICE_COPY: Record<WalletVendor, DeviceCopy> = {
 			'Your Ledger shows either the message text or its SHA-256 “Message hash”, depending on the model, the Bitcoin app version and the message itself — the application cannot tell which in advance. Compare whichever one appears on the device, character for character, before approving.',
 		verifyOnDeviceHint:
 			'Check your Ledger screen: it displays the Admin ID itself, from the seed the device holds. Compare it character for character with the one shown here.',
-		broadcastHint:
-			'Broadcast is not the same as the login “Sign message”: your Ledger first registers the Admin Wallet policy, then shows the commit transaction. Press right on every screen until the app is done.',
+		broadcastHint: 'Your Ledger asks twice. Confirm the commit first, then the fee transaction.',
 	},
 	mnemonic: {
 		label: 'Software Wallet',

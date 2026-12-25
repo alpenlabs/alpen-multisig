@@ -21,7 +21,7 @@ function truncateId(id: string): string {
 }
 
 export function useBreadcrumbs(): Breadcrumb[] {
-	const { pathname } = useLocation()
+	const { pathname, search } = useLocation()
 
 	return useMemo(() => {
 		const segments = pathname.split('/').filter(Boolean)
@@ -33,7 +33,10 @@ export function useBreadcrumbs(): Breadcrumb[] {
 			const segment = segments[i]
 			const path = '/' + segments.slice(0, i + 1).join('/')
 			const isLast = i === segments.length - 1
-			const label = SEGMENT_LABELS[segment] ?? truncateId(segment)
+			const label =
+				segment === 'broadcast' && new URLSearchParams(search).has('raise')
+					? 'Raise fee'
+					: (SEGMENT_LABELS[segment] ?? truncateId(segment))
 
 			crumbs.push({
 				label,
@@ -42,5 +45,5 @@ export function useBreadcrumbs(): Breadcrumb[] {
 		}
 
 		return crumbs
-	}, [pathname])
+	}, [pathname, search])
 }

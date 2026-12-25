@@ -67,30 +67,66 @@ for (const cancel of [false, true]) {
 			},
 		],
 	}
-	const overview = { asmHeight: 1, signers: [], bundles: [bundle], syncError: null, refused: [] }
-	const view = {
-		authority: bundle.authority,
-		signerPubkey: null,
-		proposals: linkBundles(overview.bundles),
-		overview,
-		refresh: async () => overview,
+	function render(bundle: AsmBundle) {
+		const overview = { asmHeight: 1, signers: [], bundles: [bundle], syncError: null, refused: [] }
+		const view = {
+			authority: bundle.authority,
+			signerPubkey: null,
+			proposals: linkBundles(overview.bundles),
+			overview,
+			refresh: async () => overview,
+		}
+		return renderToStaticMarkup(
+			<NodeConfigContext.Provider value={node}>
+				<SessionContext.Provider value={session}>
+					<AsmContext.Provider value={view}>
+						<StaticRouter location={cancel ? '/proposals/id/cancel' : '/proposals/id'}>
+							<Routes>
+								<Route path="/proposals/:actionId" element={<ProposalDetailScreen />} />
+								<Route path="/proposals/:actionId/cancel" element={<CancelProposalScreen />} />
+							</Routes>
+						</StaticRouter>
+					</AsmContext.Provider>
+				</SessionContext.Provider>
+			</NodeConfigContext.Provider>,
+		)
 	}
-	const html = renderToStaticMarkup(
-		<NodeConfigContext.Provider value={node}>
-			<SessionContext.Provider value={session}>
-				<AsmContext.Provider value={view}>
-					<StaticRouter location={cancel ? '/proposals/id/cancel' : '/proposals/id'}>
-						<Routes>
-							<Route path="/proposals/:actionId" element={<ProposalDetailScreen />} />
-							<Route path="/proposals/:actionId/cancel" element={<CancelProposalScreen />} />
-						</Routes>
-					</StaticRouter>
-				</AsmContext.Provider>
-			</SessionContext.Provider>
-		</NodeConfigContext.Provider>,
-	)
+	const html = render(bundle)
 
-	for (const text of ['Send failed', failure.message, 'Send manually', failure.commitTxHex, failure.revealTxHex]) {
+	for (const text of [
+		'Send failed',
+		'Unknown — ' + failure.message,
+		'Not in the mempool',
+		failure.message,
+		'Send manually',
+		failure.commitTxHex,
+		failure.revealTxHex,
+	]) {
 		assert.ok(html.includes(text), bundle.actionType + ' must show ' + text)
+	}
+
+	const [send] = bundle.ownSends
+	const mempool = { status: 'mempool' } as const
+	const refused = { status: 'refused', reason: 'Fee too low' } as const
+	const waiting = { ...send, reveal: mempool, child: mempool, canRaise: true, failure: undefined }
+	const path = cancel ? '/proposals/id/cancel' : '/proposals/id'
+
+	for (const [proposal, canSend, canRaise] of [
+		[{ ...bundle, canSend: true, ownSends: [] }, true, false],
+		[{ ...bundle, ownSends: [waiting] }, false, true],
+		[{ ...bundle, canSend: true, ownSends: [{ ...waiting, commit: refused, canRaise: false }] }, true, false],
+		[
+			{ ...bundle, canSend: true, ownSends: [{ ...waiting, reveal: refused, child: refused, packageRefused: true }] },
+			true,
+			true,
+		],
+		[{ ...bundle, status: 'expired', ownSends: [{ ...waiting, canRaise: false }] }, false, false],
+	] as const) {
+		const rendered = render({ ...proposal, ownSends: [...proposal.ownSends] })
+		assert.equal(rendered.includes('>Send</button>'), canSend)
+		assert.equal(rendered.includes('>Raise fee</a>'), canRaise)
+		assert.equal(rendered.includes(path + '/broadcast?raise=reveal'), canRaise)
+		assert.equal(rendered.includes('Your send'), 0 < proposal.ownSends.length)
+		assert.equal(rendered.includes('Refused — Fee too low'), proposal.canSend && 0 < proposal.ownSends.length)
 	}
 }

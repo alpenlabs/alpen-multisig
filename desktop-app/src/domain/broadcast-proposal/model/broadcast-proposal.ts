@@ -17,6 +17,8 @@ export function satsToBtc(sats: number): string {
 
 export type BroadcastConfirmGateInput = {
 	previewCurrent: boolean
+	/** A raise can spend the existing send even if its coins are locked. */
+	raising?: boolean
 	isBroadcasting: boolean
 	canSign: boolean
 	/** Cancel flow only: `false` means the targeted action is no longer queued on the ASM. */
@@ -39,7 +41,7 @@ export function isBroadcastConfirmDisabled(input: BroadcastConfirmGateInput): bo
 		!input.canSign ||
 		input.targetQueued === false ||
 		input.adminWalletInfo == null ||
-		input.adminWalletInfo.balanceSats === 0
+		(!input.raising && input.adminWalletInfo.balanceSats === 0)
 	)
 }
 
