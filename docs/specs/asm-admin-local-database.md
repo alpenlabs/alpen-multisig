@@ -108,8 +108,10 @@ It computes no ASM status and receives no send reports. One database serves one 
   upload results, leaves outstanding work queued and returns the local view with a `failed` sync error.
   Session and sync errors accompany the local view.
   Sign in again for `signed_out`. A damaged row that fails to parse gives 500.
-- Existing coordinator databases must be recreated. The fresh migration does not convert proposals.
-  See the [runbook](../operations/runbook.md).
+- On startup the coordinator updates existing databases automatically. It deletes all old ASM proposals,
+  their signatures and their send records, including transaction IDs. It keeps block payouts data in the current
+  format. See the [runbook](../operations/runbook.md) before updating, especially for databases created by
+  an earlier build of PR #37.
 
 ## Send and fees
 

@@ -1,8 +1,13 @@
 # Backend operations runbook (P-051)
 
-**Recreate existing coordinator databases before startup.** Use a fresh Postgres database per network.
-The migration cannot upgrade an existing installation. Back up any data you need, including payout data.
-There is no proposal conversion.
+**Back up the database before updating. The update deletes all old ASM proposals, their signatures and
+their send records, including transaction IDs. This applies to finished, canceled and expired proposals too.**
+The coordinator updates Postgres automatically on startup. It keeps block payouts data in the current
+format but deletes the older block payouts records stored by `v0.5.0-rc.1`. An older coordinator
+cannot run on the updated database. To roll back, restore the backup.
+
+If a previous build of PR #37 created the database with migration `20261222000000`, the coordinator
+refuses to start. Recreate that database. Use one Postgres database per network.
 
 The coordinator signs admins in and stores and syncs [ASM bundles](../specs/asm-admin-local-database.md).
 The app checks each bundle and computes its status locally. The coordinator has no ASM send records.

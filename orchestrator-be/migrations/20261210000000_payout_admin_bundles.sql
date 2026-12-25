@@ -1,10 +1,3 @@
--- One network per database. ASM bundles are kept permanently.
-CREATE TABLE asm_admin_bundles (
-    id TEXT PRIMARY KEY,
-    role TEXT NOT NULL,
-    body TEXT NOT NULL
-);
-
 -- Block payouts bundles that the coordinator accepted, one row per bundle. A bundle is deleted once
 -- it ended (every transaction 6 deep or spent elsewhere 6 deep, or expired with none at 1..5
 -- confirmations).
@@ -22,3 +15,7 @@ CREATE TABLE payout_admin_past (
     txid TEXT PRIMARY KEY,
     block_time BIGINT
 );
+
+-- The per-transaction records of the earlier coordinator are no longer used. Their migrations stay,
+-- because sqlx refuses to start when an applied migration is missing.
+DROP TABLE IF EXISTS payout_admin_records;
