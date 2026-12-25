@@ -49,6 +49,8 @@ const view: AsmOverview = {
 	asmHeight: 123,
 	signers: ['admin'],
 	bundles: [bundle, cancel],
+}
+const sync = {
 	syncError: { code: 'signed_out', message: 'Please sign in' },
 	refused: [],
 }
@@ -72,11 +74,17 @@ Object.assign(globalThis, {
 	},
 })
 
-const offline = { authority, baseUrl: null } as const
-assert.deepEqual(await asmAdmin('asm_admin_overview', offline), { ok: true, data: view })
-assert.deepEqual(args, offline)
+assert.deepEqual(await asmAdmin('asm_admin_overview', scope), { ok: true, data: view })
+assert.deepEqual(args, scope)
 response = { ...view, bundles: [{ ...bundle, status: 'new_status' }] }
-assert.equal((await asmAdmin('asm_admin_overview', offline)).ok, false)
+assert.equal((await asmAdmin('asm_admin_overview', scope)).ok, false)
+
+response = sync
+const online = { authority, baseUrl: 'http://localhost:3000' } as const
+assert.deepEqual(await asmAdmin('asm_admin_sync', online), { ok: true, data: sync })
+assert.deepEqual(args, online)
+response = view
+assert.equal((await asmAdmin('asm_admin_sync', online)).ok, false)
 
 for (const invalid of ['-1', '1.1', '1e9', '', '18446744073709551616', Number(maxSequence)]) {
 	response = invalid

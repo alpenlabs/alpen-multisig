@@ -4,8 +4,11 @@ use asm_admin_core::bundle::{Bundle, BundleFile};
 use serde::Serialize;
 use tokio::time::timeout;
 
-use super::local_database::{LocalDatabase, Refresh};
-use crate::application::orchestrator_client::{OrchestratorClient, OrchestratorError};
+use super::{AsmAdminState, Authority, LocalDatabase, PublicKey, Refresh};
+use crate::application::{
+    orchestrator_auth,
+    orchestrator_client::{OrchestratorClient, OrchestratorError},
+};
 
 #[derive(Default, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,7 +42,7 @@ impl Sync {
         }
     }
 
-    /// Return whether to stop this refresh instead of trying the next upload.
+    /// Return whether to stop this pass instead of trying the next upload.
     fn failure(&mut self, error: OrchestratorError) -> bool {
         let signed_out = matches!(error, OrchestratorError::Backend { status: 401, .. });
         self.sync_error = Some(SyncError {
@@ -51,7 +54,7 @@ impl Sync {
     }
 }
 
-const SYNC_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const SYNC_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl LocalDatabase {
     fn download(&mut self, read: &Refresh<'_>, text: &str) -> Result<(), String> {
@@ -97,31 +100,42 @@ impl LocalDatabase {
 
         Ok(())
     }
+}
 
-    pub async fn synchronize(
-        &mut self,
-        read: &Refresh<'_>,
-        client: &impl OrchestratorClient,
-    ) -> Sync {
-        self.synchronize_with_limit(read, client, SYNC_TIMEOUT)
-            .await
+const WALLET_CHANGED: &str = "The connected wallet changed during sync";
+
+impl AsmAdminState {
+    pub async fn synchronize(&self, authority: Authority, base_url: &str) -> Sync {
+        self.synchronize_with_limit(authority, SYNC_TIMEOUT, || {
+            orchestrator_auth::authenticated_client_for(base_url, authority.as_str())
+        })
+        .await
     }
 
-    pub(super) async fn synchronize_with_limit(
-        &mut self,
-        read: &Refresh<'_>,
-        client: &impl OrchestratorClient,
+    pub(super) async fn synchronize_with_limit<Client: OrchestratorClient>(
+        &self,
+        authority: Authority,
         limit: Duration,
+        connect: impl FnOnce() -> Result<Client, String>,
     ) -> Sync {
+        let signer = self.store.lock().await.signer;
+        let _pass = self.sync.lock().await;
+        let client = match connect() {
+            Ok(client) => client,
+            Err(message) => return Sync::signed_out(message),
+        };
         let mut sync = Sync::default();
+        let result = timeout(
+            limit,
+            self.sync_bundles(authority, signer, &client, &mut sync),
+        )
+        .await
+        .unwrap_or_else(|_| Err("Coordinator sync timed out.".into()));
 
-        if timeout(limit, self.sync_bundles(read, client, &mut sync))
-            .await
-            .is_err()
-        {
+        if let Err(message) = result {
             sync.sync_error = Some(SyncError {
                 code: "failed",
-                message: "Coordinator sync timed out.".into(),
+                message,
             });
         }
 
@@ -129,15 +143,32 @@ impl LocalDatabase {
     }
 
     async fn sync_bundles(
-        &mut self,
-        read: &Refresh<'_>,
+        &self,
+        authority: Authority,
+        signer: Option<PublicKey>,
         client: &impl OrchestratorClient,
         sync: &mut Sync,
-    ) {
-        match client.bundles().await {
-            Ok(files) => {
+    ) -> Result<(), String> {
+        let signer = signer.ok_or("Select a wallet before choosing a role")?;
+        let files = match client.bundles().await {
+            Ok(files) => files,
+            Err(error) => {
+                if sync.failure(error) {
+                    return Ok(());
+                }
+
+                vec![]
+            }
+        };
+
+        let pending = self
+            .local(authority, |database, read| {
+                if signer != read.signer {
+                    return Err(WALLET_CHANGED.into());
+                }
+
                 for file in files {
-                    if let Err(reason) = self.download(read, file.get()) {
+                    if let Err(reason) = database.download(read, file.get()) {
                         sync.refused.push(Refusal {
                             direction: "download",
                             bundle_id: None,
@@ -145,34 +176,23 @@ impl LocalDatabase {
                         });
                     }
                 }
-            }
-            Err(error) => {
-                if sync.failure(error) {
-                    return;
-                }
-            }
-        }
 
-        let pending: Vec<_> = self
-            .held
-            .values()
-            .filter(|held| held.queued)
-            .map(|held| held.bundle.clone())
-            .collect();
+                Ok(database
+                    .held
+                    .values()
+                    .filter(|held| held.queued)
+                    .map(|held| (held.bundle.clone(), read.current_file(&held.bundle)))
+                    .collect::<Vec<_>>())
+            })
+            .await?;
 
-        for sent in pending {
-            let reason = match client.upload(&read.current_file(&sent)).await {
-                Ok(reply) => match self.reply(read, &sent, reply.get()) {
-                    Ok(()) => continue,
-                    Err(reason) => reason,
-                },
+        for (sent, file) in pending {
+            let response = match client.upload(&file).await {
+                Ok(reply) => Ok(reply),
                 Err(OrchestratorError::Backend {
                     status: 400 | 409 | 413 | 415 | 422,
                     message,
-                }) => {
-                    self.finish_upload(&sent);
-                    message
-                }
+                }) => Err(message),
                 Err(error) => {
                     if sync.failure(error) {
                         break;
@@ -181,11 +201,39 @@ impl LocalDatabase {
                     continue;
                 }
             };
-            sync.refused.push(Refusal {
-                direction: "upload",
-                bundle_id: Some(sent.id().to_string()),
-                reason,
-            });
+
+            self.local(authority, |database, read| {
+                if signer != read.signer {
+                    return Err(WALLET_CHANGED.into());
+                }
+
+                let result = match response {
+                    Ok(reply) => {
+                        // Only signers included in the file need an acknowledgment.
+                        let uploaded = read.check(file)?.bundle;
+
+                        database.reply(read, &uploaded, reply.get())
+                    }
+                    Err(message) => {
+                        database.finish_upload(&sent);
+
+                        Err(message)
+                    }
+                };
+
+                if let Err(reason) = result {
+                    sync.refused.push(Refusal {
+                        direction: "upload",
+                        bundle_id: Some(sent.id().to_string()),
+                        reason,
+                    });
+                }
+
+                Ok(())
+            })
+            .await?;
         }
+
+        Ok(())
     }
 }

@@ -18,7 +18,7 @@ use serde::Serialize;
 use tokio::sync::Mutex;
 
 use crate::{
-    application::{orchestrator_auth, wallet_session::WalletSession},
+    application::wallet_session::WalletSession,
     domain::authority::Authority,
     infrastructure::{
         admin_wallet::EnvelopeKeyCache, asm_status_rpc, node_config_store::NodeConfig,
@@ -63,6 +63,7 @@ pub struct AsmAdminState {
     wallet: WalletSession,
     envelopes: EnvelopeKeyCache,
     store: Mutex<Store>,
+    sync: Mutex<()>,
 }
 
 impl AsmAdminState {
@@ -73,6 +74,7 @@ impl AsmAdminState {
             wallet,
             envelopes: EnvelopeKeyCache::default(),
             store: Mutex::default(),
+            sync: Mutex::default(),
         }
     }
 
@@ -88,6 +90,8 @@ impl AsmAdminState {
     }
 
     pub async fn signed_in(&self, authority: Authority) {
+        // An older upload must finish before we queue everything again.
+        let _pass = self.sync.lock().await;
         let mut store = self.store.lock().await;
 
         if let Some(database) = store.roles.get_mut(&authority) {
@@ -121,24 +125,11 @@ impl AsmAdminState {
         action(database, &read)
     }
 
-    pub async fn overview(
-        &self,
-        authority: Authority,
-        base_url: Option<&str>,
-    ) -> Result<Overview, String> {
-        let mut store = self.store.lock().await;
-        let state = self.read().await?;
-        let (database, read) = store.refresh(self.network, authority, &state)?;
-        let sync = match base_url {
-            None => Sync::default(),
-            Some(url) => match orchestrator_auth::authenticated_client_for(url, authority.as_str())
-            {
-                Ok(client) => database.synchronize(&read, &client).await,
-                Err(message) => Sync::signed_out(message),
-            },
-        };
-
-        Ok(database.overview(&read, authority, sync))
+    pub async fn overview(&self, authority: Authority) -> Result<Overview, String> {
+        self.local(authority, |database, read| {
+            Ok(database.overview(read, authority))
+        })
+        .await
     }
 
     pub async fn next_seq_no(&self, authority: Authority) -> Result<u64, String> {

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { AsmAdminCommands, AsmOverview } from '@/types/asm-admin'
+import type { AsmAdminCommands, AsmOverview, AsmSync } from '@/types/asm-admin'
 import { broadcastFailureSchema } from './ipc-schemas'
 import { tauriCall } from './tauri-bridge'
 
@@ -48,6 +48,8 @@ const overview: z.ZodType<AsmOverview> = z.object({
 			ownSends: z.array(pair.extend({ failure: broadcastFailureSchema.optional() })),
 		}),
 	),
+})
+const sync: z.ZodType<AsmSync> = z.object({
 	syncError: z.object({ code: z.enum(['signed_out', 'failed']), message: z.string() }).nullable(),
 	refused: z.array(
 		z.object({ direction: z.enum(['download', 'upload']), bundleId: z.string().nullable(), reason: z.string() }),
@@ -57,6 +59,7 @@ const overview: z.ZodType<AsmOverview> = z.object({
 type Command = keyof AsmAdminCommands
 const responses: { [Name in Command]: z.ZodType<AsmAdminCommands[Name]['output']> } = {
 	asm_admin_overview: overview,
+	asm_admin_sync: sync,
 	asm_admin_next_seq_no: sequenceNumber,
 	asm_admin_create: z.string(),
 	asm_admin_sign: z.string(),

@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
 
 use asm_admin_core::{
     bundle::{BundleFile, BUNDLE_TYPE, BUNDLE_VERSION},
@@ -19,8 +22,11 @@ use strata_asm_proto_administration::QueuedUpdate;
 use strata_asm_spec::StrataAsmSpec;
 use strata_asm_txs_admin::actions::{updates::Defcon3Update, UpdateAction};
 
+use tokio::time::timeout;
+
 use super::*;
 use crate::{
+    application::orchestrator_auth,
     domain::signer_id::SignerId,
     infrastructure::{
         node_config_store::ConnectionMode, orchestrator_client::HttpOrchestratorClient, signing,
@@ -32,6 +38,7 @@ const COUNCIL: Authority = Authority::SecurityCouncil;
 const ROLE: Role = Role::StrataSecurityCouncil;
 const ACTION: &str = "010a";
 const NOW: u64 = 1_766_300_000;
+pub(super) const LOCAL_LIMIT: Duration = Duration::from_secs(2);
 
 fn key(seed: u8) -> PublicKey {
     SecretKey::from_slice(&[seed; 32])
@@ -65,12 +72,16 @@ pub(super) fn file(number: u64, seeds: &[u8]) -> BundleFile {
 }
 
 pub(super) fn genesis() -> AnchorState {
+    council([1, 2])
+}
+
+fn council(seeds: [u8; 2]) -> AnchorState {
     let template = include_str!("../../../../../scripts/asm-params.example.json").replace(
         "REPLACE_WITH_64_HEX_CHARS_FROM_getblockhash_101",
         &"00".repeat(32),
     );
     let mut params: Value = serde_json::from_str(&template).unwrap();
-    let signers = [1, 2].map(|seed| {
+    let signers = seeds.map(|seed| {
         SignerId::from_pubkey_hex(&key(seed).to_string())
             .unwrap()
             .admin_id(NETWORK)
@@ -149,16 +160,15 @@ async fn offline_exchange_reaches_quorum_and_only_the_file_crosses_processes() {
         .is_err());
     let imported = second.import_bundle(COUNCIL, &text).await.unwrap();
     assert_eq!(imported.bundle_id, id);
-    let pending = second.overview(COUNCIL, None).await.unwrap();
+    let pending = second.overview(COUNCIL).await.unwrap();
     assert_eq!(pending.bundles[0].status, Status::Pending);
-    assert!(pending.sync.sync_error.is_none());
     second
         .sign(COUNCIL, &id, signature(2, 1, ACTION))
         .await
         .unwrap();
     let signed = second.export_bundle(COUNCIL, &id).await.unwrap();
     first.import_bundle(COUNCIL, &signed).await.unwrap();
-    let view = first.overview(COUNCIL, None).await.unwrap();
+    let view = first.overview(COUNCIL).await.unwrap();
     assert_eq!(view.bundles[0].status, Status::Approved);
     assert_eq!(view.bundles[0].signed_by.len(), 2);
     assert_eq!(view.bundles[0].title, "Proposal #1 - Defcon 3");
@@ -169,15 +179,18 @@ async fn offline_exchange_reaches_quorum_and_only_the_file_crosses_processes() {
     assert_eq!(first.next_seq_no(COUNCIL).await.unwrap(), 2);
     assert_eq!(reads.load(Ordering::SeqCst), 7);
 
-    let signed_out = first.overview(COUNCIL, Some(&url)).await.unwrap();
-    assert_eq!(signed_out.sync.sync_error.unwrap().code, "signed_out");
-    assert_eq!(signed_out.bundles[0].status, Status::Approved);
+    let signed_out = first.synchronize(COUNCIL, &url).await;
+    assert_eq!(signed_out.sync_error.unwrap().code, "signed_out");
+    assert_eq!(
+        first.overview(COUNCIL).await.unwrap().bundles[0].status,
+        Status::Approved
+    );
     first.wallet.clear();
     first.select_signer(&key(2).to_string()).await.unwrap();
     assert_eq!(first.export_bundle(COUNCIL, &id).await.unwrap(), signed);
     let restarted = app(&url, 1).await;
     assert!(restarted
-        .overview(COUNCIL, None)
+        .overview(COUNCIL)
         .await
         .unwrap()
         .bundles
@@ -186,14 +199,14 @@ async fn offline_exchange_reaches_quorum_and_only_the_file_crosses_processes() {
 
     first.config.write().unwrap().custom_strata_rpc_url = Some("invalid".into());
     assert!(first
-        .overview(COUNCIL, None)
+        .overview(COUNCIL)
         .await
         .unwrap_err()
         .contains("ASM unreachable"));
     assert_eq!(first.export_bundle(COUNCIL, &id).await.unwrap(), signed);
     first.config.write().unwrap().custom_strata_rpc_url = Some(url);
     assert_eq!(
-        first.overview(COUNCIL, None).await.unwrap().bundles[0].status,
+        first.overview(COUNCIL).await.unwrap().bundles[0].status,
         Status::Approved
     );
 }
@@ -229,7 +242,7 @@ fn import_is_strict_but_names_bad_signatures_and_preserves_large_numbers() {
     let result = database.import(&read, &text).unwrap();
     assert_eq!(result.left_out.len(), 2);
     assert_eq!(result.left_out[0].signer_pubkey, key(3).to_string());
-    let view = database.overview(&read, COUNCIL, Sync::default());
+    let view = database.overview(&read, COUNCIL);
     assert_eq!(view.bundles[0].seq_no, u64::MAX.to_string());
     assert_eq!(view.bundles[0].signed_by, vec![key(1).to_string()]);
     assert!(database.approved(&read, &result.bundle_id).is_err());
@@ -281,7 +294,7 @@ fn cancel_is_bound_to_the_observed_entry_and_only_one_active_cancel_can_be_creat
     ));
     let read = refresh(&facts, 1);
     database.refresh(&read).unwrap();
-    let view = database.overview(&read, COUNCIL, Sync::default());
+    let view = database.overview(&read, COUNCIL);
     assert_eq!(view.bundles[0].status, Status::AwaitingEnactment);
     assert!(view.bundles[0].is_cancelable);
     assert!(database
@@ -338,7 +351,7 @@ fn cancel_is_bound_to_the_observed_entry_and_only_one_active_cancel_can_be_creat
         .sign(&refresh(&facts, 2), &cancel, signature(2, 2, &action))
         .unwrap();
     database.approved(&read, &cancel).unwrap();
-    let view = database.overview(&read, COUNCIL, Sync::default());
+    let view = database.overview(&read, COUNCIL);
     let target = view.bundles.iter().find(|row| row.bundle_id == id).unwrap();
     assert!(!target.is_cancelable);
     assert_eq!(target.cancel_bundle_id.as_deref(), Some(cancel.as_str()));
@@ -367,17 +380,61 @@ fn cancel_is_bound_to_the_observed_entry_and_only_one_active_cancel_can_be_creat
         .contains("no longer queued"));
 }
 
+async fn serve_asm(anchor: AnchorState) -> String {
+    serve(Router::new().route(
+        "/",
+        post(move || async move { Json(json!({"result":{"cur_state":anchor}})) }),
+    ))
+    .await
+}
+
+async fn council_app(anchor: AnchorState) -> AsmAdminState {
+    app(&serve_asm(anchor).await, 1).await
+}
+
+fn current(number: u64, seeds: &[u8]) -> BundleFile {
+    // The receiver caps this at its clock.
+    BundleFile {
+        created_at_unix_seconds: u64::MAX,
+        ..file(number, seeds)
+    }
+}
+
+async fn first_bundle(application: &AsmAdminState) -> BundleFile {
+    let store = application.store.lock().await;
+
+    store.roles[&COUNCIL]
+        .held
+        .values()
+        .next()
+        .unwrap()
+        .bundle
+        .to_file()
+}
+
+fn client(url: &str) -> HttpOrchestratorClient {
+    HttpOrchestratorClient::new(url.into()).with_bearer_token("token".into())
+}
+
+async fn sync_with(application: &AsmAdminState, url: &str) -> Sync {
+    application
+        .synchronize_with_limit(COUNCIL, sync::SYNC_TIMEOUT, || Ok(client(url)))
+        .await
+}
+
 #[tokio::test]
 async fn coordinator_list_checks_raw_elements_and_uploads_the_union() {
-    let facts = AsmState::from_anchor(&genesis()).unwrap();
-    let read = refresh(&facts, 1);
-    let mut database = LocalDatabase::default();
-    let id = database
-        .import(&read, &file(1, &[1]).to_json())
+    let application = council_app(genesis()).await;
+    let id = application
+        .import_bundle(COUNCIL, &current(1, &[1]).to_json())
+        .await
         .unwrap()
         .bundle_id;
     assert_eq!(
-        database.approved(&read, &id).unwrap_err(),
+        application
+            .local(COUNCIL, |database, read| database.approved(read, &id))
+            .await
+            .unwrap_err(),
         "Only Approved bundles can be sent"
     );
     let second = file(1, &[2, 3]).to_json();
@@ -394,12 +451,11 @@ async fn coordinator_list_checks_raw_elements_and_uploads_the_union() {
         ),
     ))
     .await;
-    let client =
-        HttpOrchestratorClient::new(format!("{url}/api/v1")).with_bearer_token("token".into());
-    let sync = database.synchronize(&read, &client).await;
+    let sync = sync_with(&application, &format!("{url}/api/v1")).await;
     assert_eq!(sync.refused.len(), 1);
     assert!(sync.refused[0].reason.contains("duplicate"));
     assert!(sync.sync_error.is_none());
+    let database = &application.store.lock().await.roles[&COUNCIL];
     assert_eq!(database.held.len(), 1);
     assert!(!database.get(&id).unwrap().queued);
     assert_eq!(
@@ -416,21 +472,18 @@ async fn coordinator_list_checks_raw_elements_and_uploads_the_union() {
 async fn no_response_to_download_or_first_upload_stops_sync_and_keeps_both_bundles() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    let facts = AsmState::from_anchor(&genesis()).unwrap();
-    let read = refresh(&facts, 1);
-    let mut database = LocalDatabase::default();
+    let application = council_app(genesis()).await;
 
     for number in [1, 2] {
-        database
-            .import(&read, &file(number, &[1]).to_json())
+        application
+            .import_bundle(COUNCIL, &file(number, &[1]).to_json())
+            .await
             .unwrap();
     }
 
     for answer_download in [false, true] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let client =
-            HttpOrchestratorClient::new(format!("http://{}", listener.local_addr().unwrap()))
-                .with_bearer_token("token".into());
+        let url = format!("http://{}", listener.local_addr().unwrap());
         let mut requests = Vec::new();
         // Close the connection without a response at the selected step.
         let server = async {
@@ -454,11 +507,12 @@ async fn no_response_to_download_or_first_upload_stops_sync_and_keeps_both_bundl
             }
         };
         let sync = tokio::select! {
-            result = database.synchronize(&read, &client) => result,
+            result = sync_with(&application, &url) => result,
             _ = server => unreachable!(),
         };
 
         assert_eq!(sync.sync_error.unwrap().code, "failed");
+        let database = &application.store.lock().await.roles[&COUNCIL];
         assert_eq!(database.held.len(), 2);
         assert!(database.held.values().all(|held| held.queued));
 
@@ -472,17 +526,16 @@ async fn no_response_to_download_or_first_upload_stops_sync_and_keeps_both_bundl
 
 #[tokio::test]
 async fn sync_deadline_keeps_downloads_and_completed_uploads() {
-    let facts = AsmState::from_anchor(&genesis()).unwrap();
-    let read = refresh(&facts, 1);
-    let mut database = LocalDatabase::default();
+    let application = council_app(genesis()).await;
 
     for number in [1, 2, 3] {
-        database
-            .import(&read, &file(number, &[1]).to_json())
+        application
+            .import_bundle(COUNCIL, &file(number, &[1]).to_json())
+            .await
             .unwrap();
     }
 
-    let first = database.held.values().next().unwrap().bundle.to_file();
+    let first = first_bundle(&application).await;
     let url = serve(Router::new().route(
         BUNDLES,
         get(|| async { Json(vec![file(4, &[2])]) }).post(
@@ -496,13 +549,13 @@ async fn sync_deadline_keeps_downloads_and_completed_uploads() {
         ),
     ))
     .await;
-    let client = HttpOrchestratorClient::new(url).with_bearer_token("token".into());
-    let sync = database
-        .synchronize_with_limit(&read, &client, std::time::Duration::from_millis(500))
+    let sync = application
+        .synchronize_with_limit(COUNCIL, Duration::from_secs(2), || Ok(client(&url)))
         .await;
     let error = sync.sync_error.unwrap();
     assert_eq!(error.code, "failed");
     assert!(error.message.contains("timed out"));
+    let database = &application.store.lock().await.roles[&COUNCIL];
     assert_eq!(database.held.len(), 4);
     let queued: Vec<_> = database
         .held
@@ -515,17 +568,16 @@ async fn sync_deadline_keeps_downloads_and_completed_uploads() {
 
 #[tokio::test]
 async fn a_server_error_on_one_upload_does_not_stop_the_next() {
-    let facts = AsmState::from_anchor(&genesis()).unwrap();
-    let read = refresh(&facts, 1);
-    let mut database = LocalDatabase::default();
+    let application = council_app(genesis()).await;
 
     for number in [1, 2] {
-        database
-            .import(&read, &file(number, &[1]).to_json())
+        application
+            .import_bundle(COUNCIL, &file(number, &[1]).to_json())
+            .await
             .unwrap();
     }
 
-    let first = database.held.values().next().unwrap().bundle.to_file();
+    let first = first_bundle(&application).await;
     let url = serve(Router::new().route(
         BUNDLES,
         get(|| async { "[]" }).post(move |Json(upload): Json<BundleFile>| async move {
@@ -537,20 +589,22 @@ async fn a_server_error_on_one_upload_does_not_stop_the_next() {
         }),
     ))
     .await;
-    let client = HttpOrchestratorClient::new(url).with_bearer_token("token".into());
-    let sync = database.synchronize(&read, &client).await;
+    let sync = sync_with(&application, &url).await;
     assert_eq!(sync.sync_error.unwrap().code, "failed");
+    let database = &application.store.lock().await.roles[&COUNCIL];
     let queued: Vec<_> = database.held.values().map(|held| held.queued).collect();
     assert_eq!(queued, [true, false]);
 }
 
 #[tokio::test]
 async fn only_acknowledgment_or_permanent_refusal_removes_an_upload() {
-    let facts = AsmState::from_anchor(&genesis()).unwrap();
-    let read = refresh(&facts, 1);
-    let mut database = LocalDatabase::default();
+    let application = council_app(genesis()).await;
     let original = file(1, &[1]).to_json();
-    let id = database.import(&read, &original).unwrap().bundle_id;
+    let id = application
+        .import_bundle(COUNCIL, &original)
+        .await
+        .unwrap()
+        .bundle_id;
 
     for status in [401, 404, 500, 503, 400, 409, 413, 415, 422, 200] {
         let url = serve(Router::new().route(
@@ -560,11 +614,10 @@ async fn only_acknowledgment_or_permanent_refusal_removes_an_upload() {
             }),
         ))
         .await;
-        let client = HttpOrchestratorClient::new(url).with_bearer_token("token".into());
-        let sync = database.synchronize(&read, &client).await;
+        let sync = sync_with(&application, &url).await;
 
         if matches!(status, 401 | 404 | 500 | 503) {
-            assert!(database.get(&id).unwrap().queued);
+            assert!(application.store.lock().await.roles[&COUNCIL].held[&id].queued);
             assert_eq!(
                 sync.sync_error.unwrap().code,
                 if status == 401 {
@@ -574,9 +627,9 @@ async fn only_acknowledgment_or_permanent_refusal_removes_an_upload() {
                 }
             );
         } else {
-            assert!(!database.get(&id).unwrap().queued);
+            assert!(!application.store.lock().await.roles[&COUNCIL].held[&id].queued);
             assert_eq!(sync.refused.len(), usize::from(status != 200));
-            database.import(&read, &original).unwrap();
+            application.import_bundle(COUNCIL, &original).await.unwrap();
         }
     }
 }
@@ -618,12 +671,10 @@ fn a_new_signature_during_upload_stays_queued_and_departed_signers_are_not_sent(
 
 #[tokio::test]
 async fn a_new_signature_uploads_once_even_if_the_signer_later_leaves() {
-    let mut facts = AsmState::from_anchor(&genesis()).unwrap();
-    let read = refresh(&facts, 1);
-    let mut database = LocalDatabase::default();
+    let application = council_app(genesis()).await;
     let uploads = Arc::new(AtomicUsize::new(0));
     let calls = uploads.clone();
-    let stored = Arc::new(std::sync::Mutex::new(file(1, &[1])));
+    let stored = Arc::new(std::sync::Mutex::new(current(1, &[2])));
     let listed = stored.clone();
     let url = serve(Router::new().route(
         BUNDLES,
@@ -637,30 +688,37 @@ async fn a_new_signature_uploads_once_even_if_the_signer_later_leaves() {
         ),
     ))
     .await;
-    let client = HttpOrchestratorClient::new(url).with_bearer_token("token".into());
-    database.synchronize(&read, &client).await;
-    let id = database.held.keys().next().unwrap().clone();
+    sync_with(&application, &url).await;
+    let id = application
+        .overview(COUNCIL)
+        .await
+        .unwrap()
+        .bundles
+        .remove(0)
+        .bundle_id;
     assert_eq!(uploads.load(Ordering::SeqCst), 0);
-    database
-        .sign(&refresh(&facts, 2), &id, signature(2, 1, ACTION))
+    application
+        .sign(COUNCIL, &id, signature(1, 1, ACTION))
+        .await
         .unwrap();
-    database.synchronize(&read, &client).await;
+    sync_with(&application, &url).await;
     assert_eq!(uploads.load(Ordering::SeqCst), 1);
-    assert!(!database.get(&id).unwrap().queued);
-    database.synchronize(&read, &client).await;
-    facts.authorities.get_mut(&ROLE).unwrap().signers.pop();
-    let read = refresh(&facts, 1);
+    assert!(!application.store.lock().await.roles[&COUNCIL].held[&id].queued);
+    sync_with(&application, &url).await;
+    application
+        .select_signer(&key(2).to_string())
+        .await
+        .unwrap();
+    let rotated = serve_asm(council([2, 3])).await;
+    application.config.write().unwrap().custom_strata_rpc_url = Some(rotated);
 
     for _ in 0..2 {
-        let sync = database.synchronize(&read, &client).await;
+        let sync = sync_with(&application, &url).await;
         assert!(sync.sync_error.is_none() && sync.refused.is_empty());
         assert_eq!(uploads.load(Ordering::SeqCst), 1);
     }
 
-    assert_eq!(
-        database.get(&id).unwrap().bundle.to_file().signatures.len(),
-        2
-    );
+    assert_eq!(first_bundle(&application).await.signatures.len(), 2);
 }
 
 #[test]
@@ -715,13 +773,16 @@ async fn sign_in_uploads_only_missing_bundles_of_its_role() {
     .await
     .unwrap();
     assert!(orchestrator_auth::authenticated_client_for(&url, "strata_admin").is_err());
-    let poll = || application.overview(COUNCIL, Some(&url));
+    let poll = || application.synchronize(COUNCIL, &url);
 
     for _ in 0..2 {
         application.signed_in(COUNCIL).await;
-        let overview = poll().await.unwrap();
-        assert!(overview.sync.sync_error.is_none() && overview.sync.refused.is_empty());
-        assert_eq!(overview.bundles.len(), 3);
+        let sync = poll().await;
+        assert!(sync.sync_error.is_none() && sync.refused.is_empty());
+        assert_eq!(
+            application.overview(COUNCIL).await.unwrap().bundles.len(),
+            3
+        );
         assert_eq!(uploads.load(Ordering::SeqCst), 0);
     }
 
@@ -733,18 +794,268 @@ async fn sign_in_uploads_only_missing_bundles_of_its_role() {
         .import_bundle(COUNCIL, &file(2, &[]).to_json())
         .await
         .unwrap();
-    assert!(poll().await.unwrap().sync.sync_error.is_none());
+    assert!(poll().await.sync_error.is_none());
     assert_eq!(uploads.load(Ordering::SeqCst), 2);
     application.signed_in(Authority::StrataAdmin).await;
-    poll().await.unwrap();
+    poll().await;
     assert_eq!(uploads.load(Ordering::SeqCst), 2);
     application.signed_in(COUNCIL).await;
-    application.overview(COUNCIL, None).await.unwrap();
+    application.overview(COUNCIL).await.unwrap();
     assert_eq!(uploads.load(Ordering::SeqCst), 2);
-    poll().await.unwrap();
+    poll().await;
     assert_eq!(uploads.load(Ordering::SeqCst), 4);
     orchestrator_auth::logout().await.unwrap();
-    let local = poll().await.unwrap();
-    assert_eq!(local.sync.sync_error.unwrap().code, "signed_out");
-    assert_eq!(local.bundles.len(), 5);
+    let sync = poll().await;
+    assert_eq!(sync.sync_error.unwrap().code, "signed_out");
+    assert_eq!(
+        application.overview(COUNCIL).await.unwrap().bundles.len(),
+        5
+    );
+}
+
+pub(super) async fn during_download<T>(
+    application: &AsmAdminState,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+
+    tokio::select! {
+        result = sync_with(application, &url) => panic!("Sync ended early: {result:?}"),
+        result = async {
+            let (_stream, _) = timeout(LOCAL_LIMIT, listener.accept()).await.unwrap().unwrap();
+
+            work.await
+        } => result,
+    }
+}
+
+#[tokio::test]
+async fn local_work_does_not_wait_for_a_download() {
+    use strata_asm_common::{SectionState, SectionStateExt, Subprotocol};
+    use strata_asm_proto_administration::AdministrationSubprotocol;
+
+    let mut anchor = genesis();
+    let mut admin = asm_admin_core::state::decode_admin(&anchor).unwrap();
+    admin.enqueue(QueuedUpdate::new(
+        7,
+        UpdateAction::Defcon3(Defcon3Update),
+        110,
+    ));
+    let section = anchor
+        .sections
+        .iter_mut()
+        .find(|section| section.id == AdministrationSubprotocol::ID)
+        .unwrap();
+    *section = SectionState::from_state::<AdministrationSubprotocol>(&admin).unwrap();
+    let application = council_app(anchor).await;
+    let target = application
+        .import_bundle(COUNCIL, &file(0, &[1, 2]).to_json())
+        .await
+        .unwrap()
+        .bundle_id;
+    let action = application
+        .prepare_cancel(COUNCIL, &target)
+        .await
+        .unwrap()
+        .action_hex;
+    let pending = current(2, &[2]);
+    let id = application
+        .import_bundle(COUNCIL, &pending.to_json())
+        .await
+        .unwrap()
+        .bundle_id;
+
+    during_download(&application, async {
+        let text = file(4, &[2]).to_json();
+        let (overview, sign, create, cancel, import, export) = tokio::join!(
+            timeout(LOCAL_LIMIT, application.overview(COUNCIL)),
+            timeout(
+                LOCAL_LIMIT,
+                application.sign(COUNCIL, &id, signature(1, 2, ACTION))
+            ),
+            timeout(
+                LOCAL_LIMIT,
+                application.create(COUNCIL, 3, ACTION.into(), signature(1, 3, ACTION))
+            ),
+            timeout(
+                LOCAL_LIMIT,
+                application.cancel(
+                    COUNCIL,
+                    &target,
+                    1,
+                    action.clone(),
+                    signature(1, 1, &action)
+                )
+            ),
+            timeout(LOCAL_LIMIT, application.import_bundle(COUNCIL, &text)),
+            timeout(LOCAL_LIMIT, application.export_bundle(COUNCIL, &id)),
+        );
+        assert!(overview
+            .unwrap()
+            .unwrap()
+            .bundles
+            .iter()
+            .any(|bundle| bundle.bundle_id == id));
+        sign.unwrap().unwrap();
+        create.unwrap().unwrap();
+        cancel.unwrap().unwrap();
+        import.unwrap().unwrap();
+        export.unwrap().unwrap();
+    })
+    .await;
+}
+
+async fn during_upload(
+    application: &AsmAdminState,
+    status: StatusCode,
+    work: impl std::future::Future<Output = ()>,
+) -> (Sync, BundleFile) {
+    let (uploads, mut received) = tokio::sync::mpsc::channel(1);
+    let url = serve(Router::new().route(
+        BUNDLES,
+        get(|| async { "[]" }).post(move |Json(upload): Json<BundleFile>| async move {
+            let (resume, wait) = tokio::sync::oneshot::channel();
+
+            if uploads.send((upload.clone(), resume)).await.is_ok() {
+                wait.await.unwrap();
+            }
+
+            (status, Json(upload))
+        }),
+    ))
+    .await;
+    let respond = async {
+        let (sent, resume) = received.recv().await.unwrap();
+        received.close();
+        work.await;
+        resume.send(()).unwrap();
+
+        sent
+    };
+
+    timeout(LOCAL_LIMIT, async {
+        tokio::join!(sync_with(application, &url), respond)
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_late_reply_leaves_a_new_signature_for_the_next_upload() {
+    for status in [StatusCode::OK, StatusCode::CONFLICT] {
+        let application = council_app(genesis()).await;
+        let id = application
+            .import_bundle(COUNCIL, &current(1, &[2]).to_json())
+            .await
+            .unwrap()
+            .bundle_id;
+        let (sync, sent) = during_upload(&application, status, async {
+            application
+                .sign(COUNCIL, &id, signature(1, 1, ACTION))
+                .await
+                .unwrap();
+        })
+        .await;
+        assert!(sync.sync_error.is_none());
+        assert_eq!(
+            sync.refused.len(),
+            usize::from(status == StatusCode::CONFLICT)
+        );
+        assert_eq!(sent.signatures.len(), 1);
+        assert!(application.store.lock().await.roles[&COUNCIL].held[&id].queued);
+
+        let (sync, sent) = during_upload(&application, StatusCode::OK, async {}).await;
+        assert!(sync.sync_error.is_none() && sync.refused.is_empty());
+        assert_eq!(sent.signatures.len(), 2);
+
+        for signature in file(1, &[1, 2]).signatures {
+            assert!(sent.signatures.contains(&signature));
+        }
+
+        assert!(!application.store.lock().await.roles[&COUNCIL].held[&id].queued);
+    }
+}
+
+#[tokio::test]
+async fn a_returning_signer_was_not_in_the_upload() {
+    let application = council_app(genesis()).await;
+    let id = application
+        .import_bundle(COUNCIL, &file(1, &[1, 2]).to_json())
+        .await
+        .unwrap()
+        .bundle_id;
+    let original = application.config().unwrap();
+    let rotated = serve_asm(council([1, 3])).await;
+    application.config.write().unwrap().custom_strata_rpc_url = Some(rotated);
+
+    let (sync, sent) = during_upload(&application, StatusCode::OK, async {
+        *application.config.write().unwrap() = original;
+    })
+    .await;
+    assert_eq!(sent.signatures, file(1, &[1]).signatures);
+    assert!(sync.sync_error.is_none());
+    assert!(sync.refused.is_empty(), "{:?}", sync.refused);
+    assert!(application.store.lock().await.roles[&COUNCIL].held[&id].queued);
+}
+
+#[tokio::test]
+async fn sign_in_waits_for_an_upload_then_queues_all_held_bundles() {
+    let application = council_app(genesis()).await;
+
+    for number in [1, 2] {
+        application
+            .import_bundle(COUNCIL, &file(number, &[1]).to_json())
+            .await
+            .unwrap();
+    }
+
+    let sign_in = application.signed_in(COUNCIL);
+    tokio::pin!(sign_in);
+    let (sync, _) = during_upload(&application, StatusCode::OK, async {
+        tokio::select! {
+            biased;
+            _ = &mut sign_in => panic!("Sign-in finished before the upload"),
+            view = application.overview(COUNCIL) => assert_eq!(view.unwrap().bundles.len(), 2),
+        }
+    })
+    .await;
+    assert!(sync.sync_error.is_none());
+    sign_in.await;
+    assert!(application.store.lock().await.roles[&COUNCIL]
+        .held
+        .values()
+        .all(|held| held.queued));
+}
+
+#[tokio::test]
+async fn a_wallet_change_or_failed_asm_read_stops_the_merge() {
+    let application = council_app(genesis()).await;
+    let id = application
+        .import_bundle(COUNCIL, &file(1, &[1]).to_json())
+        .await
+        .unwrap()
+        .bundle_id;
+
+    for change_wallet in [true, false] {
+        let (sync, _) = during_upload(&application, StatusCode::OK, async {
+            if change_wallet {
+                application
+                    .select_signer(&key(2).to_string())
+                    .await
+                    .unwrap();
+            } else {
+                application.config.write().unwrap().custom_strata_rpc_url = Some("invalid".into());
+            }
+        })
+        .await;
+        let error = sync.sync_error.unwrap();
+        assert_eq!(error.code, "failed");
+        assert!(error.message.contains(if change_wallet {
+            "wallet changed"
+        } else {
+            "ASM unreachable"
+        }));
+        assert!(application.store.lock().await.roles[&COUNCIL].held[&id].queued);
+    }
 }

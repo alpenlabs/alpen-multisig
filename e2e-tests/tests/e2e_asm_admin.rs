@@ -107,22 +107,17 @@ impl App {
     async fn refresh(&self, coordinator: Option<&Coordinator>) -> Overview {
         // Native credentials are process-wide. Switch sessions only while syncing,
         // keeping each app's database and wallet open across all the blocks.
-        let url = coordinator.map(|server| server.url.as_str());
-        let _session = if let Some(url) = url {
-            let session = SESSION.lock().await;
-            self.sign_in(url).await;
-            Some(session)
-        } else {
-            None
-        };
-        let view = self.state.overview(ROLE, url).await.unwrap();
-        assert!(
-            view.sync.sync_error.is_none() && view.sync.refused.is_empty(),
-            "{:?}",
-            view.sync
-        );
+        if let Some(server) = coordinator {
+            let _session = SESSION.lock().await;
+            self.sign_in(&server.url).await;
+            let sync = self.state.synchronize(ROLE, &server.url).await;
+            assert!(
+                sync.sync_error.is_none() && sync.refused.is_empty(),
+                "{sync:?}"
+            );
+        }
 
-        view
+        self.state.overview(ROLE).await.unwrap()
     }
 
     async fn exchange(&self, recipient: &App, id: &str) {
@@ -510,13 +505,13 @@ async fn offline_then_sign_in(database: &str) {
     let client =
         orchestrator_auth::authenticated_client_for(&coordinator.url, ROLE.as_str()).unwrap();
     assert!(client.bundles().await.unwrap().is_empty());
-    let synced = flow
+    let sync = flow
         .proposer
         .state
-        .overview(ROLE, Some(&coordinator.url))
-        .await
-        .unwrap();
-    assert!(synced.sync.sync_error.is_none() && synced.sync.refused.is_empty());
+        .synchronize(ROLE, &coordinator.url)
+        .await;
+    assert!(sync.sync_error.is_none() && sync.refused.is_empty());
+    let synced = flow.proposer.state.overview(ROLE).await.unwrap();
     bundle(&synced, &id, Enacted);
     let stored = client.bundles().await.unwrap();
     assert_eq!(stored.len(), 1);

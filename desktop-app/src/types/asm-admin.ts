@@ -64,12 +64,14 @@ export type AsmSyncError = {
 	message: string
 }
 
-/** One poll for the open role. A sync failure still returns the local view. */
 export type AsmOverview = {
 	asmHeight: number
 	/** Admin IDs in ASM order. signedBy contains compressed public keys. */
 	signers: string[]
 	bundles: AsmBundle[]
+}
+
+export type AsmSync = {
 	syncError: AsmSyncError | null
 	refused: AsmRefusal[]
 }
@@ -102,7 +104,8 @@ type SignedAction = Scope & Signature & { seqNo: AsmSequenceNumber; actionHex: s
 type Command<Input, Output> = { input: Input; output: Output; error: string }
 
 export type AsmAdminCommands = {
-	asm_admin_overview: Command<Scope & { baseUrl: string | null }, AsmOverview>
+	asm_admin_overview: Command<Scope, AsmOverview>
+	asm_admin_sync: Command<Scope & { baseUrl: string }, AsmSync>
 	asm_admin_next_seq_no: Command<Scope, AsmSequenceNumber>
 	asm_admin_create: Command<SignedAction, string>
 	asm_admin_sign: Command<SelectedBundle & Signature, string>

@@ -1,6 +1,7 @@
 use desktop_app::{
     application::asm_admin::{
         AsmAdminState, ImportResult, Overview, OwnSend, PreparedCancel, SendPreview, SignatureFile,
+        Sync,
     },
     domain::authority::Authority,
 };
@@ -14,9 +15,17 @@ pub(super) fn sequence_number(text: &str) -> Result<u64, String> {
 pub async fn asm_admin_overview(
     app: State<'_, AsmAdminState>,
     authority: Authority,
-    base_url: Option<String>,
 ) -> Result<Overview, String> {
-    app.overview(authority, base_url.as_deref()).await
+    app.overview(authority).await
+}
+
+#[tauri::command]
+pub async fn asm_admin_sync(
+    app: State<'_, AsmAdminState>,
+    authority: Authority,
+    base_url: String,
+) -> Result<Sync, String> {
+    Ok(app.synchronize(authority, &base_url).await)
 }
 
 #[tauri::command]

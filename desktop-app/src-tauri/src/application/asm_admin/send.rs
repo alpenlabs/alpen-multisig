@@ -307,7 +307,7 @@ mod tests {
     use super::*;
     use crate::{
         application::{
-            asm_admin::tests::{app, file, genesis, serve},
+            asm_admin::tests::{app, during_download, file, genesis, serve, LOCAL_LIMIT},
             psbt_signer::MnemonicPsbtSigner,
             tx_broadcaster::tests::MockBroadcaster,
         },
@@ -417,7 +417,7 @@ mod tests {
             };
             let commit = decode("commitTxHex");
             let reveal = decode("revealTxHex");
-            let overview = application.overview(COUNCIL, None).await.unwrap();
+            let overview = application.overview(COUNCIL).await.unwrap();
             let entry = overview.bundles[0].own_sends.last().unwrap();
             assert_eq!(entry.commit_txid, commit.compute_txid().to_string());
             assert_eq!(entry.reveal_txid, reveal.compute_txid().to_string());
@@ -447,17 +447,24 @@ mod tests {
         }
 
         let preview = plan(false).await.unwrap().preview;
-        let sent = application
-            .submit(
-                COUNCIL,
-                preview,
-                plan(true).await.unwrap(),
-                &[Arc::new(MockBroadcaster::ok("node"))],
+        let send = plan(true).await.unwrap();
+        let sent = during_download(&application, async {
+            tokio::time::timeout(
+                LOCAL_LIMIT,
+                application.submit(
+                    COUNCIL,
+                    preview,
+                    send,
+                    &[Arc::new(MockBroadcaster::ok("node"))],
+                ),
             )
             .await
-            .unwrap();
+            .unwrap()
+        })
+        .await
+        .unwrap();
         assert_eq!(wallet.reserved_outpoints().len(), 2);
-        let view = application.overview(COUNCIL, None).await.unwrap();
+        let view = application.overview(COUNCIL).await.unwrap();
         let history = &view.bundles[0].own_sends;
         assert_eq!(history.len(), 5);
         assert!(history[..4].iter().all(|entry| entry.failure.is_some()));
@@ -467,7 +474,7 @@ mod tests {
         let text = application.export_bundle(COUNCIL, &id).await.unwrap();
         let reopened = app(&url, 1).await;
         reopened.import_bundle(COUNCIL, &text).await.unwrap();
-        assert!(reopened.overview(COUNCIL, None).await.unwrap().bundles[0]
+        assert!(reopened.overview(COUNCIL).await.unwrap().bundles[0]
             .own_sends
             .is_empty());
     }

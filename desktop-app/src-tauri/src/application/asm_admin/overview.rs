@@ -8,7 +8,6 @@ use strata_asm_txs_admin::actions::{MultisigAction, UpdateAction};
 
 use super::{
     local_database::{LocalDatabase, Refresh},
-    sync::Sync,
     OwnSend,
 };
 use crate::domain::authority::Authority;
@@ -19,8 +18,6 @@ pub struct Overview {
     pub asm_height: u32,
     pub signers: Vec<String>,
     pub bundles: Vec<BundleView>,
-    #[serde(flatten)]
-    pub sync: Sync,
 }
 
 #[derive(Debug, Serialize)]
@@ -78,7 +75,7 @@ fn describe(bundle: &Bundle) -> (&'static str, String) {
 }
 
 impl LocalDatabase {
-    pub fn overview(&self, read: &Refresh<'_>, authority: Authority, sync: Sync) -> Overview {
+    pub fn overview(&self, read: &Refresh<'_>, authority: Authority) -> Overview {
         let mut bundles = Vec::with_capacity(self.held.len());
 
         for (id, held) in &self.held {
@@ -126,7 +123,6 @@ impl LocalDatabase {
             asm_height: read.state.height,
             signers: read.signers(),
             bundles,
-            sync,
         }
     }
 }

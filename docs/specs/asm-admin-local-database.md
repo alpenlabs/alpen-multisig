@@ -95,19 +95,28 @@ It computes no ASM status and receives no send reports. One database serves one 
 - Authenticated `GET /api/v1/asm-admin/bundles` returns every stored bundle of the session role.
   `POST` takes one JSON bundle and returns the merged copy. Another role's bundle gives 404.
   Storage holds only ID, role and file text in memory or Postgres. There is no cleanup or per-role quota.
-- Sign-in queues all held bundles of the role. Creation, signing and import queue local changes.
-  On refresh the app checks and merges each download independently, then uploads outstanding bundles
-  with current signatures only. A checked copy covers a bundle if its timestamp is at least as recent
-  and it includes a valid signature from each current signer who signed, regardless of signature bytes.
-- A covering copy or a final refusal (HTTP 400, 409, 413, 415 or 422) clears the sent work.
-  Other failures leave it queued for another refresh. A timeout, connection failure or HTTP 401 ends the sync
-  for this refresh. After another error, such as HTTP 500, the app still tries the other uploads.
-  If the reply lacks a signature for a signer in the upload, the app reports a refusal and keeps the upload
-  queued. An older timestamp alone leaves it queued without a warning because the coordinator's clock may be behind.
-  The entire download and upload pass has 30 seconds. At the deadline the app keeps completed merges and
-  upload results, leaves outstanding work queued and returns the local view with a `failed` sync error.
-  Session and sync errors accompany the local view.
-  Sign in again for `signed_out`. A damaged row that fails to parse gives 500.
+- If a coordinator request is running, then local work does not wait for it. The app shows local bundles
+  as soon as the ASM answers. It reads the ASM under the lock on local data, so a slow ASM can still delay work.
+- Online, the app syncs in the background when a role opens, on navigation, after local changes and every
+  15 seconds. Only one pass runs at a time. If local work requests another pass during sync, then the app
+  starts one more pass when sync ends. Timer ticks do not queue passes.
+- Sign-in waits for a running pass before it queues all held bundles of the role. Creation, signing and
+  import queue local changes. Each pass checks and merges downloads independently, then uploads outstanding
+  bundles with current signatures only. Before merging a download or an upload reply, the app reads the ASM
+  again under the lock. One read covers the whole download. If the wallet key changes or the read fails,
+  then the app stops the pass, reports a sync error and leaves outstanding uploads queued.
+- A checked copy covers a bundle if its timestamp is at least as recent and it includes a valid signature
+  from each current signer who signed, regardless of signature bytes. A covering copy or a final refusal
+  (HTTP 400, 409, 413, 415 or 422) clears the sent work. If the app adds a signature during upload and
+  the answer does not cover it, then the app keeps the signature and queues the bundle for the next pass.
+- A timeout, connection failure or HTTP 401 ends the pass. After another error, such as HTTP 500, the app
+  still tries the other uploads. If the reply lacks a signature for a signer in the upload, then the app
+  reports a refusal and keeps the upload queued. An older timestamp alone leaves it queued without a warning
+  because the coordinator's clock may be behind. A damaged row that fails to parse gives 500.
+- The entire download and upload pass has 30 seconds. At the deadline the app keeps completed merges and
+  upload results, leaves outstanding work queued and reports a `failed` sync error. When a pass ends, the
+  app shows any sync errors and refusals and reads local bundles again. Local refreshes leave those messages
+  in place until the next pass ends. Sign in again for `signed_out`.
 - On startup the coordinator updates existing databases automatically. It deletes all old ASM proposals,
   their signatures and their send records, including transaction IDs. It keeps block payouts data in the current
   format. See the [runbook](../operations/runbook.md) before updating, especially for databases created by
@@ -142,7 +151,7 @@ in memory, even after leaving Send or disconnecting. Reopen the proposal or canc
 7. If data comes from the coordinator, then the app keeps only independently checked and merged bundles
    (`LocalDatabase::download`, `LocalDatabase::reply`, `Refresh::check`, `LocalDatabase::merge`).
 8. If the app holds a bundle of the signed-in role and network, then it queues it for upload until covered
-   or finally refused (`AsmAdminState::signed_in`, `LocalDatabase::merge`, `LocalDatabase::synchronize`, `Refresh::covers`).
+   or finally refused (`AsmAdminState::signed_in`, `LocalDatabase::merge`, `AsmAdminState::synchronize`, `Refresh::covers`).
 9. If two uploads overlap, then storage keeps both sets of admitted signers
    (`Database::save` locks before reading and calls `merge`, which uses `Bundle::merge_into_stored`).
 10. If an upload is valid for the session, then the coordinator accepts it in any order
@@ -176,7 +185,9 @@ in memory, even after leaving Send or disconnecting. Reopen the proposal or canc
 - After restart the wallet cannot link a commit to a bundle. If the commit confirms and the reveal is lost,
   the one-time key is gone and the entire commit output may be lost. To raise the fee, send a new pair.
   That may require another confirmed coin while the first is tied up. Both pairs may confirm.
-- Sync waits for a refresh. With 15-second polling, changes can take 15 seconds to arrive even on a healthy
+- Until the first sync ends, the app may omit other admins' proposals and suggest a sequence number that
+  another pending proposal already uses.
+- With 15-second polling, changes from other admins can take 15 seconds to arrive even on a healthy
   connection. The coordinator can delay, hide or lose bundles. A signer can upload unlimited valid bundles.
   Keep independent copies. A memory-only coordinator loses everything on restart.
 
