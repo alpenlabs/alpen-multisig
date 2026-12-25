@@ -862,6 +862,10 @@ impl WalletService {
             let psbt = builder
                 .finish()
                 .map_err(|error| AdminWalletError::WalletCreation(error.to_string()))?;
+            // If either signature fails or approval lapses, then the commit must
+            // leave no address gap. Release BDK's provisional change mark now.
+            // Recording the broadcast marks the address used by the transaction.
+            wallet.cancel_tx(&psbt.unsigned_tx);
             self.reserve_inputs(&psbt.unsigned_tx);
 
             psbt

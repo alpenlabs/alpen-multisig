@@ -53,6 +53,7 @@ pub(super) struct Child {
     pub preview: RaisePreview,
     inputs: Vec<(OutPoint, TxOut)>,
     fixed_inputs: usize,
+    previous_output: Option<bitcoin::ScriptBuf>,
 }
 
 pub(super) struct Parents<'a> {
@@ -79,7 +80,6 @@ impl Parents<'_> {
             reveal_coin,
             reveal.output.get(1).ok_or("Missing reveal output")?.clone(),
         )];
-        let mut previous_fee_sats = 0;
         let mut parent_size = reveal.vsize() as u64;
         let mut parent_fee = parent_size;
 
@@ -99,17 +99,16 @@ impl Parents<'_> {
 
             for input in &old.input {
                 let outpoint = input.previous_output;
-                let output = wallet
-                    .tx_graph()
-                    .get_txout(outpoint)
-                    .ok_or("Missing child input")?;
-                inputs.push((outpoint, output.clone()));
+                // If relay was uncertain, then the signed parents may be absent from BDK.
+                let output = if outpoint == reveal_coin {
+                    reveal.output.get(1)
+                } else if outpoint == change {
+                    commit.output.get(1)
+                } else {
+                    wallet.tx_graph().get_txout(outpoint)
+                };
+                inputs.push((outpoint, output.ok_or("Missing child input")?.clone()));
             }
-
-            previous_fee_sats = wallet
-                .calculate_fee(old)
-                .map_err(|error| error.to_string())?
-                .to_sat();
         } else if initial || wallet.get_utxo(change).is_some() {
             inputs.push((
                 change,
@@ -124,6 +123,16 @@ impl Parents<'_> {
                 sum.checked_add(output.value.to_sat())
             })
             .ok_or("Input amount overflow")?;
+        let previous_fee_sats = match self.old_child {
+            Some(old) => old
+                .output
+                .iter()
+                .try_fold(total, |remaining, output| {
+                    remaining.checked_sub(output.value.to_sat())
+                })
+                .ok_or("Invalid child fee")?,
+            None => 0,
+        };
         let mut coins = spendable_coins(wallet, &reserved)
             .into_iter()
             .filter(|coin| {
@@ -178,6 +187,10 @@ impl Parents<'_> {
                     preview,
                     inputs,
                     fixed_inputs,
+                    previous_output: self
+                        .old_child
+                        .and_then(|child| child.output.first())
+                        .map(|output| output.script_pubkey.clone()),
                 });
             }
 
@@ -200,7 +213,17 @@ impl Child {
     // The parents need not be broadcast. Give the device the spent outputs and
     // the same derivation paths BDK uses for wallet transactions.
     fn psbt(&self, wallet: &mut Wallet) -> Result<Psbt, String> {
-        let address = wallet.reveal_next_address(KeychainKind::Internal);
+        // If a child is replaced, then reuse its destination across all raises.
+        let script_pubkey = self.previous_output.clone().unwrap_or_else(|| {
+            wallet
+                .next_unused_address(KeychainKind::Internal)
+                .address
+                .script_pubkey()
+        });
+        let Some((KeychainKind::Internal, index)) = wallet.derivation_of_spk(script_pubkey.clone())
+        else {
+            return Err("Child change does not belong to this wallet".into());
+        };
         let transaction = Transaction {
             version: transaction::Version::TWO,
             lock_time: absolute::LockTime::ZERO,
@@ -215,7 +238,7 @@ impl Child {
                 .collect(),
             output: vec![TxOut {
                 value: Amount::from_sat(self.preview.output_sats),
-                script_pubkey: address.address.script_pubkey(),
+                script_pubkey,
             }],
         };
         let mut psbt = Psbt::from_unsigned_tx(transaction).map_err(|error| error.to_string())?;
@@ -235,7 +258,7 @@ impl Child {
 
         let descriptor = wallet
             .public_descriptor(KeychainKind::Internal)
-            .at_derivation_index(address.index)
+            .at_derivation_index(index)
             .map_err(|error| error.to_string())?;
         psbt.update_output_with_descriptor(0, &descriptor)
             .map_err(|error| error.to_string())?;
@@ -302,7 +325,7 @@ impl AsmAdminState {
             .current()
             .filter(|wallet| wallet.can_sign() && wallet.network() == self.network)
             .ok_or("Connect the Admin Wallet")?;
-        self.check_pairs(authority, Some(id)).await?;
+        self.check_pairs(Some((authority, id))).await?;
 
         if !self
             .wallet
@@ -333,10 +356,7 @@ impl AsmAdminState {
                 commit: &send.commit_tx,
                 reveal: &send.reveal_tx,
                 commit_mined: matches!(send.commit, Delivery::Mined { .. }),
-                old_child: send
-                    .child_tx
-                    .as_deref()
-                    .filter(|_| send.child == Delivery::Mempool),
+                old_child: send.child_tx.as_deref().filter(|_| !send.child.refused()),
             };
 
             parents.plan(
@@ -397,10 +417,20 @@ impl AsmAdminState {
         .await
         .inspect_err(|_| service.release_reservation(child_id))?;
         send.save_bundle = false;
+        let previous = send.clone();
         send.child_tx = Some(Arc::new(signed));
         send.child_txid = Some(child_id.to_string());
         send.child = Delivery::Missing;
         send.deliver(&service, &sources, true).await;
+
+        // If the node refused this raise, then the previous child may still be live.
+        if send.child.refused() {
+            send = OwnSend {
+                failure: send.failure,
+                ..previous
+            };
+        }
+
         let result = self.remember(authority, id, send).await;
         service.release_reservation(child_id);
 

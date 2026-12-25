@@ -111,6 +111,20 @@ for (const cancel of [false, true]) {
 	}
 
 	const [send] = bundle.ownSends
+	const uncertain = render({
+		...bundle,
+		ownSends: [
+			{
+				...send,
+				commit: { status: 'unknown', reason: 'Connection lost' },
+				failure: { ...failure, message: 'Connection lost' },
+			},
+		],
+	})
+	assert.ok(uncertain.includes('Not confirmed yet'))
+	assert.ok(uncertain.includes('The app will keep trying'))
+	assert.ok(uncertain.includes(failure.childTxHex))
+	assert.ok(!uncertain.includes('Send failed'))
 	const mempool = { status: 'mempool' } as const
 	const refused = { status: 'refused', reason: 'Fee too low' } as const
 	const waiting = { ...send, commit: mempool, reveal: mempool, child: mempool, canRaise: true, failure: undefined }

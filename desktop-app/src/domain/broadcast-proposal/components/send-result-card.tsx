@@ -28,7 +28,8 @@ function Transaction({ label, delivery }: { label: string; delivery: AsmDelivery
 			<dt className="shrink-0 font-medium">{label}</dt>
 			<dd
 				className={
-					'min-w-0 text-right wrap-anywhere ' + ('reason' in delivery ? 'text-danger-strong' : 'text-[#374151]')
+					'min-w-0 text-right wrap-anywhere ' +
+					(delivery.status === 'refused' ? 'text-danger-strong' : 'text-[#374151]')
 				}
 			>
 				{deliveryText(delivery)}
@@ -41,13 +42,16 @@ export function SendResultCard(props: Props) {
 	const send = 'result' in props ? props.result : null
 	const error = 'error' in props ? props.error : send?.failure
 	const onBack = 'result' in props ? props.onBack : undefined
+	const uncertain = send && [send.commit, send.reveal, send.child].some(({ status }) => status === 'unknown')
 	const accepted =
 		send &&
 		!error &&
 		[send.commit, send.reveal, send.child].every(({ status }) => status === 'mempool' || status === 'mined')
 	let title = 'Your send'
 
-	if (error) {
+	if (uncertain) {
+		title = 'Not confirmed yet'
+	} else if (error) {
 		title = props.raising ? 'Could not raise fee' : 'Send failed'
 	} else if (onBack && accepted) {
 		title = props.raising ? 'Fee raised' : 'Sent'
@@ -96,9 +100,17 @@ export function SendResultCard(props: Props) {
 				)}
 				{error && (
 					<>
-						<div role="alert" className="rounded-lg border border-danger-border bg-danger-surface px-4 py-3">
-							<p className="m-0 text-body-sm text-danger-strong">{typeof error === 'string' ? error : error.message}</p>
-						</div>
+						{uncertain ? (
+							<p role="status" className="m-0 text-body-sm text-[#374151]">
+								The app will keep trying while this bundle is Approved.
+							</p>
+						) : (
+							<div role="alert" className="rounded-lg border border-danger-border bg-danger-surface px-4 py-3">
+								<p className="m-0 text-body-sm text-danger-strong">
+									{typeof error === 'string' ? error : error.message}
+								</p>
+							</div>
+						)}
 						{typeof error !== 'string' && <SendManuallyPanel error={error} />}
 					</>
 				)}

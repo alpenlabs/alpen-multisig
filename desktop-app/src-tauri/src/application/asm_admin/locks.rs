@@ -15,7 +15,7 @@ use strata_l1_envelope_fmt::parse_signed_envelope_leaf;
 
 use crate::infrastructure::broadcast_tx::Reveal;
 
-use super::{Delivery, LocalDatabase};
+use super::LocalDatabase;
 
 #[derive(Clone, Default)]
 pub(crate) struct PairLocks(Arc<RwLock<HashMap<Transaction, PairLock>>>);
@@ -96,14 +96,12 @@ impl PairLocks {
                 if let Some(send) = own {
                     lock.refused = send.commit.refused();
                     lock.child = send.child_tx.as_deref().map(Transaction::compute_txid);
-                    // If the old child is gone, then a new child can select its
-                    // confirmed fee coins again. Uncertain delivery keeps them locked.
+                    // If Electrum misses a known child, then its added coins still
+                    // belong to the replacement until the child is refused.
                     lock.added = send
                         .child_tx
                         .iter()
-                        .filter(|_| {
-                            matches!(send.child, Delivery::Mempool | Delivery::Unknown { .. })
-                        })
+                        .filter(|_| !send.child.refused())
                         .flat_map(|child| child.input.iter())
                         .map(|input| input.previous_output)
                         .filter(|coin| coin.txid != id && coin.txid != lock.commit)

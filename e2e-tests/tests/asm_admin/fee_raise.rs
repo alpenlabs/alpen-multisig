@@ -788,3 +788,109 @@ async fn raise_preview_only_checks_the_selected_bundle() {
     assert_eq!(bundle(&view, &first, Approved).own_sends.len(), 1);
     assert!(bundle(&view, &second, Approved).own_sends.is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bitcoind"]
+async fn failed_wallet_sync_recovers_without_a_previous_send() {
+    let flow = Flow::start(None).await;
+    let id = flow.approved().await;
+    let electrum = flow.config.read().unwrap().custom_electrum_url.clone();
+    flow.config.write().unwrap().custom_electrum_url = Some("tcp://127.0.0.1:1".into());
+    assert!(flow
+        .proposer
+        .wallet
+        .current()
+        .unwrap()
+        .sync()
+        .await
+        .is_err());
+    assert!(!bundle(&flow.proposer.refresh(None).await, &id, Approved).can_send);
+    flow.config.write().unwrap().custom_electrum_url = electrum;
+    flow.proposer.state.rebroadcast().await;
+    assert!(bundle(&flow.proposer.refresh(None).await, &id, Approved).can_send);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bitcoind"]
+async fn missing_child_still_sets_the_minimum_and_survives_a_refused_raise() {
+    let flow = Flow::start(None).await;
+    let id = flow.approved().await;
+    let first = flow.proposer.send(&id, 10_000).await;
+    let deposit = flow.deposit(&flow.proposer, 100_000).await;
+    flow.mine_only(&[&first.commit_txid, &deposit]).await;
+    let sent = flow
+        .raise(&flow.proposer, &id, &first, 300_000, true, 3)
+        .await;
+    let old = sent.child_txid.as_ref().unwrap();
+    let child = flow.transaction(old).await;
+    let fee = flow.mined_fee(&child).await;
+    // The test server omits transactions already in the mempool when it starts.
+    let (electrum, _) =
+        asm_admin::electrum::start(flow.harness.client.clone(), flow.harness.genesis_height).await;
+    flow.config.write().unwrap().custom_electrum_url = Some(electrum);
+    let state = &flow.proposer.state;
+    let preview = state
+        .prepare_raise_fee(ROLE, &id, &sent.reveal_txid, RATE)
+        .await
+        .unwrap();
+    assert_eq!(preview.previous_child_txid.as_ref(), Some(old));
+    assert_eq!(preview.input_count, 3);
+    let wallet = flow.proposer.wallet.current().unwrap();
+    assert_eq!(wallet.get_balance().await.unwrap().total_sats, 0);
+    assert_eq!(preview.minimum_fee_sats, fee + preview.child_vbytes);
+    flow.harness
+        .bitcoind
+        .client
+        .call::<Value>(
+            "prioritisetransaction",
+            &[json!(old), json!(0), json!(100_000)],
+        )
+        .unwrap();
+    let result = state.raise_fee(ROLE, preview).await.unwrap();
+    assert!(flow.pool().contains(old));
+    assert_eq!(result.child_txid.as_ref(), Some(old));
+    assert_eq!(result.child, Delivery::Missing);
+    assert!(!result.package_refused);
+    let failure = &json!(result)["failure"];
+    assert!(failure["message"].is_string());
+    let refused: Transaction =
+        bitcoin::consensus::encode::deserialize_hex(failure["childTxHex"].as_str().unwrap())
+            .unwrap();
+    assert_ne!(refused.compute_txid(), child.compute_txid());
+    assert!(!bundle(&flow.proposer.refresh(None).await, &id, Approved).can_send);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bitcoind"]
+async fn fresh_scan_finds_all_change_after_thirty_raises_and_another_send() {
+    let flow = Flow::start(None).await;
+    flow.deposit(&flow.proposer, 80_000).await;
+    flow.harness.mine_block(None).await.unwrap();
+    let first = flow.approved().await;
+    let second = flow.update(2, vec![flow.added], vec![]).await;
+    flow.approve(&second).await;
+    let mut sent = flow.proposer.send(&first, RATE).await;
+    let original = flow.transaction(sent.child_txid.as_ref().unwrap()).await;
+
+    for rate in 3..=32 {
+        sent = flow
+            .raise(&flow.proposer, &first, &sent, rate * 1_000, false, 2)
+            .await;
+    }
+
+    let next = flow.proposer.send(&second, RATE).await;
+    let raised = flow.transaction(sent.child_txid.as_ref().unwrap()).await;
+    let other = flow.transaction(next.child_txid.as_ref().unwrap()).await;
+    flow.harness.mine_block(None).await.unwrap();
+    let fresh = App::open(flow.config.clone(), FAST_ENACTMENT.mnemonic).await;
+    let wallet = fresh.wallet.current().unwrap();
+    wallet.sync().await.unwrap();
+    assert_eq!(
+        wallet.get_balance().await.unwrap().total_sats,
+        (raised.output[0].value + other.output[0].value).to_sat()
+    );
+    assert_eq!(
+        raised.output[0].script_pubkey,
+        original.output[0].script_pubkey
+    );
+}

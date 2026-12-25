@@ -205,7 +205,10 @@ impl LocalDatabase {
         if let Some(held) = self.held.get_mut(&id) {
             held.queued = queued;
 
-            if held.bundle.sent_reveals() != bundle.sent_reveals() {
+            // If the bundle is Approved, then another sender must not interrupt an approval.
+            if observation.status() != Status::Approved
+                && held.bundle.sent_reveals() != bundle.sent_reveals()
+            {
                 held.check_error = Some(CHECKING.into());
             }
 

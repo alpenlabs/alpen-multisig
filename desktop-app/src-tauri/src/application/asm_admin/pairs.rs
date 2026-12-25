@@ -186,6 +186,26 @@ impl OwnSend {
         sources: &Sources,
         raising: bool,
     ) {
+        self.broadcast(wallet, sources, raising).await;
+        // If any part was refused or delivery is uncertain, then return the signed attempt.
+        let reason = [&self.commit, &self.reveal, &self.child]
+            .into_iter()
+            .find_map(|delivery| match delivery {
+                Delivery::Refused { reason } | Delivery::Unknown { reason } => Some(reason),
+                _ => None,
+            });
+        self.failure = reason
+            .zip(self.child_tx.as_ref())
+            .map(|(reason, child)| BroadcastFailure {
+                code: "broadcast_failed",
+                message: reason.clone(),
+                commit_tx_hex: serialize_hex(&self.commit_tx),
+                reveal_tx_hex: serialize_hex(&self.reveal_tx),
+                child_tx_hex: serialize_hex(child),
+            });
+    }
+
+    async fn broadcast(&mut self, wallet: &WalletService, sources: &Sources, raising: bool) {
         let reveal = self.reveal_tx.as_ref();
         self.checked_at_unix_seconds = now();
 
@@ -246,9 +266,15 @@ impl Held {
             .find(|send| send.reveal_tx.as_ref() == reveal)
     }
 
-    fn finished(&self, reveal: &Transaction) -> bool {
-        self.observation.status() != Status::Approved
-            && self.own_send(reveal).is_some_and(|send| !send.open())
+    pub(super) fn needs_check(&self) -> bool {
+        // If approval has ended, then only an unchecked bundle or an open
+        // pair with an accepted commit needs another lookup.
+        !self.bundle.sent_reveals().is_empty()
+            && (self.observation.status() == Status::Approved
+                || self.check_error.is_some()
+                || self.own_sends.iter().any(|send| {
+                    send.open() && matches!(send.commit, Delivery::Mempool | Delivery::Mined { .. })
+                }))
     }
 
     pub(super) fn can_send(&self, height: u32) -> bool {
@@ -262,21 +288,6 @@ impl Held {
 
     pub(super) fn remember(&mut self, mut send: OwnSend) -> OwnSend {
         send.actions(self.observation.status() == Status::Approved);
-        let refused = if send.package_refused {
-            &send.child
-        } else {
-            &send.commit
-        };
-        send.failure = match (refused, &send.child_tx) {
-            (Delivery::Refused { reason }, Some(child)) => Some(BroadcastFailure {
-                code: "broadcast_failed",
-                message: reason.clone(),
-                commit_tx_hex: serialize_hex(&send.commit_tx),
-                reveal_tx_hex: serialize_hex(&send.reveal_tx),
-                child_tx_hex: serialize_hex(child),
-            }),
-            _ => None,
-        };
         self.own_sends
             .retain(|entry| entry.reveal_txid != send.reveal_txid);
         self.own_sends.push(send.clone());
@@ -311,65 +322,56 @@ impl AsmAdminState {
         let Ok(_guard) = self.delivery.try_lock() else {
             return;
         };
-        let roles = self
-            .store
-            .lock()
-            .await
-            .roles
-            .keys()
-            .copied()
-            .collect::<Vec<_>>();
-
-        for authority in roles {
-            let _ = self.check_pairs(authority, None).await;
-        }
+        let _ = self.check_pairs(None).await;
     }
 
-    // A preview checks only its selection. Only the background pass retries.
+    // If this is a preview, then sync and check only the selection. Otherwise
+    // share one wallet sync across every role and retry eligible broadcasts.
     pub(super) async fn check_pairs(
         &self,
-        authority: Authority,
-        selected: Option<&str>,
+        selected: Option<(Authority, &str)>,
     ) -> Result<(), String> {
         let (signer, work) = {
             let store = self.store.lock().await;
-            let Some(database) = store.roles.get(&authority) else {
-                return Ok(());
-            };
+            let mut work = Vec::new();
 
-            let work = database
-                .held
-                .iter()
-                .filter(|(id, _)| selected.is_none_or(|selected| selected == *id))
-                .filter(|(_, held)| {
-                    held.bundle
-                        .sent_reveals()
-                        .iter()
-                        .any(|reveal| !held.finished(reveal))
-                })
-                .map(|(id, held)| {
-                    (
+            for (&authority, database) in &store.roles {
+                for (id, held) in &database.held {
+                    if selected.is_some_and(|selection| selection != (authority, id.as_str()))
+                        || !held.needs_check()
+                    {
+                        continue;
+                    }
+
+                    work.push((
+                        authority,
                         id.clone(),
                         held.bundle.sent_reveals().clone(),
                         held.own_sends.clone(),
                         held.observation.status() == Status::Approved,
-                    )
-                })
-                .collect::<Vec<_>>();
+                    ));
+                }
+            }
 
             (store.signer, work)
         };
 
-        if work.is_empty() {
-            return Ok(());
-        }
-
-        let config = self.config()?;
         let wallet = self
             .wallet
             .current()
-            .filter(|wallet| wallet.network() == self.network)
-            .ok_or("Connect the Admin Wallet")?;
+            .filter(|wallet| wallet.network() == self.network);
+
+        if selected.is_none()
+            && work.is_empty()
+            && wallet
+                .as_ref()
+                .is_none_or(|wallet| wallet.sync_status().last_error.is_none())
+        {
+            return Ok(());
+        }
+
+        let wallet = wallet.ok_or("Connect the Admin Wallet")?;
+        let config = self.config()?;
         let sources = Sources::new(&config);
         let synced = wallet
             .sync()
@@ -379,9 +381,9 @@ impl AsmAdminState {
                 Some(error) => Err(error.message),
                 None => Ok(()),
             });
-        let mut error = None;
+        let mut error = synced.clone().err();
 
-        for (id, reveals, previous, approved) in work {
+        for (authority, id, reveals, previous, approved) in work {
             let mut found = Vec::new();
             let mut failure = synced.clone().err();
 
@@ -447,7 +449,9 @@ impl AsmAdminState {
             let database = store.roles.get_mut(&authority).ok_or("Role changed")?;
             let held = database.held.get_mut(&id).ok_or("Bundle not found")?;
 
-            if held.bundle.sent_reveals() == &reveals {
+            if held.observation.status() == Status::Approved
+                || held.bundle.sent_reveals() == &reveals
+            {
                 held.check_error = failure.clone();
             }
 
@@ -545,9 +549,19 @@ async fn find(
         send.save_bundle = last.save_bundle;
         send.package_refused = last.package_refused && send.reveal == Delivery::Missing;
 
-        if send.package_refused {
-            send.reveal = last.reveal.clone();
+        if send.child == Delivery::Missing
+            && last.child.refused()
+            && send.child_txid == last.child_txid
+        {
             send.child = last.child.clone();
+        }
+
+        if send.reveal == Delivery::Missing && last.reveal.refused() {
+            send.reveal = last.reveal.clone();
+        }
+
+        if send.commit.refused() || send.reveal.refused() || send.child.refused() {
+            send.failure = last.failure.clone();
         }
     }
 

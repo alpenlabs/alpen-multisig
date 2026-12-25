@@ -65,25 +65,7 @@ impl AsmAdminState {
             return Err("The Admin Wallet network changed".into());
         }
 
-        let has_reveals = self
-            .store
-            .lock()
-            .await
-            .roles
-            .get(&authority)
-            .and_then(|database| database.held.get(id))
-            .is_some_and(|held| !held.bundle.sent_reveals().is_empty());
-
-        if has_reveals {
-            self.check_pairs(authority, Some(id)).await?;
-        } else if let Some(error) = wallet
-            .sync()
-            .await
-            .map_err(|error| error.to_string())?
-            .last_error
-        {
-            return Err(error.message);
-        }
+        self.check_pairs(Some((authority, id))).await?;
 
         if !self
             .wallet
@@ -134,9 +116,11 @@ impl AsmAdminState {
         };
         let change = if sending {
             wallet
-                .reveal_change_address()
+                .wallet
+                .lock()
                 .await
-                .map_err(|error| error.to_string())?
+                .next_unused_address(bdk_wallet::KeychainKind::Internal)
+                .address
                 .script_pubkey()
         } else {
             wallet.preview_change_script().await
@@ -366,16 +350,21 @@ mod tests {
     const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const COUNCIL: Authority = Authority::SecurityCouncil;
 
-    struct RejectChild;
+    struct RejectSignature {
+        outputs: usize,
+        reject: std::sync::atomic::AtomicBool,
+    }
 
-    impl PsbtSigner for RejectChild {
+    impl PsbtSigner for RejectSignature {
         fn sign_psbt(
             &self,
             wallet: &mut bdk_wallet::Wallet,
             psbt: &mut Psbt,
         ) -> Result<(), String> {
-            if psbt.unsigned_tx.output.len() == 1 {
-                return Err("Child rejected".into());
+            if self.reject.load(std::sync::atomic::Ordering::Relaxed)
+                && psbt.unsigned_tx.output.len() == self.outputs
+            {
+                return Err("Signature rejected".into());
             }
 
             MnemonicPsbtSigner.sign_psbt(wallet, psbt)
@@ -478,7 +467,11 @@ mod tests {
 
     #[tokio::test]
     async fn rejected_child_stores_and_broadcasts_nothing() {
-        let (application, wallet, id) = setup(Arc::new(RejectChild)).await;
+        let (application, wallet, id) = setup(Arc::new(RejectSignature {
+            outputs: 1,
+            reject: true.into(),
+        }))
+        .await;
         let before = application.export_bundle(COUNCIL, &id).await.unwrap();
         let preview = plan(&application, &wallet, &id, false)
             .await
@@ -492,7 +485,7 @@ mod tests {
             .submit(COUNCIL, preview, send, &sources, None)
             .await
             .unwrap_err();
-        assert!(error.contains("Child rejected"), "{error}");
+        assert!(error.contains("Signature rejected"), "{error}");
         assert_eq!(
             application.export_bundle(COUNCIL, &id).await.unwrap(),
             before
@@ -914,7 +907,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(view.bundles.len(), 1);
-        assert!(view.bundles[0].send_unavailable.is_some());
+        assert!(view.bundles[0].can_send);
         tokio::join!(application.rebroadcast(), async {
             let (_socket, _) = tokio::time::timeout(LOCAL_LIMIT, listener.accept())
                 .await
@@ -970,7 +963,9 @@ mod tests {
             .unwrap();
         restarted
             .local(COUNCIL, |database, _| {
-                database.held.get_mut(&id).unwrap().remember(sent);
+                let held = database.held.get_mut(&id).unwrap();
+                held.check_error = None;
+                held.remember(sent);
 
                 Ok(())
             })
@@ -981,7 +976,7 @@ mod tests {
             view.bundles[0].status,
             asm_admin_core::status::Status::Expired
         );
-        restarted.check_pairs(COUNCIL, None).await.unwrap();
+        restarted.check_pairs(None).await.unwrap();
     }
 
     #[tokio::test]
@@ -998,5 +993,218 @@ mod tests {
         assert!(application.overview(COUNCIL).await.unwrap().bundles[0]
             .own_sends
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn another_reveal_does_not_interrupt_an_approved_send() {
+        let (application, wallet, id) = setup(Arc::new(MnemonicPsbtSigner)).await;
+        let incoming = crafted(&application, &wallet, &id, OutPoint::null()).await;
+        let preview = plan(&application, &wallet, &id, false)
+            .await
+            .unwrap()
+            .preview;
+        let send = plan(&application, &wallet, &id, true).await.unwrap();
+        application
+            .import_bundle(COUNCIL, &incoming.to_json())
+            .await
+            .unwrap();
+        let mut sources = Sources::new(&application.config().unwrap());
+        sources.singles = vec![Arc::new(MockBroadcaster::ok("node"))];
+        let result = application
+            .submit(COUNCIL, preview, send, &sources, None)
+            .await
+            .unwrap();
+        assert_eq!(result.child, Delivery::Mempool);
+    }
+
+    #[tokio::test]
+    async fn uncertain_broadcast_and_non_fee_refusal_include_raw_transactions() {
+        let (application, wallet, id) = setup(Arc::new(MnemonicPsbtSigner)).await;
+        let mut sources = Sources::new(&application.config().unwrap());
+        sources.singles = vec![Arc::new(MockBroadcaster::ambiguous("Electrum"))];
+        let mut sent = submit(&application, &wallet, &id, &sources).await;
+        assert!(matches!(sent.commit, Delivery::Unknown { .. }));
+        let first = json!(sent);
+        assert!(first["failure"]["commitTxHex"].is_string());
+        sources.singles = vec![Arc::new(MockBroadcaster::failing("node", "bad witness"))];
+        sent.commit = Delivery::Mempool;
+        sent.deliver(&wallet, &sources, false).await;
+        let result = application.remember(COUNCIL, &id, sent).await.unwrap();
+        assert!(result.reveal.refused());
+        let locked = wallet.wallet.lock().await;
+        let replacement = Parents {
+            commit: &result.commit_tx,
+            reveal: &result.reveal_tx,
+            commit_mined: false,
+            old_child: result.child_tx.as_deref(),
+        }
+        .plan(
+            &locked,
+            vec![],
+            &id,
+            FeeRate::new(1_000, 1_000).unwrap(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(replacement.preview.previous_child_txid, result.child_txid);
+        let failed = json!(result);
+        assert!(failed["failure"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("bad witness"));
+
+        for field in ["commitTxHex", "revealTxHex", "childTxHex"] {
+            assert_eq!(failed["failure"][field], first["failure"][field]);
+        }
+    }
+
+    #[tokio::test]
+    async fn finished_bundle_skips_foreign_reveals_and_refused_commits_after_first_check() {
+        let (application, wallet, id) = setup(Arc::new(MnemonicPsbtSigner)).await;
+        let mut sources = Sources::new(&application.config().unwrap());
+        sources.singles = vec![Arc::new(MockBroadcaster::failing("node", "refused"))];
+        let refused = submit(&application, &wallet, &id, &sources).await;
+        let restarted = app(application.config().unwrap().strata_rpc_url(), 1).await;
+        let mut expired = file(1, &[1, 2]);
+        expired.sent_reveals = vec![bitcoin::consensus::encode::serialize_hex(
+            &refused.reveal_tx,
+        )];
+        restarted
+            .import_bundle(COUNCIL, &expired.to_json())
+            .await
+            .unwrap();
+
+        for own in [false, true] {
+            restarted
+                .local(COUNCIL, |database, _| {
+                    let held = database.held.get_mut(&id).unwrap();
+                    held.check_error = None;
+
+                    if own {
+                        held.remember(refused.clone());
+                    }
+
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            restarted.check_pairs(None).await.unwrap();
+        }
+    }
+
+    // Serve the wallet's transactions as unconfirmed history for a fresh Electrum scan.
+    async fn scan_balance(wallet: &WalletService) -> u64 {
+        use bitcoin::{consensus::encode::serialize_hex, hashes::sha256};
+        use std::collections::HashMap;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let mut history = HashMap::<String, Vec<serde_json::Value>>::new();
+        let mut transactions = HashMap::new();
+
+        let locked = wallet.wallet.lock().await;
+
+        for entry in locked.transactions() {
+            let transaction = entry.tx_node.tx;
+            let txid = transaction.compute_txid();
+            transactions.insert(txid.to_string(), serialize_hex(&transaction));
+
+            let spent = transaction
+                .input
+                .iter()
+                .filter_map(|input| locked.tx_graph().get_txout(input.previous_output));
+
+            for output in transaction.output.iter().chain(spent) {
+                let mut hash = sha256::Hash::hash(output.script_pubkey.as_bytes()).to_byte_array();
+                hash.reverse();
+                history
+                    .entry(hex::encode(hash))
+                    .or_default()
+                    .push(json!({"tx_hash":txid,"height":0}));
+            }
+        }
+
+        drop(locked);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = crate::infrastructure::node_config_store::NodeConfig {
+            mode: crate::infrastructure::node_config_store::ConnectionMode::Custom,
+            custom_electrum_url: Some(format!("tcp://{}", listener.local_addr().unwrap())),
+            ..Default::default()
+        };
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (reader, mut writer) = socket.split();
+            let mut lines = BufReader::new(reader).lines();
+            let header = serialize_hex(
+                &bitcoin::blockdata::constants::genesis_block(Network::Regtest).header,
+            );
+
+            while let Some(line) = lines.next_line().await.unwrap() {
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let first = request["params"][0].as_str().unwrap_or_default();
+                let result = match request["method"].as_str().unwrap() {
+                    "server.version" => json!(["regtest", "1.4"]),
+                    "blockchain.headers.subscribe" => json!({"height":0,"hex":header}),
+                    "blockchain.block.headers" => json!({"count":1,"hex":header,"max":2016}),
+                    "blockchain.scripthash.get_history" => {
+                        json!(history.get(first).cloned().unwrap_or_default())
+                    }
+                    "blockchain.transaction.get" => json!(transactions[first]),
+                    method => panic!("unexpected {method}"),
+                };
+                let response = json!({"jsonrpc":"2.0","id":request["id"],"result":result});
+                writer
+                    .write_all(format!("{response}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        let fresh = WalletService::with_signer(
+            load_admin_wallet(MNEMONIC, Network::Regtest).unwrap(),
+            Arc::new(MnemonicPsbtSigner),
+            Arc::new(std::sync::RwLock::new(config)),
+        );
+        fresh.sync().await.unwrap();
+        server.await.unwrap();
+
+        fresh.get_balance().await.unwrap().total_sats
+    }
+
+    async fn scan_after_rejections(outputs: usize) {
+        let signer = Arc::new(RejectSignature {
+            outputs,
+            reject: true.into(),
+        });
+        let (application, wallet, id) = setup(signer.clone()).await;
+        let mut sources = Sources::new(&application.config().unwrap());
+        sources.singles = vec![Arc::new(MockBroadcaster::ok("node"))];
+
+        for _ in 0..30 {
+            let preview = plan(&application, &wallet, &id, false)
+                .await
+                .unwrap()
+                .preview;
+            let send = plan(&application, &wallet, &id, true).await.unwrap();
+            let error = application
+                .submit(COUNCIL, preview, send, &sources, None)
+                .await
+                .unwrap_err();
+            assert!(error.contains("Signature rejected"));
+        }
+
+        signer
+            .reject
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let sent = submit(&application, &wallet, &id, &sources).await;
+        let change = sent.child_tx.unwrap().output[0].value.to_sat();
+        assert_eq!(scan_balance(&wallet).await, 40_000 + change);
+    }
+
+    #[tokio::test]
+    async fn fresh_scan_after_thirty_rejected_commits() {
+        scan_after_rejections(2).await;
+    }
+
+    #[tokio::test]
+    async fn fresh_scan_after_thirty_rejected_children() {
+        scan_after_rejections(1).await;
     }
 }

@@ -1,4 +1,4 @@
-mod electrum;
+pub(super) mod electrum;
 
 pub use electrum::Broadcast;
 
