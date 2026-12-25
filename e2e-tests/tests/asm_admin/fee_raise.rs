@@ -857,7 +857,10 @@ async fn missing_child_still_sets_the_minimum_and_survives_a_refused_raise() {
         bitcoin::consensus::encode::deserialize_hex(failure["childTxHex"].as_str().unwrap())
             .unwrap();
     assert_ne!(refused.compute_txid(), child.compute_txid());
-    assert!(!bundle(&flow.proposer.refresh(None).await, &id, Approved).can_send);
+    let view = flow.proposer.refresh(None).await;
+    let waiting = bundle(&view, &id, Approved);
+    assert!(!waiting.can_send);
+    assert!(waiting.own_sends[0].failure.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

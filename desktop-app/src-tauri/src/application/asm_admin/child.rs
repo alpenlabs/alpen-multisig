@@ -424,16 +424,19 @@ impl AsmAdminState {
         send.deliver(&service, &sources, true).await;
 
         // If the node refused this raise, then the previous child may still be live.
-        if send.child.refused() {
-            send = OwnSend {
-                failure: send.failure,
-                ..previous
-            };
+        // Report the refusal once, but do not store it as a failure of the previous child.
+        let refusal = send.child.refused().then(|| send.failure.take()).flatten();
+
+        if refusal.is_some() {
+            send = previous;
         }
 
         let result = self.remember(authority, id, send).await;
         service.release_reservation(child_id);
 
-        result
+        result.map(|send| OwnSend {
+            failure: refusal.or(send.failure),
+            ..send
+        })
     }
 }
