@@ -106,6 +106,7 @@ fn file_for_network(
         created_at_unix_seconds: NOW,
         seq_no,
         action_hex: hex::encode(action.as_ssz_bytes()),
+        sent_reveals: vec![],
         signatures,
     }
 }
@@ -204,6 +205,7 @@ fn export_is_exact_and_id_matches_the_coordinator() {
             "type": "strata-asm-proposal-bundle",
             "version": 1, "network": "regtest", "createdAtUnixSeconds": NOW,
             "seqNo": 42, "actionHex": "0109",
+            "sentReveals": [],
             "signatures": [{"signerPubkey": source.signatures[0].signer_pubkey, "signatureHex": source.signatures[0].signature_hex}]
         })
     );
@@ -888,4 +890,66 @@ fn coordinator_list_contains_plain_bundle_files() {
     let source = update(DEFCON_THREE, 1).to_file();
     let list: crate::wire::ListResponse = vec![source.clone()];
     assert_eq!(serde_json::to_value(list).unwrap(), json!([source]));
+}
+
+#[test]
+fn reveals_merge_by_bytes_only_for_the_same_action_and_number() {
+    use bitcoin::{absolute, transaction, Transaction, TxIn, TxOut};
+    use strata_asm_admin_threshold_sig::{IndexedSignature, SignatureSet};
+    use strata_asm_txs_admin::parser::SignedPayload;
+    use strata_l1_envelope_fmt::EnvelopeScriptBuilder;
+    use strata_l1_txfmt::{MagicBytes, ParseConfig};
+
+    let reveal = |action: MultisigAction, number, signature| {
+        let tag = action.tag();
+        let signatures =
+            SignatureSet::new(vec![IndexedSignature::new(0, [signature; 65])]).unwrap();
+        let payload = SignedPayload::new(number, action, signatures).into_envelope_bytes();
+        let script = EnvelopeScriptBuilder::with_pubkey(&[1; 32])
+            .unwrap()
+            .add_envelope(&payload)
+            .unwrap()
+            .build_without_min_check()
+            .unwrap();
+        let mut input = TxIn::default();
+        input.witness.push([0; 64]);
+        input.witness.push(script.as_bytes());
+        input.witness.push([0xc0; 33]);
+
+        bitcoin::consensus::encode::serialize_hex(&Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![input],
+            output: vec![TxOut {
+                value: bitcoin::Amount::ZERO,
+                script_pubkey: ParseConfig::new(MagicBytes::new(*b"ALPN"))
+                    .encode_script_buf(&tag.as_ref())
+                    .unwrap(),
+            }],
+        })
+    };
+    let action = MultisigAction::Update(DEFCON_ONE);
+    let first = reveal(action.clone(), 1, 1);
+    let second = reveal(action.clone(), 1, 2);
+    let mut source = file(action.clone(), 1, &[]);
+    let id = check(source.clone()).bundle.id();
+    source.sent_reveals = vec![
+        "invalid".into(),
+        "ff".into(),
+        first.clone(),
+        first.to_uppercase(),
+        reveal(action, 2, 1),
+        reveal(MultisigAction::Update(DEFCON_THREE), 1, 1),
+    ];
+    let mut bundle = check(source.clone()).bundle;
+    assert_eq!(bundle.to_file().sent_reveals, [first]);
+
+    source.sent_reveals = vec![second];
+    let other = check(source).bundle;
+    let stored = other.merge_into_stored(bundle.to_file()).unwrap();
+    bundle.merge(&other).unwrap();
+    assert_eq!(bundle.id(), id);
+    assert_eq!(bundle.to_file(), stored);
+    assert_eq!(stored.sent_reveals.len(), 2);
+    assert!(stored.signatures.is_empty());
 }

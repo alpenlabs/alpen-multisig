@@ -64,6 +64,7 @@ pub(super) fn file(number: u64, seeds: &[u8]) -> BundleFile {
         created_at_unix_seconds: NOW,
         seq_no: number,
         action_hex: ACTION.into(),
+        sent_reveals: vec![],
         signatures: seeds
             .iter()
             .map(|seed| signature(*seed, number, ACTION))
@@ -152,7 +153,7 @@ async fn offline_exchange_reaches_quorum_and_only_the_file_crosses_processes() {
             .as_object()
             .unwrap()
             .len(),
-        7
+        8
     );
     assert!(first
         .export_bundle(Authority::AlpenAdmin, &id)

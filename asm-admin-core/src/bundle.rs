@@ -1,10 +1,11 @@
 //! Only a checked Bundle can be merged, counted or observed.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bitcoin::{
+    consensus,
     hashes::{sha256, Hash, HashEngine},
     secp256k1::{ecdsa::Signature, Message, PublicKey, SECP256K1},
-    Network,
+    Network, Transaction,
 };
 use serde::{Deserialize, Serialize};
 use ssz::{Decode, Encode};
@@ -28,6 +29,9 @@ pub struct BundleFile {
     pub created_at_unix_seconds: u64,
     pub seq_no: u64,
     pub action_hex: String,
+    // Bundles written before fee raises have no sentReveals.
+    #[serde(default)]
+    pub sent_reveals: Vec<String>,
     pub signatures: Vec<SignatureFile>,
 }
 
@@ -88,6 +92,7 @@ pub struct Bundle {
     created_at: u64,
     seq_no: u64,
     action: MultisigAction,
+    sent_reveals: BTreeSet<Transaction>,
     signatures: BTreeMap<PublicKey, [u8; 64]>,
 }
 
@@ -172,7 +177,9 @@ pub fn check_incoming(
         seq_no: file.seq_no,
         action,
         signatures: BTreeMap::new(),
+        sent_reveals: BTreeSet::new(),
     };
+    bundle.read_reveals(file.sent_reveals);
     let mut left_out = Vec::new();
 
     for entry in file.signatures {
@@ -196,6 +203,42 @@ pub fn check_incoming(
 }
 
 impl Bundle {
+    pub fn sent_reveals(&self) -> &BTreeSet<Transaction> {
+        &self.sent_reveals
+    }
+
+    /// If we keep a reveal, then its first input carries this action and number.
+    /// The tag selects the action type. Embedded signatures never count.
+    pub fn add_reveal(&mut self, reveal: Transaction) -> bool {
+        let Ok((_, tag)) = strata_l1_txfmt::extract_tx_magic_and_tag(&reveal) else {
+            return false;
+        };
+
+        if tag.to_owned() != self.action.tag() {
+            return false;
+        }
+
+        let input = strata_asm_common::TxInputRef::new(&reveal, tag);
+        let Some(payload) = strata_asm_txs_admin::parser::parse_tx(&input) else {
+            return false;
+        };
+
+        payload.seqno == self.seq_no
+            && payload.action == self.action
+            && self.sent_reveals.insert(reveal)
+    }
+
+    fn read_reveals(&mut self, entries: Vec<String>) {
+        for entry in entries {
+            if let Some(reveal) = hex::decode(entry)
+                .ok()
+                .and_then(|bytes| consensus::deserialize(&bytes).ok())
+            {
+                self.add_reveal(reveal);
+            }
+        }
+    }
+
     /// Returns whether this signer was already present.
     fn insert(&mut self, key: PublicKey, signature: [u8; 64]) -> bool {
         use std::collections::btree_map::Entry;
@@ -225,6 +268,8 @@ impl Bundle {
         for (&key, &signature) in &incoming.signatures {
             self.insert(key, signature);
         }
+        self.sent_reveals
+            .extend(incoming.sent_reveals.iter().cloned());
         self.created_at = self.created_at.max(incoming.created_at);
 
         Ok(())
@@ -248,6 +293,8 @@ impl Bundle {
         let message = Message::from_digest(digest.0);
         let mut merged = self.clone();
         merged.created_at = merged.created_at.max(stored.created_at_unix_seconds);
+
+        merged.read_reveals(stored.sent_reveals);
 
         for entry in stored.signatures {
             let (key, signature) =
@@ -309,6 +356,11 @@ impl Bundle {
             created_at_unix_seconds: self.created_at,
             seq_no: self.seq_no,
             action_hex: hex::encode(self.action.as_ssz_bytes()),
+            sent_reveals: self
+                .sent_reveals
+                .iter()
+                .map(consensus::encode::serialize_hex)
+                .collect(),
             signatures: self
                 .signatures
                 .iter()
