@@ -1,13 +1,15 @@
-//! Serve the Admin Wallet's Electrum requests from the harness node. The tests mine
-//! every deposit and pair before the next wallet sync, so only confirmed history is needed.
+//! Serve the Admin Wallet's Electrum requests from the harness node.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use bitcoin::{
     consensus::encode::{deserialize_hex, serialize_hex},
     hashes::{sha256, Hash},
     merkle_tree::calculate_root,
-    Block, OutPoint, Txid,
+    Block, OutPoint, Transaction, Txid,
 };
 use bitcoind_async_client::{
     traits::{Broadcaster, Reader},
@@ -17,53 +19,60 @@ use serde_json::{json, Value};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
+    sync::mpsc,
 };
 
-pub async fn start(client: Arc<Client>, genesis: u64) -> String {
+pub struct Broadcast {
+    pub txid: String,
+    pub started: std::time::Instant,
+    pub error: Option<String>,
+}
+
+pub async fn start(
+    client: Arc<Client>,
+    genesis: u64,
+) -> (String, mpsc::UnboundedReceiver<Broadcast>) {
+    let (sender, receiver) = mpsc::unbounded_channel();
+    // Before the first deposit, only the miner's large filler transactions can be present.
+    let filler: HashSet<_> = client
+        .get_raw_mempool()
+        .await
+        .unwrap()
+        .0
+        .into_iter()
+        .collect();
+    let filler = Arc::new(filler);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
 
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
             let client = client.clone();
+            let sender = sender.clone();
+            let filler = filler.clone();
             tokio::spawn(async move {
-                serve(socket, &client, genesis).await.unwrap();
+                serve(socket, &client, genesis, &filler, &sender)
+                    .await
+                    .unwrap();
             });
         }
     });
 
-    format!("tcp://{address}")
+    (format!("tcp://{address}"), receiver)
 }
 
-async fn serve(mut socket: TcpStream, client: &Client, genesis: u64) -> anyhow::Result<()> {
+async fn serve(
+    mut socket: TcpStream,
+    client: &Client,
+    genesis: u64,
+    filler: &HashSet<Txid>,
+    sender: &mpsc::UnboundedSender<Broadcast>,
+) -> anyhow::Result<()> {
     socket.set_nodelay(true)?;
     let (reader, mut writer) = socket.split();
     let mut lines = BufReader::new(reader).lines();
-    let mut history = HashMap::<String, Vec<Value>>::new();
-    let mut outputs = HashMap::new();
     let tip = client.get_block_count().await?;
-
-    // Only the harness miner owned coins at genesis. Index deposits and spends since then.
-    for height in genesis + 1..=tip {
-        for transaction in client.get_block_at(height).await?.txdata {
-            let txid = transaction.compute_txid();
-            let entry = json!({"tx_hash":txid, "height":height});
-
-            for input in transaction.input {
-                if let Some(script) = outputs.remove(&input.previous_output) {
-                    history.entry(script).or_default().push(entry.clone());
-                }
-            }
-
-            for (index, output) in transaction.output.iter().enumerate() {
-                let mut hash = sha256::Hash::hash(output.script_pubkey.as_bytes()).to_byte_array();
-                hash.reverse();
-                let script = hex::encode(hash);
-                outputs.insert(OutPoint::new(txid, index.try_into()?), script.clone());
-                history.entry(script).or_default().push(entry.clone());
-            }
-        }
-    }
+    let mut history = None;
 
     while let Some(line) = lines.next_line().await? {
         let request: Value = serde_json::from_str(&line)?;
@@ -91,7 +100,13 @@ async fn serve(mut socket: TcpStream, client: &Client, genesis: u64) -> anyhow::
                 json!({"count":count, "hex":headers, "max":count})
             }
             "blockchain.scripthash.get_history" => {
+                if history.is_none() {
+                    history = Some(script_history(client, genesis, tip, filler).await?);
+                }
+
                 json!(history
+                    .as_ref()
+                    .unwrap()
                     .get(first.as_str().unwrap())
                     .map(Vec::as_slice)
                     .unwrap_or_default())
@@ -109,7 +124,24 @@ async fn serve(mut socket: TcpStream, client: &Client, genesis: u64) -> anyhow::
             }
             "blockchain.transaction.broadcast" => {
                 let transaction = deserialize_hex(first.as_str().unwrap())?;
-                json!(client.send_raw_transaction(&transaction, None).await?)
+                let started = std::time::Instant::now();
+                let result = client.send_raw_transaction(&transaction, None).await;
+                let _ = sender.send(Broadcast {
+                    txid: transaction.compute_txid().to_string(),
+                    started,
+                    error: result.as_ref().err().map(ToString::to_string),
+                });
+
+                match result {
+                    Ok(txid) => json!(txid),
+                    Err(error) => {
+                        let response = json!({"jsonrpc":"2.0", "id":request["id"],
+                            "error":{"code":1, "message":error.to_string()}});
+                        writer.write_all(format!("{response}\n").as_bytes()).await?;
+
+                        continue;
+                    }
+                }
             }
             _ => anyhow::bail!("unexpected Electrum request {request}"),
         };
@@ -118,6 +150,71 @@ async fn serve(mut socket: TcpStream, client: &Client, genesis: u64) -> anyhow::
     }
 
     Ok(())
+}
+
+async fn script_history(
+    client: &Client,
+    genesis: u64,
+    tip: u64,
+    filler: &HashSet<Txid>,
+) -> anyhow::Result<HashMap<String, Vec<Value>>> {
+    let mut history = HashMap::<String, Vec<Value>>::new();
+    let mut outputs = HashMap::new();
+    let mut index = |transaction: Transaction, height: i64| -> anyhow::Result<()> {
+        let txid = transaction.compute_txid();
+        let mut scripts = HashSet::new();
+
+        for input in transaction.input {
+            if let Some(script) = outputs.remove(&input.previous_output) {
+                scripts.insert(script);
+            }
+        }
+
+        for (position, output) in transaction.output.iter().enumerate() {
+            let mut hash = sha256::Hash::hash(output.script_pubkey.as_bytes()).to_byte_array();
+            hash.reverse();
+            let script = hex::encode(hash);
+            outputs.insert(OutPoint::new(txid, position.try_into()?), script.clone());
+            scripts.insert(script);
+        }
+
+        for script in scripts {
+            history
+                .entry(script)
+                .or_default()
+                .push(json!({"tx_hash":txid, "height":height}));
+        }
+
+        Ok(())
+    };
+
+    // Only the harness miner owned coins at genesis.
+    for height in genesis + 1..=tip {
+        for transaction in client.get_block_at(height).await?.txdata {
+            index(transaction, height.try_into()?)?;
+        }
+    }
+
+    // Parents must be indexed before their spends. Electrum uses -1 for
+    // transactions with unconfirmed parents and 0 for other mempool entries.
+    let mut mempool: Vec<_> = client
+        .get_raw_mempool_verbose()
+        .await?
+        .0
+        .into_iter()
+        .collect();
+    mempool.sort_by_key(|(_, entry)| entry.ancestor_count);
+
+    for (txid, entry) in mempool {
+        if filler.contains(&txid) {
+            continue;
+        }
+
+        let transaction = client.get_raw_transaction_verbosity_zero(&txid).await?.0;
+        index(transaction, if entry.depends.is_empty() { 0 } else { -1 })?;
+    }
+
+    Ok(history)
 }
 
 fn proof(block: &Block, height: u64, txid: Txid) -> Value {

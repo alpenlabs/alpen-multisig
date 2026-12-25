@@ -526,14 +526,23 @@ impl AsmTestHarnessBuilder {
 
     /// Builds the test harness, applying any subprotocol config overrides.
     pub async fn build(self) -> anyhow::Result<AsmTestHarness> {
-        let genesis_height = self.genesis_height.unwrap_or(Self::DEFAULT_GENESIS_HEIGHT);
-
         // 1. Start Bitcoin regtest (with txindex if requested)
         let (bitcoind, client) = if self.txindex {
             strata_test_utils_btcio::get_bitcoind_and_client_with_txindex()
         } else {
             strata_test_utils_btcio::get_bitcoind_and_client()
         };
+
+        self.build_with_node(bitcoind, client).await
+    }
+
+    /// Use a fresh node with a test-specific mempool policy.
+    pub async fn build_with_node(
+        self,
+        bitcoind: Node,
+        client: Client,
+    ) -> anyhow::Result<AsmTestHarness> {
+        let genesis_height = self.genesis_height.unwrap_or(Self::DEFAULT_GENESIS_HEIGHT);
         let client = Arc::new(client);
 
         // 2. Mine blocks to genesis height

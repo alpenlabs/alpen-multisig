@@ -1,5 +1,7 @@
 mod electrum;
 
+pub use electrum::Broadcast;
+
 use std::{
     process::{Child, Command},
     sync::{Arc, RwLock},
@@ -13,7 +15,12 @@ use serde_json::{json, Value};
 use strata_asm_worker::AnchorStateStore;
 use tokio::net::TcpListener;
 
-pub async fn nodes(harness: &AsmTestHarness) -> Arc<RwLock<NodeConfig>> {
+pub async fn nodes(
+    harness: &AsmTestHarness,
+) -> (
+    Arc<RwLock<NodeConfig>>,
+    tokio::sync::mpsc::UnboundedReceiver<Broadcast>,
+) {
     let context = harness.context.clone();
     let router = Router::new().route(
         "/",
@@ -36,9 +43,10 @@ pub async fn nodes(harness: &AsmTestHarness) -> Arc<RwLock<NodeConfig>> {
         .get_cookie_values()
         .unwrap()
         .unwrap();
-    let electrum = electrum::start(harness.client.clone(), harness.genesis_height).await;
+    let (electrum, broadcasts) =
+        electrum::start(harness.client.clone(), harness.genesis_height).await;
 
-    Arc::new(RwLock::new(NodeConfig {
+    let config = Arc::new(RwLock::new(NodeConfig {
         mode: ConnectionMode::Custom,
         custom_strata_rpc_url: Some(format!("http://{address}")),
         custom_electrum_url: Some(electrum),
@@ -46,7 +54,9 @@ pub async fn nodes(harness: &AsmTestHarness) -> Arc<RwLock<NodeConfig>> {
         custom_btc_rpc_user: Some(cookie.user),
         custom_btc_rpc_pass: Some(cookie.password),
         ..Default::default()
-    }))
+    }));
+
+    (config, broadcasts)
 }
 
 pub struct Coordinator {
