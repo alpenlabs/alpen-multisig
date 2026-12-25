@@ -4,7 +4,7 @@
 cargo-features = ["trim-paths"]
 
 [workspace]
-members = ['orchestrator-be', 'desktop-app/src-tauri', 'e2e-tests', 'regtest-dev-api', 'payout-admin-core']
+members = ['orchestrator-be', 'desktop-app/src-tauri', 'e2e-tests', 'regtest-dev-api', 'payout-admin-core', 'asm-admin-core']
 resolver = '2'
 
 [workspace.dependencies]
@@ -20,7 +20,6 @@ strata-asm-bridge-types = { git = "https://github.com/alpenlabs/asm", rev = "7ad
 strata-asm-admin-threshold-sig = { git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
 strata-asm-admin-types = { git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
 strata-asm-proto-administration = { package = "strata-asm-proto-admin", git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
-strata-asm-txs-test-utils = { package = "strata-asm-proto-txs-test-utils", git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
 
 # From alpenlabs/strata-common (v0.4.0 — matches alpenlabs/asm @ v0.5.0-rc.1 workspace)
 strata-crypto = { git = "https://github.com/alpenlabs/strata-common", tag = "v0.4.0" }
@@ -37,6 +36,7 @@ strata-bridge-connectors = { git = "https://github.com/alpenlabs/strata-bridge",
 strata-bridge-primitives = { git = "https://github.com/alpenlabs/strata-bridge", rev = "dc926c422b4aa46b38361ee81346f3ed7d8194a8", default-features = false }
 strata-bridge-key-deriv = { git = "https://github.com/alpenlabs/strata-bridge", rev = "dc926c422b4aa46b38361ee81346f3ed7d8194a8" }
 strata-bridge-tx-graph = { git = "https://github.com/alpenlabs/strata-bridge", rev = "dc926c422b4aa46b38361ee81346f3ed7d8194a8" }
+asm-admin-core = { path = "asm-admin-core" }
 payout-admin-core = { path = "payout-admin-core" }
 
 # SSZ serialization (replaces Borsh for admin tx wire format after upstream PR alpenlabs/asm#8)

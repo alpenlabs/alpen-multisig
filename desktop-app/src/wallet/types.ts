@@ -36,7 +36,7 @@ export type HwAddressEntry = {
 }
 
 export type SigningContext = {
-	seqno: number
+	seqno: string
 	actionHex: string
 }
 

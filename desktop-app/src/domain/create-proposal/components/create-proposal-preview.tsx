@@ -1,5 +1,4 @@
-import { CopyButton } from '@/components/copy-button'
-import type { Proposal } from '@/api/proposals'
+import { ProposalBundleActions } from '@/domain/proposal-detail/components/proposal-bundle-actions'
 import type { WalletVendor } from '@/wallet/types'
 import { deviceCopy } from '@/lib/device-copy'
 import type { DeviceSigningDisplay } from '@/lib/device-signing-display'
@@ -19,7 +18,6 @@ import { VK_PREDICATE_TYPE_LABELS, type VkPredicateType } from '../model/create-
 import { removesCurrentMembers } from '../model/validators/signer-update'
 
 type Props = {
-	title: string
 	actionType: ActionType
 	seqNo: string
 	keysToAdd: string[]
@@ -45,11 +43,10 @@ type Props = {
 	walletVendor: WalletVendor
 	currentSigners: string[]
 	currentThreshold: number
-	createdProposal: Proposal | null
+	createdProposal: string | null
 }
 
 export function CreateProposalPreview({
-	title,
 	actionType,
 	seqNo,
 	keysToAdd,
@@ -89,8 +86,6 @@ export function CreateProposalPreview({
 	const showsCouncilMembershipLossCallout =
 		actionType === 'council_signer_update' && removesCurrentMembers(currentSigners, keysToRemoveRows)
 
-	const signatureHex = createdProposal?.signatures[0]?.signatureHex ?? null
-
 	if (createdProposal !== null) {
 		return (
 			<div className="flex flex-col gap-6" data-testid="e2e-proposal-signature-success">
@@ -100,21 +95,11 @@ export function CreateProposalPreview({
 					</div>
 					<div>
 						<p className="m-0 font-semibold text-[#065f46]">Signature collected</p>
-						<p className="m-0 mt-0.5 text-body text-[#6b7280]">Your signature has been submitted to the backend.</p>
+						<p className="m-0 mt-0.5 text-body text-[#6b7280]">Your signature has been added to the bundle.</p>
 					</div>
 				</div>
 
-				{signatureHex && (
-					<div>
-						<p className="m-0 mb-2 text-label font-semibold uppercase tracking-[0.12em] text-[#9ca3af]">
-							Your Signature
-						</p>
-						<div className="flex items-center gap-3 rounded-lg border border-[#e5e7eb] px-4 py-3">
-							<span className="min-w-0 flex-1 break-all font-mono text-body text-[#111827]">{signatureHex}</span>
-							<CopyButton text={signatureHex} />
-						</div>
-					</div>
-				)}
+				<ProposalBundleActions bundleId={createdProposal} />
 			</div>
 		)
 	}
@@ -123,10 +108,8 @@ export function CreateProposalPreview({
 		<div className="flex flex-col gap-6">
 			<div>
 				<p className="m-0 text-label font-semibold uppercase tracking-[0.12em] text-[#9ca3af]">Proposal</p>
-				{/* An untitled draft previews under the heading it will actually carry once created —
-				    `derivedProposalLabel`'s shape — rather than under a dash that says nothing. */}
 				<p className="m-0 mt-2 font-display text-[1.75rem] font-normal leading-tight text-[#0a0a0a]">
-					{title || `Proposal #${seqNo} - ${actionTypeLabel}`}
+					{`Proposal #${seqNo} - ${actionTypeLabel}`}
 				</p>
 				<p className="m-0 mt-2 text-body text-[#6b7280]">
 					#{seqNo} · {authorityLabel} · {actionTypeLabel}

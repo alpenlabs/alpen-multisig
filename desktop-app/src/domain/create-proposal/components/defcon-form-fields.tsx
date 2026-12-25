@@ -11,9 +11,9 @@ import type { CreateProposalFormValues } from '../model/create-proposal.schema'
 import { fieldErrorClass, monoInputDangerClass } from '../model/create-proposal-form-styles'
 
 /** `seqNo` is a free-text field; the signing message can only be resolved for a real number. */
-function parseSeqNo(raw: string | undefined): number | null {
+function parseSeqNo(raw: string | undefined): string | null {
 	const trimmed = (raw ?? '').trim()
-	return /^\d+$/.test(trimmed) ? Number(trimmed) : null
+	return /^\d+$/.test(trimmed) ? trimmed : null
 }
 
 /**

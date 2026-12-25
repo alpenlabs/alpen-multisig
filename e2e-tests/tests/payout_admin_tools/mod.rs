@@ -138,7 +138,6 @@ impl Coordinator {
             .env("PAYOUT_SIGNERS_PATH", signers)
             .env("PAYOUT_ELECTRUM_URL", "tcp://127.0.0.1:18401")
             .env("STRATA_ADMIN_STATE_RPC_URL", asm_url)
-            .env("BITCOIN_RPC_URL", "http://127.0.0.1:1")
             .env("BITCOIN_NETWORK", "regtest")
             .env("RUST_LOG", "error")
             .current_dir(std::env::temp_dir());

@@ -1,20 +1,22 @@
 import { useCallback, useEffect, useState } from 'react'
 import { AccessibleDialog } from '@/components/accessible-dialog'
+import { useAsm } from '@/hooks/use-asm'
 import { useSession } from '@/hooks/use-session'
 
 const WARNING_THRESHOLD_MS = 2 * 60 * 1000
 
 export function SessionExpiryModal() {
 	const { remainingMs, sessionTimeLabel, wallet, extendOrchestratorSession } = useSession()
+	const { refresh } = useAsm()
 	const [dismissed, setDismissed] = useState(false)
 	const [isExtending, setIsExtending] = useState(false)
 	const [extendError, setExtendError] = useState<string | null>(null)
 
 	const isActive = wallet !== null
-	const shouldShow = isActive && remainingMs > 0 && remainingMs <= WARNING_THRESHOLD_MS && !dismissed
+	const shouldShow = isActive && 0 < remainingMs && remainingMs <= WARNING_THRESHOLD_MS && !dismissed
 
 	useEffect(() => {
-		if (remainingMs > WARNING_THRESHOLD_MS) {
+		if (WARNING_THRESHOLD_MS < remainingMs) {
 			setDismissed(false)
 			setExtendError(null)
 		}
@@ -34,8 +36,9 @@ export function SessionExpiryModal() {
 			setExtendError(String(e))
 		} finally {
 			setIsExtending(false)
+			void refresh()
 		}
-	}, [extendOrchestratorSession])
+	}, [extendOrchestratorSession, refresh])
 
 	return (
 		<AccessibleDialog
@@ -46,7 +49,7 @@ export function SessionExpiryModal() {
 		>
 			<p className="m-0 mt-2 text-body-sm text-[#6b7280]">
 				Your session expires in <span className="font-semibold text-emphasis-soft">{sessionTimeLabel}</span>. Extend it
-				to avoid losing your current work.
+				to keep syncing.
 			</p>
 
 			{extendError && (

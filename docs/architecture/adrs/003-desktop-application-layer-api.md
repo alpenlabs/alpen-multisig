@@ -1,3 +1,5 @@
+> **Outdated** — Proposal commands, sequence numbers and session requirements. See [ASM admin local database](../../specs/asm-admin-local-database.md).
+
 # ADR-003: Desktop Application Layer API Design
 
 **Status:** Accepted

@@ -150,17 +150,12 @@ pub async fn complete_auth(
     Ok(view)
 }
 
-/// A client for the orchestrator of the current, unexpired session — for background work that
-/// has no request to take a base URL from (the settle loop, #516). `None` without a session.
-pub fn authenticated_client() -> Option<HttpOrchestratorClient> {
-    let mut lock = state().lock().ok()?;
-    lock.clear_expired();
-    lock.session.as_ref().map(StoredOrchestratorSession::client)
-}
-
 /// Build an authenticated client only when the renderer's configured URL is the exact canonical
 /// URL that issued the current session. The client always uses the stored URL, never caller data.
-pub fn authenticated_client_for(base_url: &str) -> Result<HttpOrchestratorClient, String> {
+pub fn authenticated_client_for(
+    base_url: &str,
+    authority: &str,
+) -> Result<HttpOrchestratorClient, String> {
     let mut lock = state()
         .lock()
         .map_err(|_| "orchestrator auth state lock poisoned".to_string())?;
@@ -169,6 +164,10 @@ pub fn authenticated_client_for(base_url: &str) -> Result<HttpOrchestratorClient
         .session
         .as_ref()
         .ok_or_else(|| "no orchestrator session; authenticate first".to_string())?;
+    if session.credentials.authority != authority {
+        return Err("Sign in to sync this role".into());
+    }
+
     session.client_for_base_url(base_url)
 }
 
@@ -245,6 +244,17 @@ mod tests {
         assert!(session
             .client_for_base_url("https://ORCHESTRATOR.EXAMPLE:443/api/v1/")
             .is_ok());
+    }
+
+    #[test]
+    fn expired_credentials_cannot_sync() {
+        let mut expired = stored_session("https://orchestrator.example/api/v1");
+        expired.credentials.expires_at_unix_ms = 0;
+        let mut state = OrchestratorAuthState {
+            session: Some(expired),
+        };
+        state.clear_expired();
+        assert!(state.session.is_none());
     }
 
     #[test]

@@ -12,7 +12,7 @@ const SEGMENT_LABELS: Record<string, string> = {
 	sign: 'Sign',
 	broadcast: 'Send',
 	cancel: 'Cancel',
-	manual: 'Manual',
+
 	'payout-admin': 'Payout Admin',
 }
 

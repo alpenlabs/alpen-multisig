@@ -1,3 +1,5 @@
+> **Outdated** — Proposal broadcast commands. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Session-bound Admin Wallet (mnemonic login)
 
 > Phase 3.7 of the [Admin Wallet implementation plan](./admin-wallet-implementation-plan.md).

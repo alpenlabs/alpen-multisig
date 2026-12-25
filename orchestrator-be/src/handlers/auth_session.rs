@@ -9,7 +9,6 @@ use crate::{domain::authority::Authority, error::AppError, state::AppState};
 pub struct AuthenticatedSession {
     pub token: String,
     pub authority: Authority,
-    pub signer_pubkey: String,
 }
 
 #[axum::async_trait]
@@ -44,7 +43,6 @@ impl FromRequestParts<AppState> for AuthenticatedSession {
         Ok(Self {
             token,
             authority: session.authority,
-            signer_pubkey: session.signer_pubkey.clone(),
         })
     }
 }

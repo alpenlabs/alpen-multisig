@@ -1,100 +1,46 @@
-/**
- * Broadcast a multisig update proposal after quorum (commit/reveal via orchestrator).
- * Run only when the "Quorum reached" list shows **Broadcast**.
- * Uses the canonical Admin ID session (same as wallet smoke).
- *
- * Mnemonic walking skeleton gate (slice a): Palabras login → unified flow →
- * phase progress commit→reveal→confirmed → no device affordance.
- */
 import { DEMO_MNEMONIC, loginMnemonicToProposals } from '../helpers/login-mnemonic.mjs'
-import { mineWhileWaitingForBroadcastDone } from '../helpers/mine-regtest-blocks.mjs'
-import { fundAdminWallet } from '../helpers/fund-admin-wallet.mjs'
 import {
 	openWalletPanel,
+	readReceiveAddress,
+	fundAddressViaFaucet,
+	mineRegtestBlocks,
 	closeWalletPanel,
 	triggerWalletSync,
 	waitForWalletSyncDone,
 } from '../helpers/wallet-panel.mjs'
 
 describe('Strata Multisig proposal — broadcast after quorum', () => {
-	it('prepares artifacts and confirms onchain broadcast', async function () {
+	it('prepares artifacts and shows the sent pair', async function () {
 		this.timeout(300000)
 
 		await loginMnemonicToProposals(DEMO_MNEMONIC)
 
 		await $('//h1[contains(.,"Proposals")]').waitForDisplayed({ timeout: 60000 })
 
-		const broadcastBtn = await $('button[data-testid="e2e-proposal-broadcast-button"]')
-		await broadcastBtn.waitForDisplayed({
-			timeout: 120000,
-			timeoutMsg:
-				'No Broadcast in Quorum reached — run add-signer then co-sign-mnemonic first, or pick the first quorum card manually.',
-		})
-		await broadcastBtn.waitForClickable({ timeout: 30000 })
-		await broadcastBtn.click()
-
-		await $('//h1[contains(.,"Send proposal")]').waitForDisplayed({ timeout: 60000 })
-
-		// Wait for the admin wallet address to render so we can read it for funding.
-		const addressEl = await $('//span[@data-testid="e2e-admin-wallet-funding-address"]')
-		await addressEl.waitForDisplayed({ timeout: 30000 })
-
-		// Fund Admin Wallet before broadcasting — required from Phase 3.6 (sole commit funder).
-		// Must happen BEFORE waiting for the confirm button, since the button is disabled
-		// when balance is 0.
-		await fundAdminWallet()
-
-		// Sync from the wallet panel — the same flow a signer uses after funding. The funding
-		// card must pick up the post-sync balance on its own (it polls the wallet info); no
-		// leave-and-re-enter navigation is needed anymore.
 		await openWalletPanel()
+		fundAddressViaFaucet(await readReceiveAddress(), '0.01')
+		mineRegtestBlocks(2)
 		await triggerWalletSync()
 		await waitForWalletSyncDone()
 		await closeWalletPanel()
 
-		// Screen auto-runs prepare on mount; wait for the confirm step (prepare only shows as
-		// Retry on error). The button enables once the polled funding info reflects the synced
-		// balance.
+		const broadcastBtn = await $('button[data-testid="e2e-proposal-broadcast-button"]')
+		await broadcastBtn.waitForClickable({ timeout: 120000 })
+		await broadcastBtn.click()
+		await $('//h1[contains(.,"Send proposal")]').waitForDisplayed({ timeout: 60000 })
 		const confirmBtn = await $('button[data-testid="e2e-broadcast-confirm"]')
 		await confirmBtn.waitForClickable({
 			timeout: 180000,
 			timeoutMsg:
-				'Confirm & Broadcast should enable without re-entering the screen once the funding card picks up the synced balance',
+				'Confirm & Send should enable without re-entering the screen once the funding card picks up the synced balance',
 		})
 
 		await confirmBtn.click()
-
-		// --- Mnemonic walking skeleton gate assertions ---
-
-		// Gate 1: Phase progress renders Commit → Reveal → Enactment steps. After submit the
-		// command returns within seconds, so the heading may already read "Submitted — awaiting
-		// confirmation…" (decoupled submit/confirm) instead of "Sending…".
-		const phaseProgress = await $('//h3[contains(.,"Sending") or contains(.,"awaiting confirmation")]')
-		await phaseProgress.waitForDisplayed({
-			timeout: 30000,
-			timeoutMsg: 'Phase progress should show the sending/awaiting-confirmation heading after Confirm & Send',
-		})
-
-		const commitStep = await $('//p[contains(text(),"Commit")]')
-		await commitStep.waitForDisplayed({
-			timeout: 10000,
-			timeoutMsg: 'Phase progress should render Commit step',
-		})
-
-		const revealStep = await $('//p[contains(text(),"Reveal")]')
-		await revealStep.waitForDisplayed({
-			timeout: 10000,
-			timeoutMsg: 'Phase progress should render Reveal step',
-		})
-
-		// Step 3 reads "Sent" while sending and "Awaiting block" once submitted.
-		const broadcastedStep = await $('//p[contains(text(),"Sent") or contains(text(),"Awaiting block")]')
-		await broadcastedStep.waitForDisplayed({
-			timeout: 10000,
-			timeoutMsg: 'Phase progress should render the Sent / Awaiting block step',
-		})
-
-		// Gate 2: No device prompt affordance appears (mnemonic signer returns instantly)
+		const done = await $('[data-testid="e2e-broadcast-done-banner"]')
+		await done.waitForDisplayed({ timeout: 120000 })
+		const text = await done.getText()
+		expect(text).toMatch(/Commit TXID\s+[a-f0-9]{64}/i)
+		expect(text).toMatch(/Reveal TXID\s+[a-f0-9]{64}/i)
 		const bodyText = await $('body').getText()
 		const devicePromptPatterns = [/confirm on device/i, /connect your.*hardware/i]
 		for (const pattern of devicePromptPatterns) {
@@ -102,15 +48,5 @@ describe('Strata Multisig proposal — broadcast after quorum', () => {
 				throw new Error(`Device prompt found: "${pattern.source}" should not appear in mnemonic flow`)
 			}
 		}
-
-		// Orchestrator: commit → wait conf → reveal → wait conf. Regtest must mine during that wait.
-		await mineWhileWaitingForBroadcastDone('[data-testid="e2e-broadcast-done-banner"]')
-
-		// Gate 3: Phase progress shows completion state
-		const doneHeading = await $('//h3[contains(.,"Reveal confirmed") or contains(.,"Proposal enacted")]')
-		await doneHeading.waitForDisplayed({
-			timeout: 10000,
-			timeoutMsg: 'Phase progress should show completion heading after broadcast done',
-		})
 	})
 })

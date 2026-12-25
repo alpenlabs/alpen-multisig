@@ -1,6 +1,6 @@
 use bdk_wallet::KeychainKind;
-use desktop_app::application::pending_reveals::{pending_commit_to_reveal, PendingReveals};
 use desktop_app::application::tx_broadcaster::TxBroadcaster;
+use desktop_app::application::tx_settle::{AbsenceTracker, AbsenceWindow, TxLookup};
 use desktop_app::application::wallet_send::{
     send_error_code, SendAddressValidationDto, SendError, SendEstimateDto, SendInput, SendResultDto,
 };
@@ -22,6 +22,61 @@ use desktop_app::infrastructure::hw_wallet::hw_psbt_signer::HwDeviceType;
 use desktop_app::infrastructure::network_env::resolve_network;
 use desktop_app::infrastructure::node_broadcaster::NodeBroadcaster;
 use desktop_app::infrastructure::node_config_store::NodeConfigState;
+use desktop_app::infrastructure::tx_lookups::{ElectrumTxLookup, NodeTxLookup};
+
+fn lookup_chain(
+    electrum_url: &str,
+    btc_rpc: std::sync::Arc<dyn BitcoinRpcClient>,
+) -> Vec<std::sync::Arc<dyn TxLookup>> {
+    vec![
+        std::sync::Arc::new(ElectrumTxLookup::new(electrum_url)),
+        std::sync::Arc::new(NodeTxLookup::new(btc_rpc)),
+    ]
+}
+
+/// Interval of the settle loop (#516): `SETTLE_INTERVAL_SECS`, 30 s by default.
+fn settle_interval() -> std::time::Duration {
+    let secs = std::env::var("SETTLE_INTERVAL_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(30);
+    std::time::Duration::from_secs(secs)
+}
+
+pub fn spawn_settle_loop(
+    wallet_session: WalletSession,
+    node_config: std::sync::Arc<
+        std::sync::RwLock<desktop_app::infrastructure::node_config_store::NodeConfig>,
+    >,
+) {
+    tauri::async_runtime::spawn(async move {
+        let interval = settle_interval();
+        let mut tracker = AbsenceTracker::new(AbsenceWindow::from_env());
+        loop {
+            tokio::time::sleep(interval).await;
+            let Some(wallet) = wallet_session
+                .current()
+                .filter(|wallet| wallet.has_unsettled())
+            else {
+                continue;
+            };
+            let Ok(cfg) = node_config.read().map(|c| c.clone()) else {
+                continue;
+            };
+            let btc_rpc: std::sync::Arc<dyn BitcoinRpcClient> =
+                std::sync::Arc::new(HttpBitcoinRpcClient::new(
+                    cfg.btc_rpc_url(),
+                    cfg.btc_rpc_user(),
+                    cfg.btc_rpc_pass(),
+                ));
+            let lookups = lookup_chain(cfg.electrum_url(), btc_rpc);
+            wallet
+                .settle_unsettled(&lookups, &mut tracker, std::time::Instant::now())
+                .await;
+        }
+    });
+}
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -327,20 +382,15 @@ fn serialize_bump_error(e: &BumpFeeError) -> String {
 
 /// Lists unconfirmed transactions sent from the Admin Wallet (PRD §4.3.3).
 ///
-/// Reads the last-synced wallet state (no chain round trip — the panel's
-/// sync-then-read flow keeps it fresh). Governance commits with a pending
-/// pre-signed reveal are flagged, offered CPFP as the bump method, and carry
-/// the commit+reveal package fee/rate.
+/// Reads the last-synced wallet state.
 #[tauri::command]
 pub async fn admin_wallet_list_unconfirmed_txs(
     wallet_session: tauri::State<'_, WalletSession>,
-    pending: tauri::State<'_, PendingReveals>,
 ) -> Result<Vec<UnconfirmedTxDto>, String> {
     let svc = wallet_session
         .current_or_fallback()
         .map_err(serialize_wallet_error)?;
-    let commit_to_reveal = pending_commit_to_reveal(&pending);
-    svc.list_unconfirmed_sent_txs(&commit_to_reveal)
+    svc.list_unconfirmed_sent_txs()
         .await
         .map_err(serialize_wallet_error)
 }
@@ -352,8 +402,7 @@ pub struct BumpFeeInput {
     pub fee_rate_sat_per_kvb: u64,
 }
 
-/// Bumps the fee of an unconfirmed wallet transaction (PRD §4.3.3): RBF for plain
-/// sends, CPFP (child on the reveal's change) for pending governance commits.
+/// Replaces an unconfirmed wallet send that signals RBF.
 /// Validates the rate, syncs best-effort so the wallet view is fresh, then
 /// builds/signs/broadcasts through `WalletService::bump_fee` (Electrum first,
 /// node RPC fallback) and re-syncs so the panel converges.
@@ -363,7 +412,6 @@ pub async fn admin_wallet_bump_fee(
     input: BumpFeeInput,
     wallet_session: tauri::State<'_, WalletSession>,
     node_config: tauri::State<'_, NodeConfigState>,
-    pending: tauri::State<'_, PendingReveals>,
 ) -> Result<BumpFeeResultDto, String> {
     // Validate the rate before any wallet or network work.
     let rate = FeeRate::new(input.fee_rate_sat_per_kvb, FALLBACK_MIN_RELAY_SAT_PER_KVB)
@@ -402,9 +450,8 @@ pub async fn admin_wallet_bump_fee(
         }
     };
 
-    let commit_to_reveal = pending_commit_to_reveal(&pending);
     let mut result = svc
-        .bump_fee(&input.txid, rate, &commit_to_reveal, &broadcasters)
+        .bump_fee(&input.txid, rate, &broadcasters)
         .await
         .map_err(|e| serialize_bump_error(&e))?;
 

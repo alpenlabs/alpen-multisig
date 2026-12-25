@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ComponentType } from 'react'
+import type { AsmSendPreview } from '@/types/asm-admin'
 import type { FeeRates } from '@/api/fee-rates'
 import {
 	AlertTriangleIcon,
@@ -13,17 +14,11 @@ import {
 	SlidersIcon,
 } from '@/assets/icons'
 import type { IconProps } from '@/assets/icons'
-import {
-	FEE_RATE_STEP_SAT_PER_KVB,
-	clampCustomRate,
-	feeSats,
-	formatSatPerVb,
-	parseSatPerVb,
-	totalFeeSats,
-} from '../model/fee-rate'
+import { FEE_RATE_STEP_SAT_PER_KVB, clampCustomRate, formatSatPerVb, parseSatPerVb } from '../model/fee-rate'
 import type { FeePresetKey, FeeSelection } from '../model/fee-rate'
 
 type Props = {
+	preview: AsmSendPreview | null
 	presets: FeeRates
 	selection: FeeSelection
 	onSelectPreset: (preset: FeePresetKey) => void
@@ -56,15 +51,13 @@ function FeeBreakdownRow({ label, sats }: { label: string; sats: number }) {
 	)
 }
 
-export function FeeRateSelector({ presets, selection, onSelectPreset, onSetCustomRate }: Props) {
+export function FeeRateSelector({ preview, presets, selection, onSelectPreset, onSetCustomRate }: Props) {
 	const [customInput, setCustomInput] = useState('')
 	const [isBreakdownOpen, setIsBreakdownOpen] = useState(false)
 
 	const isCustom = selection.kind === 'custom'
 	const activeSatPerKvb = isCustom ? selection.satPerKvb : presets[selection.preset].satPerKvb
-	const commitFee = feeSats(activeSatPerKvb, presets.commitVbytesEstimate)
-	const revealFee = feeSats(activeSatPerKvb, presets.revealVbytes)
-	const totalFee = totalFeeSats(activeSatPerKvb, presets)
+	const current = preview?.feeRateSatPerKvb === activeSatPerKvb
 
 	function handleCustomChange(raw: string) {
 		setCustomInput(raw)
@@ -215,17 +208,17 @@ export function FeeRateSelector({ presets, selection, onSelectPreset, onSetCusto
 							height={12}
 							className={`text-[#9ca3af] transition-transform ${isBreakdownOpen ? '' : '-rotate-90'}`}
 						/>
-						<span className="text-mono-sm font-semibold uppercase tracking-wider text-[#9ca3af]">
-							Estimated total fee
-						</span>
+						<span className="text-mono-sm font-semibold uppercase tracking-wider text-[#9ca3af]">Total fee</span>
 					</span>
-					<span className="text-body-sm font-semibold text-[#111827]">{totalFee.toLocaleString()} sats</span>
+					<span className="text-body-sm font-semibold text-[#111827]">
+						{!current ? 'Updating…' : `${(preview.commitFeeSats + preview.revealFeeSats).toLocaleString()} sats`}
+					</span>
 				</button>
-				{isBreakdownOpen && (
+				{current && isBreakdownOpen && (
 					<dl className="m-0 divide-y divide-[#f3f4f6] border-t border-[#e5e7eb] bg-white text-label">
-						<FeeBreakdownRow label="Commit fee (est.)" sats={commitFee} />
-						<FeeBreakdownRow label="Reveal fee" sats={revealFee} />
-						<FeeBreakdownRow label="Dust output (commit)" sats={presets.commitDustSats} />
+						<FeeBreakdownRow label={'Commit fee · ' + preview.commitVbytes + ' vB'} sats={preview.commitFeeSats} />
+						<FeeBreakdownRow label={'Reveal fee · ' + preview.revealVbytes + ' vB'} sats={preview.revealFeeSats} />
+						<FeeBreakdownRow label="Reveal change" sats={presets.commitDustSats} />
 					</dl>
 				)}
 			</div>

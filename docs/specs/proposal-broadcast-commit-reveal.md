@@ -1,3 +1,5 @@
+> **Outdated** — ASM sends, fee calculation, progress and recovery. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Proposal Broadcast via Commit + Reveal
 
 ## Objective

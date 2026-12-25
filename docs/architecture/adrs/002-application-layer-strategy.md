@@ -1,3 +1,5 @@
+> **Outdated** — Coordinator modules for proposals and signatures. See [ASM admin local database](../../specs/asm-admin-local-database.md).
+
 # ADR-002: Application Layer Strategy
 
 **Status:** Accepted

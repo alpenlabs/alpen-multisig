@@ -1,3 +1,5 @@
+> **Outdated** — Fee bumps for ASM commits and reveals. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Admin Wallet — Transactions + fee-bump (RBF / CPFP) — Phase 5
 
 **PRD:** [`03-prd-update.md`](../0-prd/03-prd-update.md) §4.3.3 — *"Transactions: The user MUST be able to see each unconfirmed transaction sent from the Admin Wallet and have the ability to bump the fee."*

@@ -1,3 +1,5 @@
+> **Outdated** — Proposal routes, coordinator settings and readiness. See [ASM admin local database](../specs/asm-admin-local-database.md).
+
 # API Reference
 
 **Satisfies: PRD §3 (Backend requirements)** — Offchain coordination service

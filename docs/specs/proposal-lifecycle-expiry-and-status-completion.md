@@ -1,3 +1,5 @@
+> **Outdated** — Expiry and status of ASM bundles. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Proposal Lifecycle — Expiry, Countdown, and Status Completion
 
 ## Objective

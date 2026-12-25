@@ -1,3 +1,5 @@
+> **Outdated** — ASM send coordination, reveal recovery and fee bumps for commits. See [ASM admin local database](asm-admin-local-database.md).
+
 # Admin Wallet (Mini Wallet) — Implementation Plan
 
 Phase 1 delivers **US-H7** — see [`admin-wallet-regtest-commit-funding.md`](./admin-wallet-regtest-commit-funding.md).

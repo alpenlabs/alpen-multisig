@@ -6,11 +6,12 @@
 // button was disabled forever — a queued update could never be cancelled from the UI.
 
 import assert from 'node:assert/strict'
-import { isBroadcastConfirmDisabled } from '../broadcast-proposal.ts'
+import { isBroadcastConfirmDisabled, broadcastFailure, fundingSignerMismatch } from '../broadcast-proposal.ts'
 import type { BroadcastConfirmGateInput } from '../broadcast-proposal.ts'
 
 /** Everything green: funded wallet, signing available, nothing in flight. */
 const enabled: BroadcastConfirmGateInput = {
+	previewCurrent: true,
 	isBroadcasting: false,
 	canSign: true,
 	targetQueued: true,
@@ -35,6 +36,7 @@ assert.equal(gate({ adminWalletInfo: { balanceSats: 1 } }), false, 'any non-zero
 // ── Disabled ─────────────────────────────────────────────────────────────────
 
 assert.equal(gate({ isBroadcasting: true }), true, 'no double submit while a broadcast is in flight')
+assert.equal(gate({ previewCurrent: false }), true, 'waiting for a new fee preview must block')
 assert.equal(gate({ canSign: false }), true, 'signing unavailable must block')
 assert.equal(gate({ targetQueued: false }), true, 'a cancel whose target left the ASM queue must block')
 assert.equal(gate({ adminWalletInfo: { balanceSats: 0 } }), true, 'an unfunded admin wallet cannot pay the commit')
@@ -42,3 +44,13 @@ assert.equal(gate({ adminWalletInfo: null }), true, 'wallet info still loading m
 assert.equal(gate({ adminWalletInfo: undefined }), true, 'wallet info unavailable must block')
 
 console.log('isBroadcastConfirmDisabled: gate truth table OK')
+
+assert.ok(fundingSignerMismatch('ledger', 'mnemonic'))
+assert.ok(fundingSignerMismatch('trezor', 'none'))
+assert.ok(!fundingSignerMismatch('ledger', 'hardware'))
+assert.ok(!fundingSignerMismatch('mnemonic', 'mnemonic'))
+
+const rejected = { code: 'broadcast_failed', message: 'Reveal rejected', commitTxHex: '0200', revealTxHex: '0201' }
+assert.deepEqual(broadcastFailure(JSON.stringify(rejected)), rejected)
+assert.equal(broadcastFailure(JSON.stringify({ ...rejected, revealTxHex: '' })), null)
+assert.equal(broadcastFailure('Insufficient funds'), null)
