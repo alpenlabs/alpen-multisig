@@ -10,6 +10,9 @@ const preview = {
 	commitAmountSats: 1_731,
 	commitFeeSats: 154,
 	revealFeeSats: 231,
+	childFeeSats: 170,
+	childVbytes: 169,
+	totalFeeSats: 555,
 	feeRateSatPerKvb: 1_001,
 }
 

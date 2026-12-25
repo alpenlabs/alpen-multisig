@@ -1,2 +1,2 @@
-/// Dust + protocol minimum sats locked in the commit output (SPS-51).
-pub const COMMIT_DUST_SATS: u64 = 1500;
+/// The smallest standard P2TR output at the default dust relay rate.
+pub const COMMIT_DUST_SATS: u64 = 330;

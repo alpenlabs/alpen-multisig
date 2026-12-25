@@ -23,6 +23,37 @@ export type AsmTxids = {
 	revealTxid: string
 }
 
+export type AsmDelivery =
+	| { status: 'mined'; height: number }
+	| { status: 'mempool' | 'missing' }
+	| { status: 'unknown' | 'refused'; reason: string }
+
+export type AsmOwnSend = AsmTxids & {
+	childTxid: string | null
+	commit: AsmDelivery
+	reveal: AsmDelivery
+	child: AsmDelivery
+	packageRefused: boolean
+	checkedAtUnixSeconds: number
+	canRaise: boolean
+	saveBundle: boolean
+	failure?: AsmBroadcastFailure
+}
+
+export type AsmRaisePreview = {
+	bundleId: string
+	revealTxid: string
+	previousChildTxid: string | null
+	feeRateSatPerKvb: number
+	previousFeeSats: number
+	minimumFeeSats: number
+	childFeeSats: number
+	childVbytes: number
+	inputCount: number
+	outputSats: number
+	commitMined: boolean
+}
+
 export type AsmBundle = {
 	bundleId: string
 	authority: AsmAuthority
@@ -44,7 +75,8 @@ export type AsmBundle = {
 	cancelBundleId: string | null
 	/** Only a cancel has a target. It can arrive without the original bundle. */
 	target: { updateId: number; actionHex: string; queued: boolean } | null
-	ownSends: (AsmTxids & { failure?: AsmBroadcastFailure })[]
+	canSend: boolean
+	ownSends: AsmOwnSend[]
 }
 
 export type AsmLeftOut = {
@@ -85,6 +117,9 @@ export type AsmSendPreview = {
 	commitFeeSats: number
 	revealVbytes: number
 	revealFeeSats: number
+	childVbytes: number
+	childFeeSats: number
+	totalFeeSats: number
 }
 
 export type AsmBroadcastFailure = {
@@ -100,7 +135,7 @@ type SelectedBundle = Scope & { bundleId: string }
 type Signature = { signerPubkey: string; signatureHex: string }
 type SignedAction = Scope & Signature & { seqNo: AsmSequenceNumber; actionHex: string }
 
-/** Raw invoke arguments and resolved values. Rejections are strings, including JSON text for broadcast failures. */
+/** Raw invoke arguments and resolved values. Broadcast outcomes are returned per transaction. */
 type Command<Input, Output> = { input: Input; output: Output; error: string }
 
 export type AsmAdminCommands = {
@@ -115,7 +150,12 @@ export type AsmAdminCommands = {
 	asm_admin_prepare_cancel: Command<SelectedBundle, { seqNo: AsmSequenceNumber; actionHex: string }>
 	asm_admin_cancel: Command<SignedAction & { targetBundleId: string }, string>
 	asm_admin_prepare_send: Command<SelectedBundle & { feeRateSatPerKvb: number }, AsmSendPreview>
-	asm_admin_send: Command<Scope & { preview: AsmSendPreview }, AsmTxids>
+	asm_admin_send: Command<Scope & { preview: AsmSendPreview; baseUrl: string | null }, AsmOwnSend>
+	asm_admin_prepare_raise_fee: Command<
+		SelectedBundle & { revealTxid: string; feeRateSatPerKvb: number },
+		AsmRaisePreview
+	>
+	asm_admin_raise_fee: Command<Scope & { preview: AsmRaisePreview }, AsmOwnSend>
 }
 
 /** Existing signing calls with lossless sequence numbers at the IPC boundary. */

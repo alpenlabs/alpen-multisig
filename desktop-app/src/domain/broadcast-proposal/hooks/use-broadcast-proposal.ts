@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
+import { getOrchestratorBaseUrl } from '@/api/orchestrator-auth'
+import { useSession } from '@/hooks/use-session'
 import { asmAdmin } from '@/api/asm-admin'
 import { useAsm } from '@/hooks/use-asm'
-import type { AsmBundle, AsmTxids, AsmSendPreview } from '@/types/asm-admin'
+import type { AsmBundle, AsmOwnSend, AsmSendPreview } from '@/types/asm-admin'
 import { broadcastFailure } from '../model/broadcast-proposal'
 
 export function useBroadcastProposal(
@@ -10,9 +12,10 @@ export function useBroadcastProposal(
 	balance: number | undefined,
 ) {
 	const { authority, refresh } = useAsm()
+	const { offline } = useSession()
 	const [preview, setPreview] = useState<AsmSendPreview | null>(null)
 	const [sending, setSending] = useState(false)
-	const [result, setResult] = useState<AsmTxids | null>(null)
+	const [result, setResult] = useState<AsmOwnSend | null>(null)
 	const [error, setError] = useState<string | null>(null)
 	const [prepareError, setPrepareError] = useState<string | null>(null)
 	const failure = error ? broadcastFailure(error) : null
@@ -48,10 +51,23 @@ export function useBroadcastProposal(
 			return
 		setSending(true)
 		setError(null)
-		const response = await asmAdmin('asm_admin_send', { authority, preview })
+		const response = await asmAdmin('asm_admin_send', {
+			authority,
+			preview,
+			baseUrl: offline ? null : getOrchestratorBaseUrl(),
+		})
 		setPreview(null)
-		if (response.ok) setResult(response.data)
-		else setError(response.error)
+		if (!response.ok) setError(response.error)
+		else {
+			const send = response.data
+			const messages = new Set<string>()
+			if (send.saveBundle) messages.add('The coordinator did not confirm the reveal. Save the bundle file.')
+			for (const transaction of [send.commit, send.reveal, send.child]) {
+				if ('reason' in transaction) messages.add(transaction.reason)
+			}
+			if (messages.size) setError([...messages].join(' '))
+			else setResult(send)
+		}
 		setSending(false)
 		void refresh()
 	}

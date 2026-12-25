@@ -1,15 +1,19 @@
 use std::sync::Arc;
 
-use bitcoin::{key::UntweakedKeypair, Transaction};
+use bitcoin::key::UntweakedKeypair;
 use serde::{Deserialize, Serialize};
 
-use super::AsmAdminState;
+use super::{
+    child::{child_vbytes, initial_fee, Parents},
+    pairs::Sources,
+    AsmAdminState, OwnSend,
+};
+use crate::application::{orchestrator_auth, orchestrator_client::OrchestratorClient};
 use crate::{
     application::{
         commit_funding::{
             build_pair, check_pair, AdminWalletCommitFunding, CommitFunding, PairPreview,
         },
-        tx_broadcaster::{broadcast_pair_with_fallback, FailureKind, TxBroadcaster, TxOutcome},
         wallet_service::WalletService,
     },
     domain::{
@@ -17,11 +21,8 @@ use crate::{
         fee_rate::{FeeRate, FALLBACK_MIN_RELAY_SAT_PER_KVB},
     },
     infrastructure::{
-        bitcoin_rpc::HttpBitcoinRpcClient,
         broadcast_env::{load_broadcast_env, BroadcastEnv},
         broadcast_tx::{self, Reveal},
-        electrum_broadcaster::ElectrumBroadcaster,
-        node_broadcaster::NodeBroadcaster,
     },
 };
 
@@ -33,24 +34,9 @@ pub struct SendPreview {
     pub pair: PairPreview,
     pub commit_vbytes: u64,
     pub reveal_vbytes: u64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OwnSend {
-    pub commit_txid: String,
-    pub reveal_txid: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub failure: Option<BroadcastFailure>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BroadcastFailure {
-    pub code: &'static str,
-    pub message: String,
-    pub commit_tx_hex: String,
-    pub reveal_tx_hex: String,
+    pub child_vbytes: u64,
+    pub child_fee_sats: u64,
+    pub total_fee_sats: u64,
 }
 
 struct Plan {
@@ -79,7 +65,34 @@ impl AsmAdminState {
             return Err("The Admin Wallet network changed".into());
         }
 
-        wallet.sync().await.map_err(|error| error.to_string())?;
+        let has_reveals = self
+            .store
+            .lock()
+            .await
+            .roles
+            .get(&authority)
+            .and_then(|database| database.held.get(id))
+            .is_some_and(|held| !held.bundle.sent_reveals().is_empty());
+
+        if has_reveals {
+            self.check_pairs(authority, false).await?;
+        } else if let Some(error) = wallet
+            .sync()
+            .await
+            .map_err(|error| error.to_string())?
+            .last_error
+        {
+            return Err(error.message);
+        }
+
+        if !self
+            .wallet
+            .current()
+            .is_some_and(|active| Arc::ptr_eq(&active, &wallet))
+        {
+            return Err("The Admin Wallet changed".into());
+        }
+
         self.plan_with_wallet(authority, id, rate, sending, wallet, environment)
             .await
     }
@@ -95,7 +108,13 @@ impl AsmAdminState {
     ) -> Result<Plan, String> {
         let (file, signers) = self
             .local(authority, |database, read| {
-                Ok((database.approved(read, id)?, read.signers()))
+                let approved = database.approved(read, id)?;
+
+                if !database.get(id)?.can_send(read.state.height) {
+                    return Err("Check the existing send before sending again".into());
+                }
+
+                Ok((approved, read.signers()))
             })
             .await?;
         let digest = broadcast_tx::compute_sighash(file.seq_no, &file.action_hex, self.network)?;
@@ -144,7 +163,11 @@ impl AsmAdminState {
             environment.hw_device,
         )
         .map_err(|error| error.to_string())?;
+        let child_fee_sats = initial_fee(rate, reveal.vbytes())?;
         let preview = SendPreview {
+            child_vbytes: child_vbytes(2),
+            child_fee_sats,
+            total_fee_sats: fee + reveal.vbytes() + child_fee_sats,
             bundle_id: id.into(),
             pair,
             commit_vbytes,
@@ -167,6 +190,8 @@ impl AsmAdminState {
         id: &str,
         fee_rate: u64,
     ) -> Result<SendPreview, String> {
+        let _guard = self.delivery.lock().await;
+
         Ok(self.plan(authority, id, fee_rate, false).await?.preview)
     }
 
@@ -175,6 +200,16 @@ impl AsmAdminState {
         authority: Authority,
         preview: SendPreview,
     ) -> Result<OwnSend, String> {
+        self.send_with_coordinator(authority, preview, None).await
+    }
+
+    pub async fn send_with_coordinator(
+        &self,
+        authority: Authority,
+        preview: SendPreview,
+        base_url: Option<&str>,
+    ) -> Result<OwnSend, String> {
+        let _guard = self.delivery.lock().await;
         let plan = self
             .plan(
                 authority,
@@ -183,128 +218,140 @@ impl AsmAdminState {
                 true,
             )
             .await?;
+        let sources = Sources::new(&self.config()?);
 
-        let environment = &plan.environment;
-        let broadcasters: Vec<Arc<dyn TxBroadcaster>> = vec![
-            Arc::new(ElectrumBroadcaster::new(self.config()?.electrum_url())),
-            Arc::new(NodeBroadcaster::new(Arc::new(HttpBitcoinRpcClient::new(
-                &environment.btc_rpc_url,
-                &environment.btc_rpc_user,
-                &environment.btc_rpc_pass,
-            )))),
-        ];
-        self.submit(authority, preview, plan, &broadcasters).await
+        self.submit(authority, preview, plan, &sources, base_url)
+            .await
     }
 
     async fn submit(
         &self,
         authority: Authority,
         preview: SendPreview,
-        plan: Plan,
-        broadcasters: &[Arc<dyn TxBroadcaster>],
+        mut plan: Plan,
+        sources: &Sources,
+        base_url: Option<&str>,
     ) -> Result<OwnSend, String> {
         if plan.preview != preview {
             return Err("The preview changed. Review the new amounts before sending.".into());
         }
 
+        let id = &preview.bundle_id;
+        let wallet = &plan.wallet;
         let funding = AdminWalletCommitFunding {
-            wallet_service: plan.wallet,
+            wallet_service: wallet.clone(),
             preview: preview.pair,
             device: plan.environment.hw_device,
         };
         let (commit, reveal, paid) =
             build_pair(&funding, plan.reveal, &plan.keypair, plan.rate).await?;
-        // From here on, every error must leave both signed transactions with the bundle.
-        let delivery = match check_pair(&commit, paid, &reveal, plan.rate) {
-            Ok(()) => broadcast(&funding, broadcasters, &commit, &reveal).await,
-            Err(error) => {
-                funding.release(commit.compute_txid());
+        plan.keypair.non_secure_erase();
+        let commit_id = commit.compute_txid();
+        let signed = async {
+            check_pair(&commit, paid, &reveal, plan.rate)?;
+            let child = {
+                let locked = wallet.wallet.lock().await;
+                Parents {
+                    commit: &commit,
+                    reveal: &reveal,
+                    commit_mined: false,
+                    old_child: None,
+                }
+                .plan(&locked, vec![], id, plan.rate, true)?
+            };
 
-                Err(format!("Pair not sent. {error}"))
+            if child.preview.child_fee_sats != preview.child_fee_sats {
+                return Err("Child fee changed".into());
             }
-        };
-        let sent = OwnSend {
-            commit_txid: commit.compute_txid().to_string(),
-            reveal_txid: reveal.compute_txid().to_string(),
-            failure: delivery.err().map(|message| BroadcastFailure {
-                code: "broadcast_failed",
-                message,
-                commit_tx_hex: broadcast_tx::tx_to_hex(&commit),
-                reveal_tx_hex: broadcast_tx::tx_to_hex(&reveal),
-            }),
-        };
-        let mut store = self.store.lock().await;
 
-        // Bundles cannot be deleted while the process runs.
-        if let Some(held) = store
-            .roles
-            .get_mut(&authority)
-            .and_then(|database| database.held.get_mut(&preview.bundle_id))
-        {
-            held.own_sends.push(sent.clone());
+            child.sign(wallet).await
         }
+        .await
+        .inspect_err(|_| funding.release(commit_id))?;
 
-        if let Some(failure) = sent.failure {
-            return Err(serde_json::json!(failure).to_string());
-        }
+        // If either device signature fails, then nothing is stored or broadcast.
+        let child_id = signed.compute_txid();
+        let mut send = OwnSend::new(Arc::new(commit), &reveal, Some(Arc::new(signed)));
+        let file = self
+            .local(authority, |database, read| {
+                database.approved(read, id)?;
 
-        Ok(sent)
-    }
-}
-
-async fn broadcast(
-    funding: &dyn CommitFunding,
-    broadcasters: &[Arc<dyn TxBroadcaster>],
-    commit: &Transaction,
-    reveal: &Transaction,
-) -> Result<(), String> {
-    let commit_hex = broadcast_tx::tx_to_hex(commit);
-    let reveal_hex = broadcast_tx::tx_to_hex(reveal);
-
-    if let Err(failure) = broadcast_pair_with_fallback(broadcasters, &commit_hex, &reveal_hex).await
-    {
-        let message = match failure.outcome {
-            TxOutcome::Accepted => {
-                funding.record_broadcast(commit).await;
-
-                if failure
-                    .errors
-                    .iter()
-                    .any(|error| error.kind == FailureKind::Ambiguous)
+                if !self
+                    .wallet
+                    .current()
+                    .is_some_and(|active| Arc::ptr_eq(&active, wallet))
+                    || !database.get(id)?.can_send(read.state.height)
                 {
-                    "Commit accepted. Reveal delivery is uncertain."
-                } else {
-                    "Commit accepted. Reveal rejected or not delivered."
+                    return Err("Wallet or send changed. Review again.".into());
                 }
-            }
-            TxOutcome::Ambiguous | TxOutcome::NotDelivered => {
-                // Both raw transactions can still be submitted by hand.
-                funding.track_unsettled(commit);
 
-                if failure.outcome == TxOutcome::Ambiguous {
-                    "Commit delivery is uncertain."
-                } else {
-                    "Commit not delivered."
+                let held = database.held.get_mut(id).ok_or("Bundle not found")?;
+
+                if !held.bundle.add_reveal(reveal.clone()) {
+                    return Err("Invalid or duplicate reveal".into());
                 }
-            }
-            TxOutcome::Rejected => {
-                funding.release(commit.compute_txid());
-                "Commit rejected."
-            }
-        };
 
-        return Err(format!("{message} {}", failure.message()));
+                held.queued = true;
+                held.remember(send.clone());
+
+                Ok(read.current_file(&held.bundle))
+            })
+            .await
+            .inspect_err(|_| {
+                funding.release(commit_id);
+                wallet.release_reservation(child_id);
+            })?;
+
+        if let Some(url) = base_url {
+            let upload = async {
+                let client = orchestrator_auth::authenticated_client_for(url, authority.as_str())?;
+                let answer = client
+                    .upload(&file)
+                    .await
+                    .map_err(|error| error.to_string())?;
+
+                self.local(authority, |database, read| {
+                    let sent = read.check(file)?.bundle;
+
+                    database.reply(read, &sent, answer.get())
+                })
+                .await
+            };
+            send.save_bundle = !matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(5), upload).await,
+                Ok(Ok(()))
+            );
+        }
+
+        // If a coordinator reply changed the status, then skip the broadcast.
+        let approved = self
+            .store
+            .lock()
+            .await
+            .roles
+            .get(&authority)
+            .and_then(|database| database.held.get(id))
+            .is_some_and(|held| {
+                held.observation.status() == asm_admin_core::status::Status::Approved
+                    && !held.bundle.is_expired(super::pairs::now())
+            });
+
+        if approved {
+            send.deliver(wallet, sources, &reveal, false).await;
+        }
+
+        let result = self.remember(authority, id, send).await;
+        funding.release(commit_id);
+        wallet.release_reservation(child_id);
+
+        result
     }
-
-    funding.record_broadcast(commit).await;
-    funding.record_broadcast(reveal).await;
-
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::{asm_admin::Delivery, psbt_signer::PsbtSigner};
     use crate::{
         application::{
             asm_admin::tests::{app, during_download, file, genesis, serve, LOCAL_LIMIT},
@@ -319,14 +366,42 @@ mod tests {
         test_utils::{insert_checkpoint, receive_output_in_latest_block},
     };
     use bitcoin::{hashes::Hash, Amount, BlockHash, Network};
-    use serde_json::{json, Value};
+    use bitcoin::{OutPoint, Psbt, Sequence, Transaction};
+    use serde_json::json;
     use strata_l1_txfmt::MagicBytes;
 
     const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const COUNCIL: Authority = Authority::SecurityCouncil;
 
-    #[tokio::test]
-    async fn signed_pair_matches_preview_and_unsettled_commits_keep_their_coins() {
+    struct RejectChild;
+
+    impl PsbtSigner for RejectChild {
+        fn sign_psbt(
+            &self,
+            wallet: &mut bdk_wallet::Wallet,
+            psbt: &mut Psbt,
+        ) -> Result<(), String> {
+            if psbt.unsigned_tx.output.len() == 1 {
+                return Err("Child rejected".into());
+            }
+
+            MnemonicPsbtSigner.sign_psbt(wallet, psbt)
+        }
+
+        fn allowed_on(&self, network: Network) -> bool {
+            network == Network::Regtest
+        }
+
+        fn kind(&self) -> &str {
+            "test"
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    async fn setup(signer: Arc<dyn PsbtSigner>) -> (AsmAdminState, Arc<WalletService>, String) {
         let url = serve(Router::new().route(
             "/",
             post(|| async { Json(json!({"result":{"cur_state":genesis()}})) }),
@@ -349,20 +424,35 @@ mod tests {
             },
         );
 
-        for value in [100_000, 110_000, 120_000, 130_000] {
+        for value in [50_000, 40_000] {
             receive_output_in_latest_block(&mut wallet, Amount::from_sat(value));
         }
 
-        let wallet = Arc::new(WalletService::with_signer(
-            wallet,
-            Arc::new(MnemonicPsbtSigner::new()),
-            Default::default(),
-        ));
-        let rate = FeeRate::new(2530, 1000).unwrap();
-        let plan = |sending| {
-            application.plan_with_wallet(
+        let wallet = Arc::new(
+            WalletService::with_signer(wallet, signer, Default::default())
+                .with_pairs(application.wallet.pairs.clone()),
+        );
+
+        *application.wallet.inner.write().unwrap() =
+            Some(crate::application::wallet_session::SessionState {
+                wallet: wallet.clone(),
+            });
+
+        (application, wallet, id)
+    }
+
+    async fn plan(
+        application: &AsmAdminState,
+        wallet: &Arc<WalletService>,
+        id: &str,
+        sending: bool,
+    ) -> Result<Plan, String> {
+        let rate = FeeRate::new(5000, 1000).unwrap();
+
+        application
+            .plan_with_wallet(
                 COUNCIL,
-                &id,
+                id,
                 rate,
                 sending,
                 wallet.clone(),
@@ -375,87 +465,69 @@ mod tests {
                     hw_device: None,
                 },
             )
-        };
-        let mut changed = plan(false).await.unwrap().preview;
+            .await
+    }
+
+    #[tokio::test]
+    async fn rejected_child_stores_and_broadcasts_nothing() {
+        let (application, wallet, id) = setup(Arc::new(RejectChild)).await;
+        let before = application.export_bundle(COUNCIL, &id).await.unwrap();
+        let preview = plan(&application, &wallet, &id, false)
+            .await
+            .unwrap()
+            .preview;
+        let source = Arc::new(MockBroadcaster::ok("node"));
+        let mut sources = Sources::new(&application.config().unwrap());
+        sources.singles = vec![source.clone()];
+        let send = plan(&application, &wallet, &id, true).await.unwrap();
+        let error = application
+            .submit(COUNCIL, preview, send, &sources, None)
+            .await
+            .unwrap_err();
+        assert!(error.contains("Child rejected"), "{error}");
+        assert_eq!(
+            application.export_bundle(COUNCIL, &id).await.unwrap(),
+            before
+        );
+        assert!(source.sent_single().is_empty());
+        assert_eq!(wallet.get_balance().await.unwrap().reserved_sats, 0);
+        assert!(application.overview(COUNCIL).await.unwrap().bundles[0]
+            .own_sends
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn signed_send_and_replacements_match_preview_and_lock_coins() {
+        let (application, wallet, id) = setup(Arc::new(MnemonicPsbtSigner)).await;
+        let prepare = |sending| plan(&application, &wallet, &id, sending);
+        let source = Arc::new(MockBroadcaster::ok("node"));
+        let mut sources = Sources::new(&application.config().unwrap());
+        sources.singles = vec![source.clone()];
+        let mut changed = prepare(false).await.unwrap().preview;
         changed.commit_vbytes += 1;
         assert!(application
-            .submit(COUNCIL, changed, plan(true).await.unwrap(), &[])
+            .submit(
+                COUNCIL,
+                changed,
+                prepare(true).await.unwrap(),
+                &sources,
+                None
+            )
             .await
             .unwrap_err()
             .contains("preview changed"));
-        assert!(wallet.reserved_outpoints().is_empty());
-        assert!(plan(true).await.is_err());
-
-        for (source, reason, held) in [
-            (MockBroadcaster::ambiguous("node"), "uncertain", 1),
-            (MockBroadcaster::unreachable("node"), "not delivered", 2),
-            (MockBroadcaster::failing("node", "denied"), "rejected", 2),
-            (
-                MockBroadcaster::landing_commit_then("node", FailureKind::Rejected, "denied"),
-                "Commit accepted",
-                2,
-            ),
-        ] {
-            let preview = plan(false).await.unwrap().preview;
-            let json = serde_json::to_value(&preview).unwrap();
-            assert_eq!(json["feeRateSatPerKvb"], 2530);
-            let confirmed = serde_json::from_value(json).unwrap();
-            let send = plan(true).await.unwrap();
-            let address = send.reveal.commit_address.clone();
-            let failure = application
-                .submit(COUNCIL, confirmed, send, &[Arc::new(source)])
-                .await
-                .unwrap_err();
-            let failure: Value = serde_json::from_str(&failure).unwrap();
-            assert_eq!(failure["code"], "broadcast_failed");
-            assert!(failure["message"].as_str().unwrap().contains(reason));
-            let decode = |field: &str| -> Transaction {
-                bitcoin::consensus::deserialize(
-                    &hex::decode(failure[field].as_str().unwrap()).unwrap(),
-                )
-                .unwrap()
-            };
-            let commit = decode("commitTxHex");
-            let reveal = decode("revealTxHex");
-            let overview = application.overview(COUNCIL).await.unwrap();
-            let entry = overview.bundles[0].own_sends.last().unwrap();
-            assert_eq!(entry.commit_txid, commit.compute_txid().to_string());
-            assert_eq!(entry.reveal_txid, reveal.compute_txid().to_string());
-            assert_eq!(serde_json::to_value(entry).unwrap()["failure"], failure);
-            let exported = application.export_bundle(COUNCIL, &id).await.unwrap();
-
-            for field in ["message", "commitTxHex", "revealTxHex"] {
-                assert!(!exported.contains(failure[field].as_str().unwrap()));
-            }
-
-            let actual = &commit.output[reveal.input[0].previous_output.vout as usize];
-            assert_eq!(actual.script_pubkey, address.script_pubkey());
-            assert_eq!(actual.value.to_sat(), preview.pair.commit_amount_sats);
-            assert_eq!(preview.commit_vbytes, commit.vsize() as u64);
-            assert_eq!(preview.reveal_vbytes, reveal.vsize() as u64);
-            assert_eq!(
-                preview.pair.commit_fee_sats,
-                rate.fee_sats(preview.commit_vbytes).unwrap()
-            );
-            assert_eq!(
-                preview.pair.reveal_fee_sats,
-                rate.fee_sats(preview.reveal_vbytes).unwrap()
-            );
-            assert!(commit.input.iter().all(|input| !input.sequence.is_rbf()));
-            assert!(wallet.has_unsettled());
-            assert_eq!(wallet.reserved_outpoints().len(), held);
-        }
-
-        let preview = plan(false).await.unwrap().preview;
-        let send = plan(true).await.unwrap();
+        let preview = prepare(false).await.unwrap().preview;
+        let plan = prepare(true).await.unwrap();
+        assert!(prepare(true).await.is_err());
         let sent = during_download(&application, async {
             tokio::time::timeout(
                 LOCAL_LIMIT,
                 application.submit(
                     COUNCIL,
-                    preview,
-                    send,
-                    &[Arc::new(MockBroadcaster::ok("node"))],
+                    preview.clone(),
+                    plan,
+                    &sources,
+                    Some("http://localhost"),
                 ),
             )
             .await
@@ -463,19 +535,273 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(wallet.reserved_outpoints().len(), 2);
+        assert!(sent.save_bundle);
+        assert!(sent.can_raise);
+        assert_eq!(sent.child, Delivery::Mempool);
+        let transactions = source
+            .sent_single()
+            .iter()
+            .map(|text| {
+                bitcoin::consensus::deserialize::<Transaction>(&hex::decode(text).unwrap()).unwrap()
+            })
+            .collect::<Vec<_>>();
+        let [commit, reveal, child] = transactions.as_slice() else {
+            panic!("expected three transactions")
+        };
+        assert_eq!(commit.vsize(), 154);
+        assert_eq!(child.vsize(), 169);
+        assert_eq!(commit.output[0].value.to_sat(), 330 + reveal.vsize() as u64);
+        assert_eq!(
+            commit.output[1].value.to_sat(),
+            50_000 - 770 - commit.output[0].value.to_sat()
+        );
+        assert_eq!(reveal.output[1].value.to_sat(), 330);
+        assert_eq!(
+            reveal.input[0].previous_output,
+            OutPoint::new(commit.compute_txid(), 0)
+        );
+        assert_eq!(
+            child.input[0].previous_output,
+            OutPoint::new(reveal.compute_txid(), 1)
+        );
+        assert_eq!(
+            child.input[1].previous_output,
+            OutPoint::new(commit.compute_txid(), 1)
+        );
+        assert_eq!(child.output.len(), 1);
+        assert!(child.output[0].script_pubkey.is_p2tr());
+        assert_eq!(
+            child.output[0].value.to_sat(),
+            50_000 - preview.total_fee_sats
+        );
+        assert_eq!(
+            preview.child_fee_sats,
+            5 * (169 + preview.reveal_vbytes) - preview.reveal_vbytes
+        );
+        assert_eq!(
+            preview.total_fee_sats,
+            5 * (154 + 169 + preview.reveal_vbytes)
+        );
+
+        for transaction in &transactions {
+            assert_eq!(transaction.version, bitcoin::transaction::Version::TWO);
+            assert_eq!(transaction.lock_time, bitcoin::absolute::LockTime::ZERO);
+            let sequence = if transaction == child {
+                Sequence::ENABLE_RBF_NO_LOCKTIME
+            } else {
+                Sequence::MAX
+            };
+            assert!(transaction
+                .input
+                .iter()
+                .all(|input| input.sequence == sequence));
+            assert!(matches!(
+                wallet
+                    .bump_fee(
+                        &transaction.compute_txid().to_string(),
+                        FeeRate::new(6000, 1000).unwrap(),
+                        &[]
+                    )
+                    .await,
+                Err(crate::application::wallet_transactions::BumpFeeError::TxNotReplaceable { .. })
+            ));
+        }
+
+        assert_eq!(wallet.get_balance().await.unwrap().total_sats, 40_000);
+        let exported = application.export_bundle(COUNCIL, &id).await.unwrap();
+        let file = asm_admin_core::bundle::BundleFile::from_json(&exported).unwrap();
+        assert_eq!(file.sent_reveals, [source.sent_single()[1].clone()]);
+        application
+            .local(COUNCIL, |database, read| {
+                let sent = database.get(&id)?.bundle.clone();
+                let mut answer = file.clone();
+                answer.sent_reveals.clear();
+                assert!(database.reply(read, &sent, &answer.to_json()).is_err());
+                assert!(database.get(&id)?.queued);
+                database.reply(read, &sent, &file.to_json())?;
+                assert!(!database.get(&id)?.queued);
+
+                Ok(())
+            })
+            .await
+            .unwrap();
         let view = application.overview(COUNCIL).await.unwrap();
-        let history = &view.bundles[0].own_sends;
-        assert_eq!(history.len(), 5);
-        assert!(history[..4].iter().all(|entry| entry.failure.is_some()));
-        assert!(history[4].failure.is_none());
-        assert_eq!(history[4].commit_txid, sent.commit_txid);
-        assert_eq!(history[4].reveal_txid, sent.reveal_txid);
-        let text = application.export_bundle(COUNCIL, &id).await.unwrap();
-        let reopened = app(&url, 1).await;
-        reopened.import_bundle(COUNCIL, &text).await.unwrap();
-        assert!(reopened.overview(COUNCIL).await.unwrap().bundles[0]
-            .own_sends
-            .is_empty());
+        assert!(!view.bundles[0].can_send);
+        let replacement = {
+            let locked = wallet.wallet.lock().await;
+            let reserved = wallet.reserved_outpoints(&locked);
+
+            for coin in [
+                OutPoint::new(commit.compute_txid(), 1),
+                OutPoint::new(reveal.compute_txid(), 1),
+                OutPoint::new(child.compute_txid(), 0),
+                commit.input[0].previous_output,
+            ] {
+                assert!(reserved.contains(&coin));
+            }
+
+            let raise = |commit_mined, rate| {
+                Parents {
+                    commit,
+                    reveal,
+                    commit_mined,
+                    old_child: Some(child),
+                }
+                .plan(
+                    &locked,
+                    reserved.clone(),
+                    &id,
+                    FeeRate::new(rate, 1000).unwrap(),
+                    false,
+                )
+                .unwrap()
+            };
+            let minimum = raise(false, 1000).preview;
+            assert_eq!(minimum.minimum_fee_sats, preview.child_fee_sats + 169);
+            assert_eq!(minimum.child_fee_sats, minimum.minimum_fee_sats);
+            assert_eq!(
+                raise(false, 10000).preview.child_fee_sats,
+                10 * (154 + preview.reveal_vbytes + 169) - 770 - preview.reveal_vbytes
+            );
+            assert_eq!(
+                raise(true, 10000).preview.child_fee_sats,
+                10 * (preview.reveal_vbytes + 169) - preview.reveal_vbytes
+            );
+
+            raise(false, 110_000)
+        };
+        assert_eq!(replacement.preview.input_count, 3);
+        let signed = replacement.sign(&wallet).await.unwrap();
+        assert_eq!(
+            signed.input[0].previous_output,
+            child.input[0].previous_output
+        );
+        assert_eq!(
+            signed.input[1].previous_output,
+            child.input[1].previous_output
+        );
+        assert_eq!(signed.output.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn only_approved_bundles_allow_send_retry_or_raise() {
+        use asm_admin_core::status::Status;
+
+        let (application, wallet, id) = setup(Arc::new(MnemonicPsbtSigner)).await;
+        let mut sources = Sources::new(&application.config().unwrap());
+        sources.singles = vec![Arc::new(MockBroadcaster::ok("node"))];
+        let preview = plan(&application, &wallet, &id, false)
+            .await
+            .unwrap()
+            .preview;
+        let send = plan(&application, &wallet, &id, true).await.unwrap();
+        let mut delivered = application
+            .submit(COUNCIL, preview, send, &sources, None)
+            .await
+            .unwrap();
+
+        for (mut file, status) in [
+            (file(2, &[1]), Status::Pending),
+            (file(3, &[1, 2]), Status::Expired),
+            (file(0, &[1, 2]), Status::OutcomeUnknown),
+        ] {
+            if status != Status::Expired {
+                file.created_at_unix_seconds = u64::MAX;
+            }
+
+            let other = application
+                .import_bundle(COUNCIL, &file.to_json())
+                .await
+                .unwrap()
+                .bundle_id;
+            assert!(plan(&application, &wallet, &other, false).await.is_err());
+            application
+                .local(COUNCIL, |database, read| {
+                    let held = database.get(&other)?;
+                    assert_eq!(held.observation.status(), status);
+                    let approved = database.approved(read, &other).is_ok();
+                    delivered.actions(approved);
+                    assert!(!held.can_send(read.state.height));
+                    assert!(!delivered.can_raise);
+                    assert!(!delivered.may_retry(approved));
+
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn refused_commit_releases_inputs_and_stops_before_reveal() {
+        let (application, wallet, id) = setup(Arc::new(MnemonicPsbtSigner)).await;
+        let node = Arc::new(MockBroadcaster::failing("node", "mempool min fee not met"));
+        let mut sources = Sources::new(&application.config().unwrap());
+        sources.singles = vec![
+            Arc::new(MockBroadcaster::ambiguous("Electrum")),
+            node.clone(),
+        ];
+        let preview = plan(&application, &wallet, &id, false)
+            .await
+            .unwrap()
+            .preview;
+        let send = plan(&application, &wallet, &id, true).await.unwrap();
+        let sent = application
+            .submit(COUNCIL, preview, send, &sources, None)
+            .await
+            .unwrap();
+        assert_eq!(node.sent_single().len(), 1);
+        assert!(sent.commit.refused());
+        assert!(!sent.can_raise);
+        assert!(!sent.may_retry(true));
+        assert!(!sent.save_bundle);
+        assert!(application.overview(COUNCIL).await.unwrap().bundles[0].can_send);
+        assert_eq!(wallet.get_balance().await.unwrap().total_sats, 90_000);
+    }
+
+    #[tokio::test]
+    async fn refused_reveal_uses_only_reveal_and_child_in_package() {
+        use crate::infrastructure::bitcoin_rpc::HttpBitcoinRpcClient;
+
+        let (application, wallet, id) = setup(Arc::new(MnemonicPsbtSigner)).await;
+        let mut sources = Sources::new(&application.config().unwrap());
+        let source = Arc::new(MockBroadcaster::ok("node"));
+        sources.singles = vec![source.clone()];
+        let preview = plan(&application, &wallet, &id, false)
+            .await
+            .unwrap()
+            .preview;
+        let send = plan(&application, &wallet, &id, true).await.unwrap();
+        let mut sent = application
+            .submit(COUNCIL, preview, send, &sources, None)
+            .await
+            .unwrap();
+        let transactions = source.sent_single();
+        let reveal =
+            bitcoin::consensus::deserialize(&hex::decode(&transactions[1]).unwrap()).unwrap();
+        let expected = json!([[transactions[1], transactions[2]]]);
+        let url = serve(Router::new().route(
+            "/",
+            post(move |Json(body): Json<serde_json::Value>| async move {
+                assert_eq!(body["method"], "submitpackage");
+                assert_eq!(body["params"], expected);
+
+                Json(json!({"result":{"package_msg":"transaction failed"},"error":null}))
+            }),
+        ))
+        .await;
+        sources.singles = vec![
+            Arc::new(MockBroadcaster::ambiguous("Electrum")),
+            Arc::new(MockBroadcaster::failing("node", "min relay fee not met")),
+        ];
+        sources.node = Arc::new(HttpBitcoinRpcClient::new(&url, "user", "pass"));
+        sent.reveal = Delivery::Missing;
+        sent.child = Delivery::Missing;
+        sent.deliver(&wallet, &sources, &reveal, false).await;
+        assert!(sent.package_refused);
+        application.remember(COUNCIL, &id, sent).await.unwrap();
+        let view = application.overview(COUNCIL).await.unwrap();
+        assert!(view.bundles[0].can_send);
+        assert!(view.bundles[0].own_sends[0].can_raise);
     }
 }

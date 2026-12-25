@@ -36,6 +36,7 @@ fn main() {
             let wallet_session = WalletSession::with_node_config(Arc::clone(&node_config_arc));
             // Settle wallet sends, fee bumps and commits without a definitive answer.
             commands::admin_wallet::spawn_settle_loop(
+                app.handle().clone(),
                 wallet_session.clone(),
                 Arc::clone(&node_config_arc),
             );

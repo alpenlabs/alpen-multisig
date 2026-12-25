@@ -1,7 +1,7 @@
 use desktop_app::{
     application::asm_admin::{
-        AsmAdminState, ImportResult, Overview, OwnSend, PreparedCancel, SendPreview, SignatureFile,
-        Sync,
+        AsmAdminState, ImportResult, Overview, OwnSend, PreparedCancel, RaisePreview, SendPreview,
+        SignatureFile, Sync,
     },
     domain::authority::Authority,
 };
@@ -142,8 +142,31 @@ pub async fn asm_admin_send(
     app: State<'_, AsmAdminState>,
     authority: Authority,
     preview: SendPreview,
+    base_url: Option<String>,
 ) -> Result<OwnSend, String> {
-    app.send(authority, preview).await
+    app.send_with_coordinator(authority, preview, base_url.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn asm_admin_prepare_raise_fee(
+    app: State<'_, AsmAdminState>,
+    authority: Authority,
+    bundle_id: String,
+    reveal_txid: String,
+    fee_rate_sat_per_kvb: u64,
+) -> Result<RaisePreview, String> {
+    app.prepare_raise_fee(authority, &bundle_id, &reveal_txid, fee_rate_sat_per_kvb)
+        .await
+}
+
+#[tauri::command]
+pub async fn asm_admin_raise_fee(
+    app: State<'_, AsmAdminState>,
+    authority: Authority,
+    preview: RaisePreview,
+) -> Result<OwnSend, String> {
+    app.raise_fee(authority, preview).await
 }
 
 #[cfg(test)]

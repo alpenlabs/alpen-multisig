@@ -45,6 +45,7 @@ fn settle_interval() -> std::time::Duration {
 }
 
 pub fn spawn_settle_loop(
+    app: tauri::AppHandle,
     wallet_session: WalletSession,
     node_config: std::sync::Arc<
         std::sync::RwLock<desktop_app::infrastructure::node_config_store::NodeConfig>,
@@ -55,6 +56,10 @@ pub fn spawn_settle_loop(
         let mut tracker = AbsenceTracker::new(AbsenceWindow::from_env());
         loop {
             tokio::time::sleep(interval).await;
+            use tauri::Manager;
+            app.state::<desktop_app::application::asm_admin::AsmAdminState>()
+                .rebroadcast()
+                .await;
             let Some(wallet) = wallet_session
                 .current()
                 .filter(|wallet| wallet.has_unsettled())

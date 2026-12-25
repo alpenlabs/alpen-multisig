@@ -240,7 +240,7 @@ impl Reveal {
             input: vec![TxIn {
                 previous_output: OutPoint::null(),
                 script_sig: ScriptBuf::new(),
-                sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
+                sequence: Sequence::MAX,
                 witness,
             }],
             output: vec![
@@ -265,10 +265,9 @@ impl Reveal {
         self.transaction.vsize() as u64
     }
 
-    pub fn commit_amount(&self, rate: FeeRate) -> Result<u64, String> {
-        let fee = rate
-            .fee_sats(self.transaction.vsize() as u64)
-            .map_err(|error| error.to_string())?;
+    pub fn commit_amount(&self, _rate: FeeRate) -> Result<u64, String> {
+        // If a reveal is signed, then it pays exactly 1 sat/vB at every chosen rate.
+        let fee = self.vbytes();
 
         COMMIT_DUST_SATS
             .checked_add(fee)
@@ -469,13 +468,8 @@ mod build_reveal_tx_tests {
         );
     }
 
-    /// Regression: reveal transaction input MUST signal RBF (BIP-125).
-    ///
-    /// `Sequence::ENABLE_RBF_NO_LOCKTIME` (0xFFFFFFFD) satisfies the BIP-125
-    /// condition (`sequence < 0xFFFFFFFE`). If this test ever fails, a future
-    /// BDK/bitcoin-crate change silently disabled RBF in the reveal path.
     #[test]
-    fn reveal_tx_input_signals_rbf_bip125() {
+    fn reveal_tx_input_has_maximum_sequence() {
         use crate::domain::action::{Action, MultisigUpdate};
         use crate::domain::authority::Authority;
         use crate::infrastructure::action_codec;
@@ -510,13 +504,7 @@ mod build_reveal_tx_tests {
         let commit_tx = build_minimal_commit_tx(reveal.commit_address.script_pubkey());
         let reveal_tx = reveal.sign(&envelope_keypair, &commit_tx).unwrap();
 
-        for (i, input) in reveal_tx.input.iter().enumerate() {
-            assert!(
-                input.sequence.is_rbf(),
-                "reveal tx input[{i}] sequence 0x{:08X} does not signal RBF (BIP-125)",
-                input.sequence.to_consensus_u32()
-            );
-        }
+        assert_eq!(reveal_tx.input[0].sequence, Sequence::MAX);
     }
 }
 

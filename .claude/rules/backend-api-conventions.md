@@ -26,7 +26,8 @@ paths:
 
 - If the action's role differs from the session role, then return 404.
 - If an upload is valid, then accept it even for a repeated ID or sequence number.
-- If uploads overlap, then read, merge and write under one lock so both sets of admitted signers survive.
+- If uploads overlap, then read, merge and write under one lock so both sets of admitted signers and signed reveals survive.
+- If an uploaded reveal fails to decode or its tag and first inscription script do not match the action and number, then omit it. Never count embedded signatures.
 - Preserve the [ASM bundle invariants](../../docs/specs/asm-admin-local-database.md#invariants).
 
 ## Testing and Reliability

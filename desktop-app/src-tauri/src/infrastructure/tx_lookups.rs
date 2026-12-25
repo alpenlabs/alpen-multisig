@@ -150,6 +150,24 @@ impl TxLookup for ElectrumTxLookup {
     }
 }
 
+/// A commit's first output lists both the commit and the reveal spending it.
+/// If Electrum fails, then no transaction is classified as absent.
+pub(crate) async fn script_history(
+    url: String,
+    script: bitcoin::ScriptBuf,
+) -> Result<Vec<GetHistoryRes>, String> {
+    use bdk_electrum::electrum_client::ElectrumApi;
+
+    tokio::task::spawn_blocking(move || {
+        connect_electrum(&url)
+            .map_err(|error| error.to_string())?
+            .script_get_history(&script)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

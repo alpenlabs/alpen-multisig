@@ -29,13 +29,14 @@ This example is a Defcon 3 update with no signatures yet.
   "createdAtUnixSeconds": 1766300000,
   "seqNo": 42,
   "actionHex": "010a",
-  "signatures": []
+  "signatures": [],
+  "sentReveals": []
 }
 ```
 
-All fields are required. The sequence number and Unix time are unsigned 64-bit integers.
+Older version 1 bundles may omit `sentReveals`, which defaults to an empty array. All other fields are required. The sequence number and Unix time are unsigned 64-bit integers.
 The action is canonical SSZ in hex. Each signature has only `signerPubkey` (33-byte
-compressed key) and `signatureHex` (64-byte compact ECDSA), both hex without a prefix. Missing, repeated
+compressed key) and `signatureHex` (64-byte compact ECDSA), both hex without a prefix. Missing required, repeated
 or extra fields invalidate the file. The file carries no ID, role, threshold, status or transaction IDs.
 
 - The signed message covers network, sequence number and action. The action determines the role, including
@@ -43,6 +44,12 @@ or extra fields invalidate the file. The file carries no ID, role, threshold, st
 - Import, download and upload use the same check. A missing signer list prevents the check. Bad signatures,
   malformed keys and keys outside the role are left out. Import reports omitted and duplicate keys with reasons.
   A bundle with no signatures is still valid.
+- `sentReveals` contains signed Bitcoin transactions in hex, one per send. If a transaction fails to
+  decode or its tag and first input's inscription script do not carry the bundle's action and sequence
+  number, then the receiver omits it. Embedded signatures are never checked for quorum. The reveal names
+  the commit in its input. There is no separate transaction ID, commit, child, key or sender field.
+- If two copies merge, then keep every distinct reveal by bytes. Later signatures do not change a reveal.
+  Anyone with a copy can broadcast a stored reveal even after expiry.
 - The ID is SHA-256 of the eight big-endian sequence number bytes followed by the action bytes.
   Copies on the same network merge by signer. For two valid signatures by one key, the smaller in byte order wins.
   The receiver caps incoming creation time at its clock and keeps the later of the two times.
@@ -106,11 +113,11 @@ It computes no ASM status and receives no send reports. One database serves one 
   again under the lock. One read covers the whole download. If the wallet key changes or the read fails,
   then the app stops the pass, reports a sync error and leaves outstanding uploads queued.
 - A checked copy covers a bundle if its timestamp is at least as recent and it includes a valid signature
-  from each current signer who signed, regardless of signature bytes. A covering copy or a final refusal
-  (HTTP 400, 409, 413, 415 or 422) clears the sent work. If the app adds a signature during upload and
-  the answer does not cover it, then the app keeps the signature and queues the bundle for the next pass.
+  from each current signer who signed, regardless of signature bytes, and every stored reveal. A covering copy or a final refusal
+  (HTTP 400, 409, 413, 415 or 422) clears the sent work. If the app adds a signature or reveal during upload and
+  the answer does not cover it, then the app keeps the change and queues the bundle for the next pass.
 - A timeout, connection failure or HTTP 401 ends the pass. After another error, such as HTTP 500, the app
-  still tries the other uploads. If the reply lacks a signature for a signer in the upload, then the app
+  still tries the other uploads. If the reply lacks a reveal or a signature for an uploaded signer, then the app
   reports a refusal and keeps the upload queued. An older timestamp alone leaves it queued without a warning
   because the coordinator's clock may be behind. A damaged row that fails to parse gives 500.
 - The entire download and upload pass has 30 seconds. At the deadline the app keeps completed merges and
@@ -124,16 +131,51 @@ It computes no ASM status and receives no send reports. One database serves one 
 
 ## Send and fees
 
-Any current signer can send an Approved bundle. The app checks the number, quorum and preview again
-before funding. The commit pays 1,500 sats plus the reveal fee to a one-time address. The reveal spends
-that output and returns 1,500 sats to the wallet. Both fees round up to whole sats. A changed preview
-requires another review.
+Any current signer can send an Approved bundle. The app checks the number, quorum, cancel target and
+confirmed preview. The preview shows the sum of all three fees. Every transaction is version 2 with
+lock time zero. Taproot default signatures cover all inputs and outputs. Fees round up to whole sats.
 
-The app submits the signed pair through Electrum with Bitcoin RPC fallback. Only the sending app remembers
-the transaction IDs for each attempt. If delivery fails or is uncertain after signing both transactions,
-the error includes both raw transactions. The app keeps the error and both transactions with the bundle
-in memory, even after leaving Send or disconnecting. Reopen the proposal or cancel to find **Send manually**.
-[Save both transactions before quitting the app](../operations/runbook.md#incidents). There is no automatic reveal retry.
+1. The device signs the commit. The first output pays 330 sats plus the reveal's virtual size in sats
+   to a one-time Taproot address. The second pays change to the Admin Wallet. The commit pays the
+   chosen rate for its own size. Coin selection must leave standard change sufficient for the child.
+2. The app signs the reveal with the [temporary key](admin-wallet-ephemeral-reveal-key.md) and forgets
+   the key immediately. The reveal spends only output zero of the commit. Output zero is the zero-value
+   tag and output one returns 330 sats to the Admin Wallet. The fee is always 1 sat/vB.
+3. The device signs the child. It spends the reveal's 330 sats and the commit's change in that order.
+   It returns one output to the Admin Wallet. Its fee is the chosen rate times the combined virtual size
+   of reveal and child, less the reveal fee. The commit and reveal use input sequence `0xffffffff`.
+   Every child input uses `0xfffffffd` to signal replacement.
+
+Only after both device approvals does the app add the signed reveal to the bundle. Online it uploads
+the bundle outside the local data lock and waits at most five seconds. If the coordinator does not
+confirm the reveal, then broadcast still proceeds, the result asks the admin to save the bundle and
+normal sync retries. Offline the admin must save the bundle after sending to recover the reveal later.
+
+The app broadcasts commit, reveal and child in order, through Electrum with Bitcoin RPC fallback.
+If the commit is refused, then stop and offer Send. If the reveal is refused for its fee, then submit
+the reveal and child together to Bitcoin Core. A refused package allows both Send and Raise fee.
+
+### Recovery and fee raises
+
+Every 30 seconds the app syncs the Admin Wallet and looks for commits named by stored reveals that
+spend coins of this wallet. Electrum history for the commit address shows whether the reveal is mined
+(positive height), waiting (zero or negative height), or absent. A wallet transaction spending output
+one of the reveal is the child. Each check records the time and the result for each transaction,
+including refusal reasons. Other wallets see no attempt. Only the ASM determines the status of a bundle.
+
+If the reveal is unmined and the bundle is Approved, then retry missing transactions that are available
+and offer Raise fee on the bundle. After restart the app can recover a missing reveal from an imported
+or synced bundle. A missing commit or child cannot be recovered from the bundle. If the commit is gone,
+then send again. If only the child is gone, then create a new child with Raise fee. If a signer rotation
+invalidated the inscription script and the ASM has processed the reveal's block but the bundle is still
+Approved, then Send is available again.
+
+A raise requires the sending wallet, a fresh preview and one device signature. It spends the old child's
+inputs or, without that child, the reveal's 330 sats and any unspent commit change. Add confirmed coins
+only as needed. The fee is the chosen rate times the virtual size of all unmined transactions including
+the new child, less the fees of the unmined parents. The preview applies and shows a minimum of the old
+child's fee (zero if absent) plus 1 sat/vB of the new child's size. A waiting reveal needs only the new
+child broadcast. A missing reveal goes in a package with the new child. A raise leaves the bundle unchanged.
 
 ## Invariants
 
@@ -156,11 +198,19 @@ in memory, even after leaving Send or disconnecting. Reopen the proposal or canc
    (`Database::save` locks before reading and calls `merge`, which uses `Bundle::merge_into_stored`).
 10. If an upload is valid for the session, then the coordinator accepts it in any order
     (`asm_admin::receive`, `check_incoming`, `Bundle::merge_into_stored`).
-11. If the app builds a pair, then each fee uses the requested rate and actual virtual size and the commit
-    carries no replace signal (`commit_funding::build_pair`, `check_pair`, `FeeRate::fee_sats`).
-12. If the app restarts, then no bundle, send or status survives (`AsmAdminState::new` starts with an empty store).
-13. If delivery of a signed pair fails or is uncertain, then the app keeps the error and both raw transactions
-    with the bundle until exit and shows them only in the sending app (`AsmAdminState::submit`, `OwnSends`).
+11. If the app builds a send, then use version 2, lock time zero, default Taproot signatures and fixed output order. Only the child signals replacement.
+12. If the app funds a commit, then pay the chosen rate, fund a 1 sat/vB reveal returning 330 sats and leave enough change for the child to pay the combined rate.
+13. If the app signs the reveal, then forget the random temporary key immediately. Never derive it from a seed, log it or persist it.
+14. If either device signature fails, then store and broadcast nothing. If both succeed, then save the reveal first and wait at most five seconds for online upload.
+15. If a reveal enters a bundle, then check its action and number, merge by byte union and require it in sync acknowledgments. Never count its embedded signatures.
+16. If the app restarts, then recover sends only from loaded bundles, the synced wallet and Electrum. If Electrum fails, then infer no absence and disable Send.
+17. If the bundle is not Approved, then do not send, rebroadcast or raise. If the pair belongs to another wallet, then do not display, rebroadcast or raise it.
+18. If a loaded pair is open, then lock the commit change, reveal coin and child output. Keep evicted commit inputs locked until refusal while Approved. Release change if approval lapses and the child is gone.
+19. If a bundle is loaded, then refuse ordinary fee bumps for all three transactions. If raising, then replace only the child, add only confirmed inputs and enforce the replacement minimum.
+20. If the commit is refused, then stop. If fee policy rejects the reveal and a child is available, then package only the reveal and child.
+
+The checks are in `commit_plan`, `check_pair`, `Parents::plan`, `Child::sign`, `AsmAdminState::submit`,
+`Bundle::add_reveal`, `Refresh::covers_entries`, `check_pairs`, `PairLocks`, `build_rbf_psbt` and `OwnSend::deliver`.
 
 ## Accepted shortcomings
 
@@ -182,9 +232,15 @@ in memory, even after leaving Send or disconnecting. Reopen the proposal or canc
   the other action needs a new number and signatures. Other admins see no send in progress. Without a lock,
   two admins can send the same bundle, or one admin can send it twice after restart. Both pairs can cost fees
   even though only one can take effect.
-- After restart the wallet cannot link a commit to a bundle. If the commit confirms and the reveal is lost,
-  the one-time key is gone and the entire commit output may be lost. To raise the fee, send a new pair.
-  That may require another confirmed coin while the first is tied up. Both pairs may confirm.
+- With full mempools, package relay between nodes depends on Bitcoin Core 28 or later. Under attack,
+  nodes can drop the child before they fetch the reveal. Local package acceptance does not guarantee relay.
+- An expired bundle can still take effect. Anyone holding a copy can broadcast a reveal, and nodes can
+  mine an already waiting reveal. The ASM has no seven-day expiry.
+- If approval lapses with a stuck child, then its funds remain tied up until mining or eviction.
+- A child cannot rescue a refused commit. A second send may cost another set of fees if the old commit
+  appears again. Losing both the bundle and the reveal after the commit is mined can lose the commit output.
+- After restart and before bundle recovery there are no locks. A payment spending a waiting child
+  can be evicted by a later raise and may need to be repeated. Load bundles before making payments.
 - Until the first sync ends, the app may omit other admins' proposals and suggest a sequence number that
   another pending proposal already uses.
 - With 15-second polling, changes from other admins can take 15 seconds to arrive even on a healthy
@@ -194,12 +250,12 @@ in memory, even after leaving Send or disconnecting. Reopen the proposal or canc
 ## Differences from the PRD
 
 - PRD 06 §3 requires a signed nonce for access. Offline mode checks wallet membership without sign-in.
-- §4 requires a fee bump for every unconfirmed Admin Wallet send. Commits have none. Ordinary sends retain it.
+- §4 requires a fee bump for every unconfirmed Admin Wallet send. ASM sends use only a replacement child on the Approved bundle. Ordinary sends retain the wallet fee bump.
 - §5.2–3 count an update with quorum as Pending until Bitcoin confirms it. The app calls it Approved
   at quorum and Awaiting enactment in the queue. Even Sequencer Manager updates wait if the ASM
   assigns a nonzero depth.
-- Approval and cancellation signatures travel in whole bundles. Raw transactions are available on a failed
-  send only. There is no separate export before broadcast.
+- Approval and cancellation signatures travel in whole bundles. The signed reveal travels with the bundle.
+  The app exports neither the commit nor the child.
 - The seven days run from the merged creation time while the number is unused, even for a sent bundle.
   A late confirmation can change Expired when the ASM processes the reveal.
 - §5.4 limits Past to enacted, canceled and expired updates. Past also includes Superseded and Outcome unknown.

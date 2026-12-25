@@ -1,4 +1,27 @@
-> **Outdated** — ASM send commands, preview and coordinator claims. See [ASM admin local database](asm-admin-local-database.md).
+# Admin Wallet temporary reveal key
+
+**Keep the signed reveal.** After a commit confirms, the reveal may be the only way to spend the commit output.
+Save the bundle after an offline send or if the coordinator did not acknowledge the upload.
+
+The app generates a fresh random Taproot key for a send. The public key and inscription script determine the
+one-time commit address. The device checks the same address shown in the confirmed preview. The key stays
+in memory only during preparation and signing. The app never derives it from the wallet, logs it, writes it
+to disk or shares it with the coordinator.
+
+- If the admin confirms a preview, then `EnvelopeKeyCache::take` consumes the key once. A changed payload
+  or expired preview requires another review.
+- If the app signs a reveal, then it forgets the key immediately, before the device signs the child.
+  The reveal pays 330 sats to the Admin Wallet. Default Taproot signatures cover every input and output.
+- If either device approval fails, then nothing is saved or broadcast. If both succeed, then the app adds
+  the signed reveal to `sentReveals` before broadcast. A holder can relay the reveal even after expiry.
+- If the admin raises the fee, then only the Admin Wallet signs a new child. The signed reveal stays unchanged.
+
+See [Send and fees](asm-admin-local-database.md#send-and-fees) for the current transaction layout and recovery rules.
+
+---
+
+**Historical R1.0 design.** The original implementation plan below predates the current send order, commands,
+fee policy and preview. Use the rules above for current behavior.
 
 # Spec: Admin Wallet — Ephemeral Reveal Key (R1.0)
 

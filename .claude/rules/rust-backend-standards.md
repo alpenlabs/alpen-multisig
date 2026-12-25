@@ -33,9 +33,16 @@ paths:
 8. If the app holds a bundle for the signed-in role and network, then queue it for upload until covered or finally refused.
 9. If uploads overlap, then keep the admitted signers of both under one lock.
 10. If an upload is valid for the session, then accept it regardless of order.
-11. If the app builds a pair, then use the rate and each signed virtual size for fees and omit the commit's replace signal.
-12. If the app restarts, then no bundle, send or status survives.
-13. If delivery of a signed pair fails or is uncertain, then keep the error and both raw transactions with the bundle until exit and show them only in the sending app.
+11. If the app builds a send, then use version 2, lock time zero, default Taproot signatures and fixed output order. Only the child signals replacement.
+12. If the app funds a commit, then pay the chosen rate, fund a 1 sat/vB reveal returning 330 sats and leave enough change for the child to pay the combined rate.
+13. If the app signs the reveal, then forget the random temporary key immediately. Never derive it from a seed, log it or persist it.
+14. If either device signature fails, then store and broadcast nothing. If both succeed, then save the reveal first and wait at most five seconds for online upload.
+15. If a reveal enters a bundle, then check its action and number, merge by byte union and require it in sync acknowledgments. Never count its embedded signatures.
+16. If the app restarts, then recover sends only from loaded bundles, the synced wallet and Electrum. If Electrum fails, then infer no absence and disable Send.
+17. If the bundle is not Approved, then do not send, rebroadcast or raise. If the pair belongs to another wallet, then do not display, rebroadcast or raise it.
+18. If a loaded pair is open, then lock the commit change, reveal coin and child output. Keep evicted commit inputs locked until refusal while Approved. Release change if approval lapses and the child is gone.
+19. If a bundle is loaded, then refuse ordinary fee bumps for all three transactions. If raising, then replace only the child, add only confirmed inputs and enforce the replacement minimum.
+20. If the commit is refused, then stop. If fee policy rejects the reveal and a child is available, then package only the reveal and child.
 
 ## Payout admin local database
 

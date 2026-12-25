@@ -1,7 +1,10 @@
 //! One instance per app. Disconnecting a wallet or signing out never clears a database.
 
+pub(super) mod child;
 mod local_database;
+pub(super) mod locks;
 mod overview;
+mod pairs;
 mod send;
 mod sync;
 
@@ -24,9 +27,11 @@ use crate::{
         admin_wallet::EnvelopeKeyCache, asm_status_rpc, node_config_store::NodeConfig,
     },
 };
+pub use child::RaisePreview;
 use local_database::{LocalDatabase, Refresh};
 pub use overview::{BundleView, Overview, Target};
-pub use send::{OwnSend, SendPreview};
+pub use pairs::{Delivery, OwnSend};
+pub use send::SendPreview;
 pub use sync::{Refusal, Sync, SyncError};
 
 #[derive(Debug, Serialize)]
@@ -64,6 +69,7 @@ pub struct AsmAdminState {
     envelopes: EnvelopeKeyCache,
     store: Mutex<Store>,
     sync: Mutex<()>,
+    delivery: Mutex<()>,
 }
 
 impl AsmAdminState {
@@ -75,13 +81,26 @@ impl AsmAdminState {
             envelopes: EnvelopeKeyCache::default(),
             store: Mutex::default(),
             sync: Mutex::default(),
+            delivery: Mutex::default(),
         }
     }
 
     /// The key selected at membership check, independent of any coordinator credentials.
     pub async fn select_signer(&self, pubkey: &str) -> Result<(), String> {
+        let _guard = self.delivery.lock().await;
         let mut store = self.store.lock().await;
-        store.signer = pubkey.parse().ok();
+        let selected = pubkey.parse().ok();
+
+        if store.signer != selected {
+            for database in store.roles.values_mut() {
+                for held in database.held.values_mut() {
+                    held.own_sends.clear();
+                    held.checked = held.bundle.sent_reveals().is_empty();
+                }
+            }
+        }
+
+        store.signer = selected;
 
         store
             .signer
@@ -122,12 +141,45 @@ impl AsmAdminState {
         let state = self.read().await?;
         let (database, read) = store.refresh(self.network, authority, &state)?;
 
-        action(database, &read)
+        let result = action(database, &read);
+        self.wallet.pairs.update(database);
+
+        result
     }
 
     pub async fn overview(&self, authority: Authority) -> Result<Overview, String> {
+        let needs_check = self
+            .store
+            .lock()
+            .await
+            .roles
+            .get(&authority)
+            .is_some_and(|database| database.held.values().any(|held| !held.checked));
+
+        if needs_check {
+            if let Ok(_guard) = self.delivery.try_lock() {
+                let _ = self.check_pairs(authority, false).await;
+            }
+        }
+
+        let unavailable = self
+            .wallet
+            .current()
+            .is_some_and(|wallet| wallet.sync_status().last_error.is_some());
         self.local(authority, |database, read| {
-            Ok(database.overview(read, authority))
+            let mut overview = database.overview(read, authority);
+
+            if unavailable {
+                for bundle in &mut overview.bundles {
+                    bundle.can_send = false;
+
+                    for send in &mut bundle.own_sends {
+                        send.can_raise = false;
+                    }
+                }
+            }
+
+            Ok(overview)
         })
         .await
     }

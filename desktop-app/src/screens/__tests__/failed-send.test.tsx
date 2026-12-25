@@ -50,7 +50,22 @@ for (const cancel of [false, true]) {
 		isCancelable: false,
 		cancelBundleId: null,
 		target: cancel ? { updateId: 1, actionHex: '010a', queued: true } : null,
-		ownSends: [{ commitTxid: 'commit', revealTxid: 'reveal', failure }],
+		canSend: false,
+		ownSends: [
+			{
+				commitTxid: 'commit',
+				revealTxid: 'reveal',
+				childTxid: 'child',
+				commit: { status: 'mempool' },
+				reveal: { status: 'unknown', reason: failure.message },
+				child: { status: 'missing' },
+				packageRefused: false,
+				checkedAtUnixSeconds: 1,
+				canRaise: false,
+				saveBundle: false,
+				failure,
+			},
+		],
 	}
 	const overview = { asmHeight: 1, signers: [], bundles: [bundle], syncError: null, refused: [] }
 	const view = {

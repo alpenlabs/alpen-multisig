@@ -351,14 +351,8 @@ impl WalletService {
         let change_spk = peek_change_spk(&wallet);
 
         // Requested build — recipient + change, or drain.
-        let psbt = build_send_psbt(
-            &mut wallet,
-            &dest,
-            input,
-            rate,
-            Some(&change_spk),
-            self.reserved_outpoints(),
-        )?;
+        let reserved = self.reserved_outpoints(&wallet);
+        let psbt = build_send_psbt(&mut wallet, &dest, input, rate, Some(&change_spk), reserved)?;
         let (fee_sats, change_sats, amount_sats) = read_unsigned_send(&wallet, &psbt, &dest_spk)?;
 
         // Max boundary: a drain dry-run to the same destination at the same
@@ -370,14 +364,9 @@ impl WalletService {
                 drain_wallet: true,
                 ..input.clone()
             };
-            let drain_psbt = build_send_psbt(
-                &mut wallet,
-                &dest,
-                &drain_input,
-                rate,
-                None,
-                self.reserved_outpoints(),
-            )?;
+            let reserved = self.reserved_outpoints(&wallet);
+            let drain_psbt =
+                build_send_psbt(&mut wallet, &dest, &drain_input, rate, None, reserved)?;
             read_unsigned_send(&wallet, &drain_psbt, &dest_spk)?.2
         };
 
@@ -426,14 +415,8 @@ impl WalletService {
         // 5. Build, reserving the inputs before the wallet lock is released (#516).
         let psbt = {
             let mut wallet = self.wallet.lock().await;
-            let psbt = build_send_psbt(
-                &mut wallet,
-                &dest,
-                input,
-                rate,
-                None,
-                self.reserved_outpoints(),
-            )?;
+            let reserved = self.reserved_outpoints(&wallet);
+            let psbt = build_send_psbt(&mut wallet, &dest, input, rate, None, reserved)?;
             self.reserve_inputs(&psbt.unsigned_tx);
             psbt
         };

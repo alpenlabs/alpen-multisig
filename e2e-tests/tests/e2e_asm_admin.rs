@@ -297,14 +297,21 @@ impl Flow {
             pair.commit_address
         );
         assert_eq!(funded.value.to_sat(), pair.commit_amount_sats);
-        assert_eq!(pair.commit_amount_sats, 1_500 + pair.reveal_fee_sats);
+        assert_eq!(pair.commit_amount_sats, 330 + pair.reveal_fee_sats);
 
         for (transaction, size, fee) in [
             (commit, preview.commit_vbytes, pair.commit_fee_sats),
             (reveal, preview.reveal_vbytes, pair.reveal_fee_sats),
         ] {
             assert_eq!(size, transaction.vsize() as u64);
-            assert_eq!(fee, size * RATE / 1_000);
+            assert_eq!(
+                fee,
+                if transaction == commit {
+                    size * RATE / 1_000
+                } else {
+                    size
+                }
+            );
             assert_eq!(fee, self.mined_fee(transaction).await);
         }
     }
@@ -432,7 +439,12 @@ async fn propose_to_enacted(database: &str) {
     assert!(restarted.refresh(None).await.bundles.is_empty());
     let recovered = restarted.refresh(flow.coordinator.as_ref()).await;
     let finished = bundle(&recovered, &id, OutcomeUnknown);
-    assert!(finished.own_sends.is_empty());
+    assert_eq!(finished.own_sends.len(), 1);
+    assert!(matches!(
+        finished.own_sends[0].reveal,
+        desktop_app::application::asm_admin::Delivery::Mined { .. }
+    ));
+    assert!(!finished.own_sends[0].can_raise);
     assert_eq!(finished.signed_by.len(), 2);
 }
 

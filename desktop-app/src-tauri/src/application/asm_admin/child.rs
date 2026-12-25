@@ -1,0 +1,395 @@
+//! The child pays for the waiting ancestors and can be replaced without their keys.
+use super::{pairs::Sources, AsmAdminState, Authority, Delivery, OwnSend};
+use crate::domain::fee_rate::FALLBACK_MIN_RELAY_SAT_PER_KVB;
+use std::sync::Arc;
+
+use bdk_wallet::{miniscript::psbt::PsbtExt, KeychainKind, Wallet};
+use bitcoin::{
+    absolute,
+    transaction::{self, predict_weight, InputWeightPrediction},
+    Amount, OutPoint, Psbt, Sequence, Transaction, TxIn, TxOut,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    application::wallet_service::{spendable_coins, WalletService},
+    domain::{fee_constants::COMMIT_DUST_SATS, fee_rate::FeeRate},
+};
+
+pub(crate) fn child_vbytes(inputs: usize) -> u64 {
+    predict_weight(
+        std::iter::repeat_n(InputWeightPrediction::P2TR_KEY_DEFAULT_SIGHASH, inputs),
+        [34],
+    )
+    .to_vbytes_ceil()
+}
+
+pub(crate) fn initial_fee(rate: FeeRate, reveal_vbytes: u64) -> Result<u64, String> {
+    let combined = reveal_vbytes
+        .checked_add(child_vbytes(2))
+        .ok_or("Transaction size overflow")?;
+
+    Ok(rate.fee_sats(combined)?.saturating_sub(reveal_vbytes))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RaisePreview {
+    pub bundle_id: String,
+    pub reveal_txid: String,
+    pub previous_child_txid: Option<String>,
+    pub fee_rate_sat_per_kvb: u64,
+    pub previous_fee_sats: u64,
+    pub minimum_fee_sats: u64,
+    pub child_fee_sats: u64,
+    pub child_vbytes: u64,
+    pub input_count: usize,
+    pub output_sats: u64,
+    pub commit_mined: bool,
+}
+
+pub(super) struct Child {
+    pub preview: RaisePreview,
+    inputs: Vec<(OutPoint, TxOut)>,
+    fixed_inputs: usize,
+}
+
+pub(super) struct Parents<'a> {
+    pub commit: &'a Transaction,
+    pub reveal: &'a Transaction,
+    pub commit_mined: bool,
+    pub old_child: Option<&'a Transaction>,
+}
+
+impl Parents<'_> {
+    pub fn plan(
+        &self,
+        wallet: &Wallet,
+        reserved: Vec<OutPoint>,
+        id: &str,
+        rate: FeeRate,
+        initial: bool,
+    ) -> Result<Child, String> {
+        let commit = self.commit;
+        let reveal = self.reveal;
+        let reveal_coin = OutPoint::new(reveal.compute_txid(), 1);
+        let change = OutPoint::new(commit.compute_txid(), 1);
+        let mut inputs = vec![(
+            reveal_coin,
+            reveal.output.get(1).ok_or("Missing reveal output")?.clone(),
+        )];
+        let mut previous_fee_sats = 0;
+        let mut parent_size = reveal.vsize() as u64;
+        let mut parent_fee = parent_size;
+
+        if !self.commit_mined && !initial {
+            parent_size += commit.vsize() as u64;
+            let commit_fee = wallet
+                .calculate_fee(commit)
+                .map_err(|error| error.to_string())?
+                .to_sat();
+            parent_fee = parent_fee
+                .checked_add(commit_fee)
+                .ok_or("Parent fee overflow")?;
+        }
+
+        if let Some(old) = self.old_child {
+            inputs.clear();
+
+            for input in &old.input {
+                let outpoint = input.previous_output;
+                let output = wallet
+                    .tx_graph()
+                    .get_txout(outpoint)
+                    .ok_or("Missing child input")?;
+                inputs.push((outpoint, output.clone()));
+            }
+
+            previous_fee_sats = wallet
+                .calculate_fee(old)
+                .map_err(|error| error.to_string())?
+                .to_sat();
+        } else if initial || wallet.get_utxo(change).is_some() {
+            inputs.push((
+                change,
+                commit.output.get(1).ok_or("Missing commit change")?.clone(),
+            ));
+        }
+
+        let fixed_inputs = inputs.len();
+        let mut total = inputs
+            .iter()
+            .try_fold(0_u64, |sum, (_, output)| {
+                sum.checked_add(output.value.to_sat())
+            })
+            .ok_or("Input amount overflow")?;
+        let mut coins = spendable_coins(wallet, &reserved)
+            .into_iter()
+            .filter(|coin| {
+                coin.chain_position.is_confirmed()
+                    && coin.outpoint != change
+                    && coin.outpoint != reveal_coin
+            });
+
+        loop {
+            let child_vbytes = child_vbytes(inputs.len());
+            // If replacing a child, then cover its fee plus 1 sat/vB for the replacement.
+            let minimum_fee_sats = previous_fee_sats
+                .checked_add(child_vbytes)
+                .ok_or("Fee overflow")?;
+            let child_fee_sats = rate
+                .fee_sats(parent_size + child_vbytes)?
+                .saturating_sub(parent_fee)
+                .max(minimum_fee_sats);
+
+            if let Some(output_sats) = total
+                .checked_sub(child_fee_sats)
+                .filter(|value| COMMIT_DUST_SATS <= *value)
+            {
+                let preview = RaisePreview {
+                    bundle_id: id.into(),
+                    reveal_txid: reveal_coin.txid.to_string(),
+                    previous_child_txid: self
+                        .old_child
+                        .map(|child| child.compute_txid().to_string()),
+                    fee_rate_sat_per_kvb: rate.sat_per_kvb(),
+                    previous_fee_sats,
+                    minimum_fee_sats,
+                    child_fee_sats,
+                    child_vbytes,
+                    input_count: inputs.len(),
+                    output_sats,
+                    commit_mined: self.commit_mined,
+                };
+
+                return Ok(Child {
+                    preview,
+                    inputs,
+                    fixed_inputs,
+                });
+            }
+
+            if initial {
+                return Err("Commit change cannot pay for the child".into());
+            }
+
+            let coin = coins
+                .next()
+                .ok_or("Add confirmed funds to the Admin Wallet to raise the fee")?;
+            total = total
+                .checked_add(coin.txout.value.to_sat())
+                .ok_or("Input amount overflow")?;
+            inputs.push((coin.outpoint, coin.txout));
+        }
+    }
+}
+
+impl Child {
+    // The parents need not be broadcast. Give the device the spent outputs and
+    // the same derivation paths BDK uses for wallet transactions.
+    fn psbt(&self, wallet: &mut Wallet) -> Result<Psbt, String> {
+        let address = wallet.reveal_next_address(KeychainKind::Internal);
+        let transaction = Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: self
+                .inputs
+                .iter()
+                .map(|(outpoint, _)| TxIn {
+                    previous_output: *outpoint,
+                    sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
+                    ..Default::default()
+                })
+                .collect(),
+            output: vec![TxOut {
+                value: Amount::from_sat(self.preview.output_sats),
+                script_pubkey: address.address.script_pubkey(),
+            }],
+        };
+        let mut psbt = Psbt::from_unsigned_tx(transaction).map_err(|error| error.to_string())?;
+
+        for (index, (_, output)) in self.inputs.iter().enumerate() {
+            let (keychain, derivation) = wallet
+                .derivation_of_spk(output.script_pubkey.clone())
+                .ok_or("Child input does not belong to this wallet")?;
+            let descriptor = wallet
+                .public_descriptor(keychain)
+                .at_derivation_index(derivation)
+                .map_err(|error| error.to_string())?;
+            psbt.inputs[index].witness_utxo = Some(output.clone());
+            psbt.update_input_with_descriptor(index, &descriptor)
+                .map_err(|error| error.to_string())?;
+        }
+
+        let descriptor = wallet
+            .public_descriptor(KeychainKind::Internal)
+            .at_derivation_index(address.index)
+            .map_err(|error| error.to_string())?;
+        psbt.update_output_with_descriptor(0, &descriptor)
+            .map_err(|error| error.to_string())?;
+
+        Ok(psbt)
+    }
+
+    pub async fn sign(self, service: &WalletService) -> Result<Transaction, String> {
+        let psbt = {
+            let mut wallet = service.wallet.lock().await;
+            let reserved = service.reserved_outpoints(&wallet);
+
+            // If a raise adds inputs, then each is still confirmed and available
+            // under the same wallet lock that reserves it for signing.
+            for (coin, _) in &self.inputs[self.fixed_inputs..] {
+                if reserved.contains(coin)
+                    || !wallet
+                        .get_utxo(*coin)
+                        .is_some_and(|output| output.chain_position.is_confirmed())
+                {
+                    return Err("Funds changed. Review the fee again.".into());
+                }
+            }
+
+            let psbt = self.psbt(&mut wallet)?;
+            service.reserve_inputs(&psbt.unsigned_tx);
+
+            psbt
+        };
+        let expected = psbt.unsigned_tx.compute_txid();
+        let signed = service
+            .sign_reserved_psbt(psbt)
+            .await
+            .map_err(|error| error.to_string())?;
+
+        if signed.compute_txid() != expected
+            || signed.vsize() as u64 != self.preview.child_vbytes
+            || signed
+                .input
+                .iter()
+                .any(|input| input.witness.len() != 1 || input.witness[0].len() != 64)
+        {
+            service.release_reservation(expected);
+
+            return Err("Signed child does not match the preview".into());
+        }
+
+        Ok(signed)
+    }
+}
+
+impl AsmAdminState {
+    async fn replacement(
+        &self,
+        authority: Authority,
+        id: &str,
+        reveal_id: &str,
+        fee_rate: u64,
+    ) -> Result<(Arc<WalletService>, OwnSend, Transaction, Child), String> {
+        let rate = FeeRate::new(fee_rate, FALLBACK_MIN_RELAY_SAT_PER_KVB)
+            .map_err(|error| error.to_string())?;
+        let service = self
+            .wallet
+            .current()
+            .filter(|wallet| wallet.can_sign() && wallet.network() == self.network)
+            .ok_or("Connect the Admin Wallet")?;
+        self.check_pairs(authority, false).await?;
+
+        if !self
+            .wallet
+            .current()
+            .is_some_and(|active| Arc::ptr_eq(&service, &active))
+        {
+            return Err("The Admin Wallet changed".into());
+        }
+
+        let (send, reveal) = self
+            .local(authority, |database, read| {
+                database.approved(read, id)?;
+                let held = database.get(id)?;
+                let send = held
+                    .own_sends
+                    .iter()
+                    .find(|send| send.reveal_txid == reveal_id && send.can_raise && held.checked)
+                    .ok_or("No open pair for this wallet")?;
+                let reveal = held
+                    .bundle
+                    .sent_reveals()
+                    .iter()
+                    .find(|transaction| transaction.compute_txid().to_string() == reveal_id)
+                    .ok_or("Missing signed reveal")?;
+
+                Ok((send.clone(), reveal.clone()))
+            })
+            .await?;
+        let child = {
+            let wallet = service.wallet.lock().await;
+            let parents = Parents {
+                commit: &send.commit_tx,
+                reveal: &reveal,
+                commit_mined: matches!(send.commit, Delivery::Mined { .. }),
+                old_child: send
+                    .child_tx
+                    .as_deref()
+                    .filter(|_| send.child == Delivery::Mempool),
+            };
+
+            parents.plan(
+                &wallet,
+                service.reserved_outpoints(&wallet),
+                id,
+                rate,
+                false,
+            )?
+        };
+
+        Ok((service, send, reveal, child))
+    }
+
+    pub async fn prepare_raise_fee(
+        &self,
+        authority: Authority,
+        id: &str,
+        reveal_id: &str,
+        fee_rate: u64,
+    ) -> Result<RaisePreview, String> {
+        let _guard = self.delivery.lock().await;
+        let (_, _, _, child) = self.replacement(authority, id, reveal_id, fee_rate).await?;
+
+        Ok(child.preview)
+    }
+
+    pub async fn raise_fee(
+        &self,
+        authority: Authority,
+        preview: RaisePreview,
+    ) -> Result<OwnSend, String> {
+        let _guard = self.delivery.lock().await;
+        let id = &preview.bundle_id;
+        let (service, mut send, reveal, child) = self
+            .replacement(
+                authority,
+                id,
+                &preview.reveal_txid,
+                preview.fee_rate_sat_per_kvb,
+            )
+            .await?;
+
+        if preview != child.preview {
+            return Err("The fee preview changed. Review the new amounts.".into());
+        }
+
+        let sources = Sources::new(&self.config()?);
+        let signed = child.sign(&service).await?;
+        let child_id = signed.compute_txid();
+        self.local(authority, |database, read| database.approved(read, id))
+            .await
+            .inspect_err(|_| service.release_reservation(child_id))?;
+        send.save_bundle = false;
+        send.child_tx = Some(Arc::new(signed));
+        send.child_txid = Some(child_id.to_string());
+        send.child = Delivery::Missing;
+        send.deliver(&service, &sources, &reveal, true).await;
+        let result = self.remember(authority, id, send).await;
+        service.release_reservation(child_id);
+
+        result
+    }
+}
