@@ -1,22 +1,19 @@
-> **Outdated** — ASM send progress, confirmation and troubleshooting. See [ASM admin local database](../specs/asm-admin-local-database.md).
-
 # Local Dev Smoke Test Guide
 
 > **Who this is for:** anyone — even with zero experience — who wants to try the Strata Multisig
 > app **end-to-end on their own machine**. You do **not** need to know Bitcoin, Rust, or the
-> Strata protocol, and **you don't build anything** — you download the ready‑made app from GitHub
-> and run a few simple commands to start a private test network for it to talk to.
+> Strata protocol. You run a few commands that build the app and start a private test network for
+> it to talk to.
 >
-> **What you'll do:** start a private throwaway test network on your computer, install the app
-> from the latest release, and complete one full governance action — create a proposal, sign it
-> with two signers, and broadcast it.
+> **What you'll do:** start a private throwaway test network on your computer, build the app
+> from the `asm-local-first` branch, and complete one full governance action — create a proposal,
+> sign it with two signers, send it, and see it enacted.
 >
-> **Time:** ~20–40 min the first time (mostly your computer downloading and starting the test
-> network), a few minutes after that.
+> **Time:** ~30–60 min the first time (mostly your computer downloading and building), a few
+> minutes after that.
 
-**There is almost nothing to configure.** A helper script starts every service for you, the app
-comes pre‑built from the releases page, and it already points at your local test network by
-default. You start the network, open the app, and click through it.
+**There is almost nothing to configure.** A helper script starts every service for you, and the app
+already points at your local test network by default.
 
 For other topics see: [Setup Guide](./setup-guide.md), [Architecture Overview](./architecture-overview.md),
 [API Reference](./api-reference.md), and the [Hardware Wallet Compatibility Matrix](./hardware-wallet-matrix.md).
@@ -29,7 +26,7 @@ This document is the single detailed walkthrough for trying the app locally.
 1. [Install the tools (once)](#1-install-the-tools-once)
 2. [Start the local test network](#2-start-the-local-test-network)
 3. [Check everything is healthy](#3-check-everything-is-healthy)
-4. [Download and open the app](#4-download-and-open-the-app)
+4. [Build and open the app](#4-build-and-open-the-app)
 5. [Run the smoke test](#5-run-the-smoke-test)
 6. [Shut everything down](#6-shut-everything-down)
 7. [Troubleshooting](#7-troubleshooting)
@@ -41,16 +38,29 @@ This document is the single detailed walkthrough for trying the app locally.
 ## 1. Install the tools (once)
 
 You need a **Linux** or **macOS** machine with a graphical desktop. (The app has no Windows
-build in this release.)
+build.)
 
-The test network runs in Docker — that's the only heavy tool. Install each item below, then run
-its **Verify** line; if it prints a version, you're good.
+The test network runs in Docker. The app is built with Rust and Node.js. Install each item below,
+then run its **Verify** line; if it prints a version, you're good.
 
 | Tool | What it's for | Install | Verify |
 |---|---|---|---|
 | **Docker** + Compose v2 | Runs the local test network | <https://docs.docker.com/get-docker/> | `docker compose version` and `docker ps` (must not error) |
 | **Git** | Downloads the network scripts | your OS package manager | `git --version` |
 | **curl** + **jq** | Used by the helper script | `sudo apt install jq` / `brew install jq` | `jq --version` |
+| **Rust** (rustup) | Builds the app. It picks the right Rust version by itself | <https://rustup.rs> | `rustup --version` |
+| **Node.js** 22.23.4 | Builds the app's screens | <https://nodejs.org/en/download> | `node --version` |
+
+The app also needs system libraries:
+
+- **macOS:** `xcode-select --install`
+- **Linux (Ubuntu/Debian):**
+
+  ```bash
+  sudo apt update && sudo apt install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+    pkg-config libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libudev-dev \
+    libusb-1.0-0-dev
+  ```
 
 **Two notes:**
 
@@ -61,8 +71,6 @@ its **Verify** line; if it prints a version, you're good.
   over SSH — if you can open <https://github.com/alpenlabs/asm> while logged in, you're set.
   (Set up SSH if needed: <https://docs.github.com/en/authentication/connecting-to-github-with-ssh>.)
 
-> Note: you do **not** need Rust, Node, or any build tools — the app is downloaded ready to run.
-
 ---
 
 ## 2. Start the local test network
@@ -72,7 +80,7 @@ starts them all. First, download the scripts (the `asm` component comes along vi
 `--recurse-submodules`):
 
 ```bash
-git clone --branch main --recurse-submodules https://github.com/alpenlabs/alpen-multisig.git
+git clone --branch asm-local-first --recurse-submodules https://github.com/alpenlabs/alpen-multisig.git
 cd alpen-multisig
 ```
 
@@ -88,7 +96,8 @@ where services show `✅ healthy` or `✅ running`. When it finishes, the servic
 the background and you get your terminal back.
 
 > Run every command in this guide from this `alpen-multisig` folder.
-> Want a clean slate later? `./scripts/local-stack.sh --clean` wipes the test data and starts fresh.
+> Did you run the test network before? Start it with `./scripts/local-stack.sh --clean` instead. It
+> wipes the old test data and starts fresh.
 
 ---
 
@@ -116,56 +125,29 @@ little while on first boot.
 
 ---
 
-## 4. Download and open the app
+## 4. Build and open the app
 
-Go to the releases page and open the **latest** release:
+> **⚠️ Never use this build with real funds.** It is a debug build, which offers signing with a seed
+> phrase (the **Mnemonic** option). Released apps hide that option.
 
-**<https://github.com/alpenlabs/alpen-multisig/releases/latest>**
+Use the app and the test network from the same branch. An app from the releases page does not work
+with this test network.
 
-Under **Assets**, download the file for your system, then open it:
+Build the app. **The first build can take a while — that's normal.**
 
-| Your system | Download | Open it |
-|---|---|---|
-| **Linux (AppImage)** | `Strata.Multisig_*_amd64.AppImage` (ARM: `_aarch64.AppImage`) | `chmod +x Strata.Multisig_*_amd64.AppImage` then `./Strata.Multisig_*_amd64.AppImage` |
-| **Linux (Ubuntu/Debian)** | `Strata.Multisig_*_amd64.deb` (ARM: `_arm64.deb`) | `sudo apt install ./Strata.Multisig_*_amd64.deb`, then launch **Strata Multisig** from your apps menu |
-| **Linux (Fedora/RHEL)** | `Strata.Multisig-*.x86_64.rpm` (ARM: `.aarch64.rpm`) | `sudo dnf install ./Strata.Multisig-*.x86_64.rpm`, then launch **Strata Multisig** |
-| **macOS (Apple Silicon)** | `Strata.Multisig_*_aarch64.dmg` | Open the `.dmg`, drag the app to **Applications**, then open it. First time: right‑click the app → **Open** to get past the security prompt. |
+```bash
+npm ci
+npm run tauri --workspace desktop-app -- build --debug --no-bundle
+```
 
-**What you should see:** the app opens on the welcome / connect screen. It already points at the
-local test network you started — no configuration needed.
+Then start it:
 
-> **Optional but recommended:** verify the download is authentic before running it. The release
-> includes `SHA256SUMS` and, when configured, a detached signature — see [Verifying a Release](./verifying-releases.md).
->
-> If the app ever can't reach the network, click the gear on the header's network indicator before sign-in to open **Node connection**. Confirm
-> the connection mode is **Local node** (the default).
+```bash
+./target/debug/desktop-app
+```
 
-> **⚠️ Important — this walkthrough needs Mnemonic mode.** The **Mnemonic** option on the connect
-> screen is a **development-only** feature. It is **hidden** when you open the app the normal way
-> (apps menu, Finder, file manager, double‑click). It only appears when the app is started **from a
-> terminal** with `ALLOW_DEV_MNEMONIC_SIGNING=1` set. If you don't see a **Mnemonic** tab on the
-> connect screen, close the app and relaunch it with the command for your system:
->
-> **Linux (AppImage):**
->
-> ```bash
-> ALLOW_DEV_MNEMONIC_SIGNING=1 ./Strata.Multisig_*_amd64.AppImage
-> ```
->
-> **Linux (`.deb` / `.rpm` install):**
->
-> ```bash
-> ALLOW_DEV_MNEMONIC_SIGNING=1 desktop-app
-> ```
->
-> **macOS:**
->
-> ```bash
-> ALLOW_DEV_MNEMONIC_SIGNING=1 "/Applications/Strata Multisig.app/Contents/MacOS/desktop-app"
-> ```
->
-> Never set this flag on a machine that handles real funds — it exposes seed‑phrase signing, which
-> is intended only for local testing.
+**What you should see:** the app opens on the connect screen. The terminal stays busy while the app
+runs. Use a **second terminal**, in the same folder, for the other commands in this guide.
 
 ### Check the connection
 
@@ -192,7 +174,7 @@ Orchestrator (http://127.0.0.1:3000/api/v1): connected
 
 You'll act as **two signers** in turn, using two built‑in test seed phrases that the local network
 already recognizes as administrators. This action needs **2 signatures**, so you sign once as each,
-then broadcast.
+then send.
 
 > **Copy these exactly** — they differ only in the **last word**:
 >
@@ -203,13 +185,12 @@ then broadcast.
 
 ### Step 1 — Connect as Signer 1
 
-1. On the connect screen, choose the seed‑phrase option (labeled **"Mnemonic" / words**) and paste
-   **Signer 1**'s phrase. Don't see that option? The app wasn't started from a terminal with
-   `ALLOW_DEV_MNEMONIC_SIGNING=1` — see the note at the end of [section 4](#4-download-and-open-the-app).
-2. Confirm to connect.
+1. On the connect screen, click **Mnemonic** and replace the words in the text box with
+   **Signer 1**'s phrase.
+2. Click **Connect with mnemonic**.
 3. On **Select multisig**, wait until **Strata Administrator** shows an **Available** badge (the
-   app is checking your signer on‑chain — a few seconds). Select it and click **Continue**.
-4. On **Authenticate session**, click the authenticate button.
+   app is checking your signer on‑chain — a few seconds). Select it and click **Select ->**.
+4. On **Authenticate session**, click **Authenticate with Software Wallet**.
 
 **You should see:** the **Proposals** screen (empty on a fresh start).
 
@@ -217,8 +198,7 @@ then broadcast.
 
 1. Click **Create proposal**.
 2. Choose the **Signer update** card.
-3. Enter a **title** (e.g. `Smoke test`).
-4. Paste this test Admin ID and click **Add** — it should appear in the list:
+3. Paste this test Admin ID and click **+ Add** — it should appear in the list:
 
    ```
    bcrt1q86edcefehpvevtaaqm8acjtxkakj04nska9c5y
@@ -226,52 +206,93 @@ then broadcast.
 
    The form takes an Admin ID (a P2WPKH address), not a public key.
 
-5. Click **Preview and Create**, then on the review screen click **Sign and Create Proposal**.
+4. Click **Preview and Create**, then on the review screen click **Sign and Create Proposal**.
 
-**You should see:** **Signature collected**. Click **Continue →** to return to the proposals screen. The proposal now has **1 of 2** signatures.
+**You should see:** **Signature collected**. Click **Continue →** to return to the proposals screen.
+It lists **Proposal #1 - Signer update** with **1 / 2 signed**.
 
 ### Step 3 — Sign as Signer 2
 
-1. **Disconnect** (control in the screen header).
-2. Repeat **Step 1**, but paste **Signer 2**'s phrase.
-3. Open the pending proposal, click **Sign**, then click **Sign with Software Wallet**.
+The app keeps proposals in memory only. Restarting it shows that Signer 2 really gets the proposal
+from the orchestrator, as on a second computer.
 
-**You should see:** the **Quorum reached** dialog offers **Broadcast now** and **Later**. Choose **Later** to return to the dashboard, where the approved proposal has a **Send** button.
+1. Wait one minute, so the app can upload the proposal. If a red message appears, wait until it is
+   gone. The app tries again every 15 seconds.
+2. Quit the app, then start it again with `./target/debug/desktop-app`.
+3. Repeat **Step 1**, but paste **Signer 2**'s phrase.
+
+   **You should see:** the proposal from Step 2 within about 15 seconds.
+4. On the proposal, click **Sign**, then click **Sign with Software Wallet**.
+
+**You should see:** the **Quorum reached** dialog offers **Broadcast now** and **Later**. Choose
+**Later** to return to the proposals screen, where the proposal now has a **Send** button.
 
 ### Step 4 — Send it
 
-Sending needs a tiny amount of test coins for fees. You'll fund the wallet, then send.
+Sending needs a tiny amount of test coins for fees. Fund the wallet first: with an empty wallet,
+the **Send proposal** screen shows **Insufficient funds** and no **Confirm & Send** button.
 
 > **Prefer buttons over the terminal?** Open **`faucet-ui/index.html`** (double‑click it, or
-> open the file in your browser) for a small page with **Send BTC** and **Mine Blocks** buttons —
+> open the file in your browser) for a small page with **Send BTC** and **Mine** buttons —
 > it does the same as the `--fund` and `--mine` commands below, and also lists the test seed
 > phrases and their roles. Keep the local network running while you use it.
+> **Mine** starts with 5 blocks filled in: enter the number from the step before you click it.
 
-1. Click **Send**. The **Send proposal** screen opens. Under **Funding Source**, it shows the
-   **Admin wallet** address (`bcrt1...`). Use the copy button beside it.
-2. In a **second terminal** (keep the app running), give that address test coins — replace
-   `<ADDRESS>`:
+1. At the top of the app, click the button that starts with **Session ·**. The **Admin Wallet** panel
+   opens.
+2. Under **Receive address**, copy the address (`bcrt1...`).
+3. In the second terminal, give that address test coins — replace `<ADDRESS>`:
 
    ```bash
    ./scripts/local-stack.sh --fund <ADDRESS> 1
    ```
 
    Expected: it prints `TXID:`, `Block:`, and `Done.`
-3. Back in the app, open the **wallet panel**, click **Refresh**, wait for it to finish, and close the
-   panel.
-4. The **Confirm & Send** button becomes enabled — click it.
-5. A progress view shows **Commit → Reveal → Sent**. Commit and reveal are sent together. When the last step shows **Awaiting block**, mine a block in your second terminal:
+4. Back in the panel, click **Refresh**. Wait until the balance is no longer 0, then close the panel.
+5. On the proposal, click **Send**. The **Send proposal** screen opens.
+6. Click **Confirm & Send**. No device prompt appears, because you sign with a seed phrase.
+
+**You should see:** a **Sent** box with a **Commit TXID** and a **Reveal TXID**.
+
+### Step 5 — Mine until it is enacted
+
+> **⚠️ Two rules for this step**
+>
+> - Do **not** click **Send** again. The button stays on the proposal until you mine a block.
+> - Keep the app open and mine exactly as described. If the app misses the block that enacts the
+>   proposal, it shows **Outcome unknown** instead of **Enacted**.
+
+The network takes 30 blocks to enact this proposal. After each command, the app needs up to 15
+seconds to update.
+
+1. In the app, click **Back to proposals**.
+2. In the second terminal, mine the block that confirms the proposal:
 
    ```bash
    ./scripts/local-stack.sh --mine 1
    ```
 
-**✅ Done looks like:** the progress reaches a completion heading such as **Reveal confirmed** /
-**Proposal enacted**, with a done banner. That's a full end‑to‑end success — your governance action
-was committed and revealed on your local network.
+   **You should see:** the proposal changes to **Awaiting enactment** and shows
+   **Activation in block … · current block …**. The two numbers are 30 apart.
+3. Mine up to one block before activation:
 
-> No device prompt appears because you signed with seed phrases, not a hardware wallet — that's
-> expected. To try a hardware signer, see the
+   ```bash
+   ./scripts/local-stack.sh --mine 29
+   ```
+
+   **Wait until** the two numbers in the app are 1 apart.
+4. Mine the block that enacts the proposal:
+
+   ```bash
+   ./scripts/local-stack.sh --mine 1
+   ```
+
+5. Wait until the proposal disappears from **In progress**, then click **Past**.
+
+**✅ Done looks like:** the proposal is listed under **Past** and shows **Enacted**.
+That's a full end‑to‑end success — your governance action took effect on your local network.
+
+> To try a hardware signer, see the
 > [Hardware Wallet Compatibility Matrix](./hardware-wallet-matrix.md).
 
 ---
@@ -280,7 +301,9 @@ was committed and revealed on your local network.
 
 1. Close the app window.
 2. Stop the services: `./scripts/local-stack.sh --stop`
-3. (Optional) full reset, wiping test data: `./scripts/local-stack.sh --clean`
+
+To start over with a fresh network later, run `./scripts/local-stack.sh --clean`. It wipes the test
+data and starts the services again.
 
 ---
 
@@ -293,26 +316,17 @@ was committed and revealed on your local network.
 | `asm submodule not populated` / `MISSING` | Run `git submodule update --init asm`. If it's a permission error, set up GitHub SSH access. |
 | **"port already in use"** on startup | Something else uses a needed port (`18443`, `60401`, `8080`, `3000`, `3001`). Find it with `lsof -i :3000` (swap the port) and stop it — or clear a previous run with `./scripts/local-stack.sh --stop`. |
 | A service shows `🔄 starting` or `❌` | Wait a minute and re‑run `--status`. Still failing? View logs: `docker compose -f staging/docker-compose.local.yml logs <service>` (e.g. `asm`). |
-| AppImage won't start (Linux) | Make it executable: `chmod +x Strata.Multisig_*_amd64.AppImage`, then run `./Strata.Multisig_*_amd64.AppImage`. |
-| **Mnemonic** option missing on the connect screen | The app was launched from the apps menu / file manager. Close it and relaunch from a terminal with `ALLOW_DEV_MNEMONIC_SIGNING=1` (commands at the end of [section 4](#4-download-and-open-the-app)). |
-| macOS: *"app can't be opened"* | Right‑click the app → **Open** the first time to get past the security prompt. |
+| **Mnemonic** option missing on the connect screen | You opened a released app. Start the one you built: `./target/debug/desktop-app` ([section 4](#4-build-and-open-the-app)). |
 | **Strata Administrator** never turns **Available** at login | The network needs a block: `./scripts/local-stack.sh --mine 1`, then retry the login. |
-| Wallet balance stays **0** after funding | `--fund` already mines a block. Click **Refresh** in the wallet panel and wait for the balance. |
-| **Confirm & Send** stays disabled | Make sure you funded the address shown on screen, then **Refresh** in the wallet panel and wait for it to finish. |
-| Sending seems **stuck** on Commit or Reveal | After the pair is sent, mine a block to confirm the reveal: `./scripts/local-stack.sh --mine 1` (repeat). |
+| Wallet balance stays **0** after funding | `--fund` already mines a block. Click **Refresh** in the Admin Wallet panel and wait for the balance. |
+| **Send proposal** shows **Insufficient funds** | The connected signer's wallet is empty. Fund it as in [Step 4](#step-4--send-it). Each signer has their own wallet. |
+| **Confirm & Send** stays disabled | Click **Refresh** in the Admin Wallet panel and wait for it to finish. |
+| The proposal does not change after sending | Mine a block with `./scripts/local-stack.sh --mine 1` and wait 15 seconds. Do not send it again. |
+| The proposal shows **Outcome unknown** | The app was closed, or several blocks were mined at once around activation. The proposal may still be enacted. To repeat the test, quit the app, run `./scripts/local-stack.sh --clean` and start at [section 5](#5-run-the-smoke-test). |
+| Signer 2 does not see the proposal | The app was closed before it uploaded the proposal. Create it again as Signer 1 and wait one minute before you quit. |
 | App can't reach the network | Before sign-in, open **Node connection** with the header gear, select **Local node**, make sure **Orchestrator URL** is empty, and save. Re‑check the stack with `./scripts/local-stack.sh --status`. |
 | Ledger: **"The Bitcoin app is open, but this network … needs the Bitcoin Test app"** | Local runs on a test network, so a Ledger must use the **Bitcoin Test** app (2.1.0 or later), not the Bitcoin app. Install it from Ledger Live after enabling **Settings → Experimental features → Developer mode**, open it on the device, and connect again. The Bitcoin app is for mainnet only. |
-| App won't open (Linux) — missing system library error | The app needs the WebKit/GTK system libraries. Install them (see below) and try again. |
-
-**App won't open on Linux (missing system libraries):** if the app fails to start with an error
-about a missing `libwebkit2gtk` (or similar) library, install the system dependencies and retry:
-
-```bash
-sudo apt update && sudo apt install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
-  libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
-```
-
-On **macOS**, if the app won't open due to missing developer tools, run `xcode-select --install`.
+| The app does not build or open, with an error about a missing library such as `libwebkit2gtk` | Install the system libraries from [section 1](#1-install-the-tools-once) and try again. |
 
 **Still stuck?** Open an issue at <https://github.com/alpenlabs/alpen-multisig/issues>.
 
@@ -320,11 +334,8 @@ On **macOS**, if the app won't open due to missing developer tools, run `xcode-s
 
 ## 8. Quick reference
 
-**Get the app:** <https://github.com/alpenlabs/alpen-multisig/releases/latest> (download the
-asset for your system).
-
-**Enable the Mnemonic option (development only):** launch the app from a terminal with
-`ALLOW_DEV_MNEMONIC_SIGNING=1` — see [section 4](#4-download-and-open-the-app).
+**Start the app:** `./target/debug/desktop-app` (build it first — see
+[section 4](#4-build-and-open-the-app)).
 
 **Test seed phrases (local network only):**
 
@@ -346,10 +357,10 @@ bcrt1q86edcefehpvevtaaqm8acjtxkakj04nska9c5y
 | Mine 1 block | `./scripts/local-stack.sh --mine 1` |
 | Fund an address | `./scripts/local-stack.sh --fund <ADDRESS> 1` |
 | Stop everything | `./scripts/local-stack.sh --stop` |
-| Clean reset | `./scripts/local-stack.sh --clean` |
+| Wipe the test data and start again | `./scripts/local-stack.sh --clean` |
 
 > **Tip:** instead of the `--fund` and `--mine` commands, you can open **`faucet-ui/index.html`**
-> in your browser for clickable **Send BTC** and **Mine Blocks** buttons (it also lists the test
+> in your browser for clickable **Send BTC** and **Mine** buttons (it also lists the test
 > seed phrases and roles).
 
 ---

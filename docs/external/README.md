@@ -17,7 +17,7 @@ This directory contains client-facing deliverables for the Strata Multisig appli
 | Document | Description | PRD Reference |
 |----------|-------------|---------------|
 | [Setup Guide](./setup-guide.md) | Installation, first-run setup, and configuration | PRD §1.4 |
-| [Local Dev Smoke Test Guide](./local-dev-smoke-test-guide.md) | Beginner-friendly, end-to-end walkthrough to run the release build and complete a governance action on a local regtest network | PRD §1.4 |
+| [Local Dev Smoke Test Guide](./local-dev-smoke-test-guide.md) | Beginner-friendly, end-to-end walkthrough to build the app and complete a governance action on a local regtest network | PRD §1.4 |
 | [Admin Block Payout guide](../payout-admin/guide.md) | Verify a false-claim report and sign a block payouts transaction with Ledger on regtest | PRD 05/06/07 |
 | [Hardware Wallet Compatibility Matrix](./hardware-wallet-matrix.md) | Supported devices and requirements | PRD §3.2 |
 | [Verifying What You Sign](./verifying-what-you-sign.md) | What each hardware signer displays, the canonical message format, and how to check the SHA-256 yourself | — |
