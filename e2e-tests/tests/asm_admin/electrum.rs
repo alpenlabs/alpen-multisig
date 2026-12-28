@@ -28,6 +28,32 @@ pub struct Broadcast {
     pub error: Option<String>,
 }
 
+// The node opens a connection per request. Without this cache a test run uses up the
+// local ports. No flow replaces a block.
+struct Chain {
+    client: Arc<Client>,
+    blocks: tokio::sync::Mutex<HashMap<u64, Arc<Block>>>,
+}
+
+impl Chain {
+    async fn block(&self, height: u64) -> anyhow::Result<Arc<Block>> {
+        let mut blocks = self.blocks.lock().await;
+
+        if let Some(block) = blocks.get(&height) {
+            return Ok(block.clone());
+        }
+
+        let block = Arc::new(self.client.get_block_at(height).await?);
+        blocks.insert(height, block.clone());
+
+        Ok(block)
+    }
+
+    async fn header(&self, height: u64) -> anyhow::Result<String> {
+        Ok(serialize_hex(&self.block(height).await?.header))
+    }
+}
+
 pub async fn start(
     client: Arc<Client>,
     genesis: u64,
@@ -42,16 +68,20 @@ pub async fn start(
         .into_iter()
         .collect();
     let filler = Arc::new(filler);
+    let chain = Arc::new(Chain {
+        client,
+        blocks: Default::default(),
+    });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
 
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
-            let client = client.clone();
+            let chain = chain.clone();
             let sender = sender.clone();
             let filler = filler.clone();
             tokio::spawn(async move {
-                serve(socket, &client, genesis, &filler, &sender)
+                serve(socket, &chain, genesis, &filler, &sender)
                     .await
                     .unwrap();
             });
@@ -63,11 +93,12 @@ pub async fn start(
 
 async fn serve(
     mut socket: TcpStream,
-    client: &Client,
+    chain: &Chain,
     genesis: u64,
     filler: &HashSet<Txid>,
     sender: &mpsc::UnboundedSender<Broadcast>,
 ) -> anyhow::Result<()> {
+    let client = &chain.client;
     socket.set_nodelay(true)?;
     let (reader, mut writer) = socket.split();
     let mut lines = BufReader::new(reader).lines();
@@ -81,12 +112,10 @@ async fn serve(
         let result = match request["method"].as_str().unwrap() {
             "server.version" => json!(["regtest", "1.4"]),
             "blockchain.headers.subscribe" => {
-                json!({"height":tip, "hex":serialize_hex(&client.get_block_header_at(tip).await?)})
+                json!({"height":tip, "hex":chain.header(tip).await?})
             }
             "blockchain.block.header" => {
-                json!(serialize_hex(
-                    &client.get_block_header_at(first.as_u64().unwrap()).await?
-                ))
+                json!(chain.header(first.as_u64().unwrap()).await?)
             }
             "blockchain.block.headers" => {
                 let start = first.as_u64().unwrap();
@@ -94,14 +123,14 @@ async fn serve(
                 let mut headers = String::new();
 
                 for height in start..start + count {
-                    headers.push_str(&serialize_hex(&client.get_block_header_at(height).await?));
+                    headers.push_str(&chain.header(height).await?);
                 }
 
                 json!({"count":count, "hex":headers, "max":count})
             }
             "blockchain.scripthash.get_history" => {
                 if history.is_none() {
-                    history = Some(script_history(client, genesis, tip, filler).await?);
+                    history = Some(script_history(chain, genesis, tip, filler).await?);
                 }
 
                 json!(history
@@ -119,7 +148,7 @@ async fn serve(
             }
             "blockchain.transaction.get_merkle" => {
                 let height = params[1].as_u64().unwrap();
-                let block = client.get_block_at(height).await?;
+                let block = chain.block(height).await?;
                 proof(&block, height, first.as_str().unwrap().parse()?)
             }
             "blockchain.transaction.broadcast" => {
@@ -153,11 +182,12 @@ async fn serve(
 }
 
 async fn script_history(
-    client: &Client,
+    chain: &Chain,
     genesis: u64,
     tip: u64,
     filler: &HashSet<Txid>,
 ) -> anyhow::Result<HashMap<String, Vec<Value>>> {
+    let client = &chain.client;
     let mut history = HashMap::<String, Vec<Value>>::new();
     let mut outputs = HashMap::new();
     let mut index = |transaction: Transaction, height: i64| -> anyhow::Result<()> {
@@ -190,7 +220,7 @@ async fn script_history(
 
     // Only the harness miner owned coins at genesis.
     for height in genesis + 1..=tip {
-        for transaction in client.get_block_at(height).await?.txdata {
+        for transaction in chain.block(height).await?.txdata.iter().cloned() {
             index(transaction, height.try_into()?)?;
         }
     }
