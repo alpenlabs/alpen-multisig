@@ -19,7 +19,7 @@ type Props = {
 	walletVendor: WalletVendor
 	onBackToAuthority: () => void
 	onAuthenticate: () => void
-	onManualProposal: () => void
+	onWorkOffline: () => void
 }
 
 export function AuthenticateSessionPhase({
@@ -33,7 +33,7 @@ export function AuthenticateSessionPhase({
 	walletVendor,
 	onBackToAuthority,
 	onAuthenticate,
-	onManualProposal,
+	onWorkOffline,
 }: Props) {
 	const deviceDisplay = useDeviceMessageDisplay(walletVendor, signingStep?.challengeMessage ?? null)
 	const authenticateButtonClassName = isAuthenticating
@@ -145,9 +145,9 @@ export function AuthenticateSessionPhase({
 				<button
 					type="button"
 					className="text-label text-[#9ca3af] transition hover:text-[#6b7280]"
-					onClick={onManualProposal}
+					onClick={onWorkOffline}
 				>
-					Enter proposal manually (offline)
+					Work offline
 				</button>
 			</div>
 		</div>

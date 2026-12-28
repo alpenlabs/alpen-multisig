@@ -1,3 +1,5 @@
+> **Outdated** — ASM send commands, coordinator claims and progress reports. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Admin Wallet Regtest Commit Funding (US-H7)
 
 > **⚠️ Superseded in part by Phase 3.6** ([`admin-wallet-commit-funding-only.md`](./admin-wallet-commit-funding-only.md)).

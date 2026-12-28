@@ -4,7 +4,6 @@ import type { BumpFeeState } from '@/domain/admin-wallet/hooks/use-bump-fee'
 import { isValidBumpRate } from '@/domain/admin-wallet/model/bump-fee-rate'
 import { formatAdminWalletError } from '@/domain/admin-wallet/model/format-admin-wallet-error'
 import { truncTxid } from '@/domain/admin-wallet/model/trunc-txid'
-import type { BumpMethodDto } from '@/domain/admin-wallet/model/types'
 import {
 	FEE_RATE_STEP_SAT_PER_KVB,
 	feeSats,
@@ -12,26 +11,8 @@ import {
 	parseSatPerVb,
 } from '@/domain/fee-selection/model/fee-rate'
 
-/**
- * Size of the common CPFP child: one P2TR input (the reveal's change) and one P2TR
- * output. The backend no longer carries this as a constant — it sizes the child from the
- * wallet descriptor — but the figure is the same whenever the anchor funds the child on
- * its own, which is the ordinary case.
- *
- * When the anchor cannot cover fee and output the backend pulls in another coin, and the
- * real child is a full input larger (#431). The estimate below is then low, and the
- * confirmed result reports the true figure. Treated as an estimate on purpose: the exact
- * number depends on a coin selection the UI does not run.
- */
-const CPFP_CHILD_VSIZE_EST_VBYTES = 111
-
 export type BumpFeeFormProps = {
-	/** 'rbf' replaces the tx; 'cpfp' broadcasts a child that accelerates the package. */
-	method: BumpMethodDto
-	/** Display label of the rate being bumped (package rate for CPFP), e.g. "1.0 sat/vB". */
 	currentFeeRateLabel: string
-	/** Fee already paid (package fee for CPFP) — drives the CPFP child-fee estimate. */
-	currentFeeSats: number | null
 	minBumpSatPerKvb: number
 	suggestedSatPerKvb: number
 	maxSatPerKvb: number
@@ -43,21 +24,8 @@ export type BumpFeeFormProps = {
 	onClose(): void
 }
 
-function estimatedCostSats(
-	method: BumpMethodDto,
-	satPerKvb: number,
-	vsizeVbytes: number,
-	currentFeeSats: number | null,
-): number | null {
-	if (method === 'rbf') return feeSats(satPerKvb, vsizeVbytes)
-	if (currentFeeSats === null) return null
-	return Math.max(0, feeSats(satPerKvb, vsizeVbytes + CPFP_CHILD_VSIZE_EST_VBYTES) - currentFeeSats)
-}
-
 export function BumpFeeForm({
-	method,
 	currentFeeRateLabel,
-	currentFeeSats,
 	minBumpSatPerKvb,
 	suggestedSatPerKvb,
 	maxSatPerKvb,
@@ -75,14 +43,7 @@ export function BumpFeeForm({
 				className="mb-2 rounded-xl border border-[#a7f3d0] bg-[#ecfdf5] px-3 py-2.5"
 				data-testid="e2e-wallet-bump-success"
 			>
-				<p className="m-0 text-label font-medium text-[#047857]">
-					{state.result.method === 'cpfp' ? 'Acceleration sent (CPFP child)' : 'Replacement sent'}
-				</p>
-				{state.result.method === 'cpfp' && (
-					<p className="m-0 mt-0.5 text-mono-sm text-[#065f46]">
-						A child transaction now pays for the whole package — the commit and reveal stay untouched.
-					</p>
-				)}
+				<p className="m-0 text-label font-medium text-[#047857]">Replacement sent</p>
 				<p
 					className="m-0 mt-1 flex items-center gap-1.5 font-mono text-label text-[#065f46]"
 					title={state.result.newTxid}
@@ -103,18 +64,13 @@ export function BumpFeeForm({
 
 	const parsed = parseSatPerVb(rateInput)
 	const isSubmitting = state.status === 'submitting'
-	// The package already pays so much that no child could raise it further without going
-	// over what a node accepts for one transaction (#431). Worth saying out loud — otherwise
-	// the form is a greyed-out button with no explanation.
 	const hasNoHeadroom = maxSatPerKvb < minBumpSatPerKvb
 	const isRateInRange = isValidBumpRate(parsed, minBumpSatPerKvb, maxSatPerKvb)
 	const canConfirm = !isSubmitting && isRateInRange
 	const isOverMax = parsed !== null && parsed > maxSatPerKvb
 	// Only price a rate that could actually be sent. Quoting the cost of a rejected rate
 	// reads as a promise the form will not keep.
-	const estimatedFee =
-		isRateInRange && parsed !== null ? estimatedCostSats(method, parsed, vsizeVbytes, currentFeeSats) : null
-	const estimateNoun = method === 'cpfp' ? 'child fee' : 'new fee'
+	const estimatedFee = isRateInRange && parsed !== null ? feeSats(parsed, vsizeVbytes) : null
 
 	function handleStep(direction: 1 | -1) {
 		const current = parsed ?? suggestedSatPerKvb
@@ -167,29 +123,21 @@ export function BumpFeeForm({
 				</div>
 			</div>
 
-			{method === 'cpfp' && (
-				<p className="m-0 mt-1.5 text-mono-sm text-[#6b7280]">
-					Accelerates via a child transaction (CPFP) — the new rate applies to the whole commit+reveal package.
-				</p>
-			)}
-
 			{isOverMax && !hasNoHeadroom && (
 				<p className="m-0 mt-1.5 text-label text-danger" data-testid="e2e-wallet-bump-over-max">
-					{method === 'cpfp'
-						? `Above ${formatSatPerVb(maxSatPerKvb)} sat/vB the child transaction would pay more than a node accepts for a single transaction.`
-						: `The highest rate available here is ${formatSatPerVb(maxSatPerKvb)} sat/vB.`}
+					{`The highest rate available here is ${formatSatPerVb(maxSatPerKvb)} sat/vB.`}
 				</p>
 			)}
 
 			{hasNoHeadroom && (
 				<p className="m-0 mt-1.5 text-label text-danger" data-testid="e2e-wallet-bump-no-headroom">
-					This package cannot be accelerated further — the child transaction would pay more than a node accepts.
+					This transaction already pays the maximum rate.
 				</p>
 			)}
 
 			<p className="m-0 mt-1.5 text-mono-sm text-[#9ca3af]">
 				Current {currentFeeRateLabel} · min {formatSatPerVb(minBumpSatPerKvb)} · max {formatSatPerVb(maxSatPerKvb)}
-				{estimatedFee !== null ? ` · ${estimateNoun} ~${estimatedFee.toLocaleString()} sats` : ''}
+				{estimatedFee !== null ? ` · new fee ~${estimatedFee.toLocaleString()} sats` : ''}
 			</p>
 
 			{state.status === 'error' && (
@@ -201,7 +149,7 @@ export function BumpFeeForm({
 			{/* F-011: Lightweight summary before confirming — shows method, target txid, and estimated fee */}
 			<div className="mt-2 rounded-lg border border-[#e5e7eb] bg-white px-2.5 py-1.5">
 				<p className="m-0 text-mono-sm text-[#6b7280]">
-					<span className="font-medium text-[#374151]">{method === 'cpfp' ? 'CPFP' : 'RBF'}</span>
+					<span className="font-medium text-[#374151]">RBF</span>
 					{' · '}
 					<span className="font-mono" title={targetTxid}>
 						tx {truncTxid(targetTxid)}

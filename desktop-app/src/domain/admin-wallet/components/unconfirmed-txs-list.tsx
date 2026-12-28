@@ -4,7 +4,6 @@ import type { UnconfirmedTxView } from '@/domain/admin-wallet/model/view-models'
 import {
 	FALLBACK_MAX_SAT_PER_KVB,
 	FALLBACK_MIN_RELAY_SAT_PER_KVB,
-	effectiveMaxBumpRate,
 	minBumpRateSatPerKvb,
 	suggestedBumpRateSatPerKvb,
 } from '@/domain/admin-wallet/model/bump-fee-rate'
@@ -115,7 +114,6 @@ export function UnconfirmedTxsList({
 						<div className="divide-y divide-[#f3f4f6]" data-testid="e2e-wallet-transactions-list">
 							{rows.map((row) => {
 								const minBump = minBumpRateSatPerKvb(row.currentFeeRateSatPerKvb, minRelaySatPerKvb)
-								const rowMax = effectiveMaxBumpRate(maxSatPerKvb, row.maxBumpRateSatPerKvb)
 								return (
 									<div key={row.txid}>
 										<UnconfirmedTxRow
@@ -124,14 +122,15 @@ export function UnconfirmedTxsList({
 											isBumpOpen={openBumpTxid === row.txid}
 											onToggleBump={() => handleToggleBump(row.txid)}
 										/>
-										{openBumpTxid === row.txid && row.bumpMethod !== null && (
+										{openBumpTxid === row.txid && row.canBump && (
 											<BumpFeeForm
-												method={row.bumpMethod}
 												currentFeeRateLabel={row.feeRateLabel}
-												currentFeeSats={row.currentFeeSats}
 												minBumpSatPerKvb={minBump}
-												suggestedSatPerKvb={Math.min(rowMax, suggestedBumpRateSatPerKvb(fastPresetSatPerKvb, minBump))}
-												maxSatPerKvb={rowMax}
+												suggestedSatPerKvb={Math.min(
+													maxSatPerKvb,
+													suggestedBumpRateSatPerKvb(fastPresetSatPerKvb, minBump),
+												)}
+												maxSatPerKvb={maxSatPerKvb}
 												vsizeVbytes={row.vsizeVbytes}
 												targetTxid={row.txid}
 												state={bumpHook.state}

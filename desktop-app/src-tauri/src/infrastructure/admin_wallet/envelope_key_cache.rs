@@ -11,8 +11,7 @@
 //! preview → broadcast lifecycle. The keypair stays in memory only — never persisted, never
 //! derived from a seed — preserving the ephemeral-key property of
 //! [`super::ephemeral_envelope_key`]. Entries expire after [`ENTRY_TTL`] so an abandoned
-//! preview cannot pin a keypair indefinitely, and are explicitly evicted once the
-//! transactions are signed.
+//! preview cannot pin a keypair indefinitely, and a send consumes the key before signing.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -61,14 +60,14 @@ impl EnvelopeKeyCache {
         entry.keypair
     }
 
-    /// Drops the cached keypair for `payload`. Called once the commit/reveal pair is signed
-    /// so the entry does not linger after it is no longer needed.
-    pub fn evict(&self, payload: &[u8]) {
-        let key = payload_key(payload);
+    /// One confirmation consumes one preview, even if two sends race.
+    pub fn take(&self, payload: &[u8]) -> Option<UntweakedKeypair> {
         self.inner
             .lock()
             .expect("envelope key cache poisoned")
-            .remove(&key);
+            .remove(&payload_key(payload))
+            .filter(|entry| entry.created.elapsed() < ENTRY_TTL)
+            .map(|entry| entry.keypair)
     }
 }
 
@@ -106,7 +105,8 @@ mod tests {
         let cache = EnvelopeKeyCache::default();
         let payload = b"evictable-payload";
         let before = cache.get_or_generate(payload);
-        cache.evict(payload);
+        assert_eq!(cache.take(payload), Some(before));
+        assert!(cache.take(payload).is_none());
         let after = cache.get_or_generate(payload);
         assert_ne!(
             before.secret_key().secret_bytes(),

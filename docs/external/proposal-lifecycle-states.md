@@ -1,3 +1,5 @@
+> **Outdated** — ASM status and send progress. See [ASM admin local database](../specs/asm-admin-local-database.md).
+
 # Proposal lifecycle states
 
 Use these definitions to review governance proposal state changes against expectations.

@@ -54,7 +54,7 @@ console.log('BroadcastDetailsCard: confirm gate delegated to the model OK')
 
 const propsBlock = cardSource.slice(cardSource.indexOf('type Props = {'), cardSource.indexOf('/** bech32'))
 
-for (const prop of ['canSign', 'canSignReason', 'adminWalletInfo', 'lastSyncedAt', 'syncError', 'phase']) {
+for (const prop of ['canSign', 'canSignReason', 'adminWalletInfo', 'lastSyncedAt', 'syncError']) {
 	assert.ok(
 		new RegExp(`\\n\\t${prop}: `).test(propsBlock),
 		`${prop} must stay a required prop — optional (${prop}?:) is how #484 happened`,

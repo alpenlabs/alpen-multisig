@@ -1,3 +1,5 @@
+> **Outdated** — Proposal modules, repositories and handlers. See [ASM admin local database](../../specs/asm-admin-local-database.md).
+
 # ADR-005: Layered Architecture for Backend and Desktop App
 
 **Status:** Implemented

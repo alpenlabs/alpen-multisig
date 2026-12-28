@@ -1,3 +1,5 @@
+> **Outdated** — Coordinator status, send progress and manual signature exchange. See [ASM admin local database](asm-admin-local-database.md).
+
 # Signer safety model (P-051)
 
 **SSOT (security — signer UX):** Pair with [`operations/threat-model.md`](../operations/threat-model.md) for assets, trust boundaries, and top risks. Threat model = what can go wrong; this doc = what the signer must verify. Read both; do not duplicate.

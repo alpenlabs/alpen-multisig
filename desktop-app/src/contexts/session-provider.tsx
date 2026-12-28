@@ -11,7 +11,9 @@ import { walletSessionInit, walletSessionInitWatchOnly } from '@/api/admin-walle
 import { payoutSignOut } from '@/api/payout-admin'
 import { SessionContext, type SigningStepInfo } from '@/contexts/session-context'
 import { initAdminWalletForAdapter } from '@/contexts/session-provider-vendor-branch'
-import { useAuthSession } from '@/hooks/use-auth-session'
+import { AuthRole } from '@/types/auth-role'
+import { tauriCall } from '@/api/tauri-bridge'
+import { assertWalletPubkeyBinding } from '@/domain/sign-proposal/wallet-binding'
 import { useWalletSession } from '@/hooks/use-wallet-session'
 import { formatSessionCountdown } from '@/lib/format-session-countdown'
 
@@ -19,11 +21,13 @@ import { formatSessionCountdown } from '@/lib/format-session-countdown'
 const SESSION_WARNING_MS = 5 * 60_000
 
 export function SessionProvider({ children }: { children: ReactNode }) {
-	const { session, isAuthenticated, isLoading, selectedRole, setSelectedRole, authenticate, logout } = useAuthSession()
+	const [selectedRole, setSelectedRole] = useState(AuthRole.StrataAdministrator)
+	const [openRole, setOpenRole] = useState<AuthRole | null>(null)
+	const [offline, setOffline] = useState(false)
 	const { wallet, setConnectedWallet, clearSession, adapter, selectAdapter } = useWalletSession()
 
 	const [signingStep, setSigningStep] = useState<SigningStepInfo | null>(null)
-	const [isOrchestratorSessionActive, setIsOrchestratorSessionActive] = useState(false)
+
 	const [orchestratorExpiresAtMs, setOrchestratorExpiresAtMs] = useState<number | null>(null)
 
 	/** Wall clock for session countdown; updated every second. */
@@ -34,12 +38,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 	}, [])
 	useEffect(() => {
 		setNowMs(Date.now())
-	}, [session?.expiresAtUnixMs, orchestratorExpiresAtMs])
+	}, [orchestratorExpiresAtMs])
 
-	const activeExpiresAtMs = orchestratorExpiresAtMs ?? session?.expiresAtUnixMs ?? null
+	const markSignedOut = useCallback(() => setOrchestratorExpiresAtMs(null), [])
+	const activeExpiresAtMs = orchestratorExpiresAtMs
 	const remainingMs = Math.max(0, (activeExpiresAtMs ?? 0) - nowMs)
-	const sessionTimeLabel = formatSessionCountdown(activeExpiresAtMs ? remainingMs : null)
-	const sessionWarning = activeExpiresAtMs !== null && remainingMs < SESSION_WARNING_MS
+	const sessionTimeLabel = offline
+		? 'Offline'
+		: openRole && !remainingMs
+			? 'Signed out'
+			: formatSessionCountdown(activeExpiresAtMs ? remainingMs : null)
+	const sessionWarning = 0 < remainingMs && remainingMs < SESSION_WARNING_MS
 
 	const signOrchestratorChallenge = useCallback(async () => {
 		const challengeResult = await orchestratorAuthStart({
@@ -57,6 +66,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 		})
 
 		const signature = await adapter.signSighash(challengeResult.data.challengeMessage)
+		assertWalletPubkeyBinding(wallet?.publicKeyHex ?? '', signature.publicKeyHex)
 		const completeResult = await orchestratorAuthComplete({
 			baseUrl: getOrchestratorBaseUrl(),
 			challengeId: challengeResult.data.challengeId,
@@ -68,29 +78,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 			throw new Error(completeResult.error)
 		}
 
-		setIsOrchestratorSessionActive(true)
-		setOrchestratorExpiresAtMs(completeResult.data.expiresAtUnixMs)
-	}, [adapter, selectedRole])
-
-	const ensureOrchestratorSession = useCallback(async () => {
-		const expectedAuthority = authorityFromRole(selectedRole)
-		const currentSession = await orchestratorAuthGetSession()
-		if (!currentSession.ok) {
-			throw new Error(currentSession.error)
-		}
-		if (currentSession.data !== null) {
-			if (currentSession.data.authority === expectedAuthority) {
-				return
-			}
-			await orchestratorAuthLogout()
-		}
-
-		try {
-			await signOrchestratorChallenge()
-		} finally {
-			setSigningStep(null)
-		}
-	}, [selectedRole, signOrchestratorChallenge])
+		const current = await orchestratorAuthGetSession()
+		if (!current.ok) throw new Error(current.error)
+		if (current.data?.authority !== authorityFromRole(selectedRole)) throw new Error('Sign in again for this role.')
+		setOrchestratorExpiresAtMs(current.data.expiresAtUnixMs)
+	}, [adapter, selectedRole, wallet])
 
 	const extendOrchestratorSession = useCallback(async () => {
 		try {
@@ -101,86 +93,45 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 		}
 	}, [signOrchestratorChallenge])
 
-	/** Normal flow: admin wallet init + orchestrator auth (1 hardware-wallet signature). */
-	const connectOrchestratorSession = useCallback(async () => {
-		try {
-			const adminWalletInit = await initAdminWalletForAdapter(adapter, walletSessionInitWatchOnly, walletSessionInit)
-			if (!adminWalletInit.ok) {
-				throw new Error(
-					adminWalletInit.error ?? 'Admin Wallet session could not be started — reconnect your wallet and try again',
-				)
+	const connectOrchestratorSession = useCallback(
+		async (workOffline = false) => {
+			try {
+				if (!wallet?.publicKeyHex) throw new Error('Connect a signer first.')
+				const initialized = await initAdminWalletForAdapter(adapter, walletSessionInitWatchOnly, walletSessionInit)
+				if (!initialized.ok) throw new Error(initialized.error)
+				if (workOffline) setOrchestratorExpiresAtMs(null)
+				else await signOrchestratorChallenge()
+				setOffline(workOffline)
+				setOpenRole(selectedRole)
+			} finally {
+				setSigningStep(null)
 			}
-			const challengeResult = await orchestratorAuthStart({
-				baseUrl: getOrchestratorBaseUrl(),
-				authority: authorityFromRole(selectedRole),
-			})
-			if (!challengeResult.ok) {
-				throw new Error(challengeResult.error)
-			}
-			setSigningStep({
-				challengeMessage: challengeResult.data.challengeMessage,
-				step: 1,
-				totalSteps: 1,
-			})
-			const signature = await adapter.signSighash(challengeResult.data.challengeMessage)
-			const completeResult = await orchestratorAuthComplete({
-				baseUrl: getOrchestratorBaseUrl(),
-				challengeId: challengeResult.data.challengeId,
-				signerPubkey: signature.publicKeyHex,
-				signatureHex: signature.signatureHex,
-				signatureFormat: signature.signatureFormat,
-			})
-			if (!completeResult.ok) {
-				throw new Error(completeResult.error)
-			}
-			setIsOrchestratorSessionActive(true)
-			setOrchestratorExpiresAtMs(completeResult.data.expiresAtUnixMs)
-		} finally {
-			setSigningStep(null)
-		}
-	}, [adapter, selectedRole])
-
-	/** Manual/offline flow: on-chain membership auth + admin wallet init (1 hardware-wallet signature). */
-	const connectOnChainSession = useCallback(async () => {
-		try {
-			await authenticate((challengeMessage: string) => {
-				setSigningStep({ challengeMessage, step: 1, totalSteps: 1 })
-				return adapter.signSighash(challengeMessage)
-			})
-			const adminWalletInit = await initAdminWalletForAdapter(adapter, walletSessionInitWatchOnly, walletSessionInit)
-			if (!adminWalletInit.ok) {
-				throw new Error(
-					adminWalletInit.error ?? 'Admin Wallet session could not be started — reconnect your wallet and try again',
-				)
-			}
-		} finally {
-			setSigningStep(null)
-		}
-	}, [adapter, authenticate])
+		},
+		[adapter, selectedRole, signOrchestratorChallenge, wallet],
+	)
 
 	const disconnectSession = useCallback(async () => {
-		setIsOrchestratorSessionActive(false)
+		setOpenRole(null)
+		setOffline(false)
 		setOrchestratorExpiresAtMs(null)
 		void (await orchestratorAuthLogout())
 		void (await payoutSignOut())
-		await logout()
+		// Also clears the native Admin Wallet.
+		await tauriCall('auth_logout')
 		clearSession()
-	}, [clearSession, logout])
+	}, [clearSession])
 
 	const value = useMemo(
 		() => ({
+			openRole,
+			offline,
+			markSignedOut,
 			remainingMs,
 			sessionTimeLabel,
 			sessionWarning,
 			connectOrchestratorSession,
-			connectOnChainSession,
 			disconnectSession,
-			ensureOrchestratorSession,
 			extendOrchestratorSession,
-			session,
-			isAuthenticated,
-			isOrchestratorSessionActive,
-			isLoading,
 			selectedRole,
 			setSelectedRole,
 			wallet,
@@ -191,18 +142,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 			signingStep,
 		}),
 		[
+			openRole,
+			offline,
+			markSignedOut,
 			remainingMs,
 			sessionTimeLabel,
 			sessionWarning,
 			connectOrchestratorSession,
-			connectOnChainSession,
 			disconnectSession,
-			ensureOrchestratorSession,
 			extendOrchestratorSession,
-			session,
-			isAuthenticated,
-			isOrchestratorSessionActive,
-			isLoading,
 			selectedRole,
 			setSelectedRole,
 			wallet,

@@ -29,7 +29,7 @@ export const normalizeSignerKey = normalizeAdminId
 const createProposalFormObjectSchema = z.object({
 	actionType: z.enum(CREATE_ACTION_TYPES),
 	seqNo: z.string(),
-	title: z.string().max(512, 'Title must be at most 512 characters'),
+
 	keysToAdd: z.array(keyRowSchema),
 	keysToRemove: z.array(keyRowSchema),
 	threshold: z.string(),
@@ -113,12 +113,11 @@ export function buildCreateProposalFormSchema({
 		} else if (!/^\d+$/.test(seqNoTrim)) {
 			ctx.addIssue({ code: 'custom', path: ['seqNo'], message: 'Must be a non-negative integer' })
 		} else {
-			const seqNo = Number(seqNoTrim)
-			if (!Number.isInteger(seqNo) || seqNo < 0) {
+			if (18446744073709551615n < BigInt(seqNoTrim)) {
 				ctx.addIssue({
 					code: 'custom',
 					path: ['seqNo'],
-					message: 'Sequence number must be a valid non-negative integer',
+					message: 'Sequence number exceeds 18446744073709551615',
 				})
 			}
 		}

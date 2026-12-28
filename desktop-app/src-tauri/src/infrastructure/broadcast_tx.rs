@@ -17,10 +17,11 @@ use strata_crypto::keys::compressed::CompressedPublicKey;
 use strata_l1_envelope_fmt::EnvelopeScriptBuilder;
 use strata_l1_txfmt::{MagicBytes, ParseConfig};
 
-use crate::domain::proposal::ProposalSignature;
 use crate::domain::signer_id::SignerId;
+use crate::domain::{fee_constants::COMMIT_DUST_SATS, fee_rate::FeeRate};
 use crate::infrastructure::admin_wallet::wallet::{device_hrp_network, render_address_with_hrp};
 use crate::infrastructure::hw_wallet::hw_psbt_signer::HwDeviceType;
+pub use asm_admin_core::bundle::SignatureFile;
 
 /// Build the `SignedPayload` envelope bytes to embed in the reveal envelope.
 ///
@@ -30,7 +31,7 @@ use crate::infrastructure::hw_wallet::hw_psbt_signer::HwDeviceType;
 pub fn build_signed_payload_bytes(
     seq_no: u64,
     action_hex: &str,
-    signatures: &[ProposalSignature],
+    signatures: &[SignatureFile],
     canonical_admin_ids: &[String],
     sighash: &[u8; 32],
 ) -> Result<Vec<u8>, String> {
@@ -200,90 +201,114 @@ pub fn device_facing_commit_address(
     render_address_with_hrp(address, hrp_network)
 }
 
-/// Build the fully-signed reveal transaction spending the commit UTXO.
-#[allow(clippy::too_many_arguments)]
-pub fn build_reveal_tx(
-    envelope_keypair: &UntweakedKeypair,
-    reveal_script: &ScriptBuf,
-    taproot_spend_info: &TaprootSpendInfo,
-    commit_tx: &Transaction,
-    commit_address_script: &ScriptBuf,
-    action: &MultisigAction,
-    magic_bytes: MagicBytes,
-    change_spk: ScriptBuf,
-    fee_sats: u64,
-) -> Result<Transaction, String> {
-    let (commit_vout, commit_output) = commit_tx
-        .output
-        .iter()
-        .enumerate()
-        .find(|(_, out)| &out.script_pubkey == commit_address_script)
-        .ok_or_else(|| {
-            "commit tx does not have an output for the expected commit address".to_string()
-        })?;
+/// The outpoint and default Schnorr signature have fixed widths. Fill them in
+/// after funding, so the exact same transaction determines the fee and is signed.
+pub struct Reveal {
+    pub commit_address: Address,
+    transaction: Transaction,
+}
 
-    let commit_txid = commit_tx.compute_txid();
-    let commit_outpoint = OutPoint::new(commit_txid, commit_vout as u32);
+impl Reveal {
+    pub fn new(
+        envelope_keypair: &UntweakedKeypair,
+        payload: &[u8],
+        network: Network,
+        action_hex: &str,
+        magic_bytes: MagicBytes,
+        change_script: ScriptBuf,
+    ) -> Result<Self, String> {
+        let bytes = hex::decode(action_hex).map_err(|error| error.to_string())?;
+        let action = MultisigAction::from_ssz_bytes(&bytes)
+            .map_err(|error| format!("invalid SSZ action: {error:?}"))?;
+        let tag = action.tag();
+        let tag_script = ParseConfig::new(magic_bytes)
+            .encode_script_buf(&tag.as_ref())
+            .map_err(|error| format!("encode_script_buf: {error:?}"))?;
+        let (commit_address, script, spend_info) =
+            derive_commit_address(envelope_keypair, payload, network)?;
+        let control_block = spend_info
+            .control_block(&(script.clone(), LeafVersion::TapScript))
+            .ok_or_else(|| "failed to create control block".to_string())?;
+        let mut witness = Witness::new();
+        witness.push([0; 64]);
+        witness.push(script.as_bytes());
+        witness.push(control_block.serialize());
 
-    let tag = action.tag();
-    let parse_config = ParseConfig::new(magic_bytes);
-    let op_return_script = parse_config
-        .encode_script_buf(&tag.as_ref())
-        .map_err(|e| format!("encode_script_buf: {e:?}"))?;
+        let transaction = Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: vec![TxIn {
+                previous_output: OutPoint::null(),
+                script_sig: ScriptBuf::new(),
+                sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
+                witness,
+            }],
+            output: vec![
+                TxOut {
+                    value: Amount::ZERO,
+                    script_pubkey: tag_script,
+                },
+                TxOut {
+                    value: Amount::from_sat(COMMIT_DUST_SATS),
+                    script_pubkey: change_script,
+                },
+            ],
+        };
 
-    let fee = Amount::from_sat(fee_sats);
+        Ok(Self {
+            commit_address,
+            transaction,
+        })
+    }
 
-    let commit_amount = commit_output.value;
-    let change_amount = commit_amount.checked_sub(fee).unwrap_or(Amount::ZERO);
+    pub fn vbytes(&self) -> u64 {
+        self.transaction.vsize() as u64
+    }
 
-    let mut reveal_tx = Transaction {
-        version: Version::TWO,
-        lock_time: LockTime::ZERO,
-        input: vec![TxIn {
-            previous_output: commit_outpoint,
-            script_sig: ScriptBuf::new(),
-            sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
-            witness: Witness::new(),
-        }],
-        output: vec![
-            TxOut {
-                value: Amount::ZERO,
-                script_pubkey: op_return_script,
-            },
-            TxOut {
-                value: change_amount,
-                script_pubkey: change_spk,
-            },
-        ],
-    };
+    pub fn commit_amount(&self, rate: FeeRate) -> Result<u64, String> {
+        let fee = rate
+            .fee_sats(self.transaction.vsize() as u64)
+            .map_err(|error| error.to_string())?;
 
-    let control_block = taproot_spend_info
-        .control_block(&(reveal_script.clone(), LeafVersion::TapScript))
-        .ok_or_else(|| "failed to create control block".to_string())?;
+        COMMIT_DUST_SATS
+            .checked_add(fee)
+            .ok_or_else(|| "commit amount exceeds the satoshi range".into())
+    }
 
-    let leaf_hash = bitcoin::TapLeafHash::from_script(reveal_script, LeafVersion::TapScript);
+    pub fn sign(
+        mut self,
+        keypair: &UntweakedKeypair,
+        commit: &Transaction,
+    ) -> Result<Transaction, String> {
+        let recipient = self.commit_address.script_pubkey();
+        let (index, output) = commit
+            .output
+            .iter()
+            .enumerate()
+            .find(|(_, output)| output.script_pubkey == recipient)
+            .ok_or_else(|| {
+                "commit tx does not have an output for the expected commit address".to_string()
+            })?;
+        self.transaction.input[0].previous_output =
+            OutPoint::new(commit.compute_txid(), index as u32);
+        let witness = &self.transaction.input[0].witness;
+        let script = bitcoin::Script::from_bytes(&witness[1]);
+        let leaf_hash = bitcoin::TapLeafHash::from_script(script, LeafVersion::TapScript);
+        let sighash = SighashCache::new(&self.transaction)
+            .taproot_script_spend_signature_hash(
+                0,
+                &Prevouts::All(&[output]),
+                leaf_hash,
+                TapSighashType::Default,
+            )
+            .map_err(|error| format!("sighash computation: {error}"))?;
+        let message = Message::from_digest(sighash.to_byte_array());
+        let signature = SECP256K1.sign_schnorr(&message, keypair);
+        self.transaction.input[0].witness =
+            Witness::from_slice(&[signature.as_ref().as_slice(), &witness[1], &witness[2]]);
 
-    let sighash = SighashCache::new(&reveal_tx)
-        .taproot_script_spend_signature_hash(
-            0,
-            &Prevouts::All(&[commit_output]),
-            leaf_hash,
-            TapSighashType::Default,
-        )
-        .map_err(|e| format!("sighash computation: {e}"))?;
-
-    let msg = Message::from_digest_slice(&sighash.to_byte_array())
-        .map_err(|e| format!("sighash to message: {e}"))?;
-
-    let signature = SECP256K1.sign_schnorr(&msg, envelope_keypair);
-
-    let mut witness = Witness::new();
-    witness.push(signature.as_ref());
-    witness.push(reveal_script.as_bytes());
-    witness.push(control_block.serialize());
-    reveal_tx.input[0].witness = witness;
-
-    Ok(reveal_tx)
+        Ok(self.transaction)
+    }
 }
 
 /// Encode a Bitcoin transaction to hex.
@@ -395,9 +420,7 @@ mod build_reveal_tx_tests {
         use crate::domain::action::{Action, MultisigUpdate};
         use crate::domain::authority::Authority;
         use crate::infrastructure::action_codec;
-        use ssz::Decode;
         use std::num::NonZeroU8;
-        use strata_asm_txs_admin::actions::MultisigAction;
         use strata_l1_txfmt::MagicBytes;
 
         let network = Network::Regtest;
@@ -415,33 +438,21 @@ mod build_reveal_tx_tests {
             new_threshold: NonZeroU8::new(2).unwrap(),
         });
         let action_hex = action_codec::encode_hex(&action_domain).unwrap();
-        let action_bytes = hex::decode(&action_hex).unwrap();
-        let action = MultisigAction::from_ssz_bytes(&action_bytes)
-            .expect("valid MultisigAction from action_codec");
 
         // Payload must be >= 126 bytes (EnvelopeScriptBuilder minimum).
         const PAYLOAD: &[u8] = &[0x61u8; 128];
 
-        let (commit_address, reveal_script, taproot_spend_info) =
-            derive_commit_address(&envelope_keypair, PAYLOAD, network).unwrap();
-        let commit_address_script = commit_address.script_pubkey();
-        let commit_tx = build_minimal_commit_tx(commit_address_script.clone());
-
-        let magic_bytes = MagicBytes::new(*b"ALPN");
-        let fee_sats = 500;
-
-        let reveal_tx = build_reveal_tx(
+        let reveal = Reveal::new(
             &envelope_keypair,
-            &reveal_script,
-            &taproot_spend_info,
-            &commit_tx,
-            &commit_address_script,
-            &action,
-            magic_bytes,
+            PAYLOAD,
+            network,
+            &action_hex,
+            MagicBytes::new(*b"ALPN"),
             change_spk.clone(),
-            fee_sats,
         )
-        .expect("build_reveal_tx must succeed");
+        .unwrap();
+        let commit_tx = build_minimal_commit_tx(reveal.commit_address.script_pubkey());
+        let reveal_tx = reveal.sign(&envelope_keypair, &commit_tx).unwrap();
 
         assert_eq!(
             reveal_tx.output[1].script_pubkey, change_spk,
@@ -468,9 +479,7 @@ mod build_reveal_tx_tests {
         use crate::domain::action::{Action, MultisigUpdate};
         use crate::domain::authority::Authority;
         use crate::infrastructure::action_codec;
-        use ssz::Decode;
         use std::num::NonZeroU8;
-        use strata_asm_txs_admin::actions::MultisigAction;
         use strata_l1_txfmt::MagicBytes;
 
         let network = Network::Regtest;
@@ -487,28 +496,19 @@ mod build_reveal_tx_tests {
             new_threshold: NonZeroU8::new(2).unwrap(),
         });
         let action_hex = action_codec::encode_hex(&action_domain).unwrap();
-        let action_bytes = hex::decode(&action_hex).unwrap();
-        let action = MultisigAction::from_ssz_bytes(&action_bytes).unwrap();
 
         const PAYLOAD: &[u8] = &[0x61u8; 128];
-        let (commit_address, reveal_script, taproot_spend_info) =
-            derive_commit_address(&envelope_keypair, PAYLOAD, network).unwrap();
-        let commit_address_script = commit_address.script_pubkey();
-        let commit_tx = build_minimal_commit_tx(commit_address_script.clone());
-        let magic_bytes = MagicBytes::new(*b"ALPN");
-
-        let reveal_tx = build_reveal_tx(
+        let reveal = Reveal::new(
             &envelope_keypair,
-            &reveal_script,
-            &taproot_spend_info,
-            &commit_tx,
-            &commit_address_script,
-            &action,
-            magic_bytes,
-            change_spk,
-            500,
+            PAYLOAD,
+            network,
+            &action_hex,
+            MagicBytes::new(*b"ALPN"),
+            change_spk.clone(),
         )
         .unwrap();
+        let commit_tx = build_minimal_commit_tx(reveal.commit_address.script_pubkey());
+        let reveal_tx = reveal.sign(&envelope_keypair, &commit_tx).unwrap();
 
         for (i, input) in reveal_tx.input.iter().enumerate() {
             assert!(
@@ -523,7 +523,6 @@ mod build_reveal_tx_tests {
 #[cfg(test)]
 mod recovery_id_tests {
     use super::*;
-    use crate::domain::proposal::ProposalSignature;
 
     /// P-033: 65-byte r||s||recid is normalized to BIP-137 recid||r||s before IndexedSignature.
     #[test]
@@ -532,7 +531,7 @@ mod recovery_id_tests {
         let pk = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
         let mut sig_65 = vec![0u8; 65];
         sig_65[64] = 1;
-        let sigs = vec![ProposalSignature {
+        let sigs = vec![SignatureFile {
             signer_pubkey: pk.to_string(),
             signature_hex: hex::encode(&sig_65),
         }];
@@ -571,7 +570,7 @@ mod recovery_id_tests {
             .serialize_compact();
         let mut mnemonic_format = compact.to_vec();
         mnemonic_format.push(recid.to_i32() as u8);
-        let sigs = vec![ProposalSignature {
+        let sigs = vec![SignatureFile {
             signer_pubkey: hex::encode(pubkey.serialize()),
             signature_hex: hex::encode(&mnemonic_format),
         }];

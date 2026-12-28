@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict'
+import { asmAdmin } from './asm-admin'
+import { linkBundles } from '@/hooks/use-asm'
+import type { AsmBundle, AsmOverview } from '@/types/asm-admin'
+
+const maxSequence = '18446744073709551615'
+const authority = 'strata_admin'
+const scope = { authority } as const
+const bundle: AsmBundle = {
+	authority,
+	bundleId: 'parent',
+	seqNo: maxSequence,
+	actionType: 'council_signer_update',
+	actionHex: '0100',
+	title: 'Council rotation',
+	status: 'awaiting_enactment',
+	signedBy: ['02aa'],
+	threshold: 1,
+	createdAtUnixSeconds: 1,
+	expiresAtUnixSeconds: 2,
+	activationHeight: 128,
+	updateIdInQueue: 0,
+	isCancelable: false,
+	cancelBundleId: 'cancel',
+	target: null,
+	ownSends: [
+		{ commitTxid: 'commit', revealTxid: 'reveal' },
+		{
+			commitTxid: 'other',
+			revealTxid: 'second',
+			failure: { code: 'broadcast_failed', message: 'Commit rejected.', commitTxHex: '0100', revealTxHex: '0200' },
+		},
+	],
+}
+const cancel: AsmBundle = {
+	...bundle,
+	bundleId: 'cancel',
+	seqNo: '1',
+	actionType: 'cancel',
+	actionHex: '0001',
+	title: 'Cancel',
+	status: 'pending',
+	target: { updateId: 0, actionHex: bundle.actionHex, queued: true },
+	updateIdInQueue: null,
+	activationHeight: null,
+	cancelBundleId: null,
+}
+const view: AsmOverview = {
+	asmHeight: 123,
+	signers: ['admin'],
+	bundles: [bundle, cancel],
+}
+const sync = {
+	syncError: { code: 'signed_out', message: 'Please sign in' },
+	refused: [],
+}
+const [parent, cancellation] = linkBundles(view.bundles)
+assert.equal(parent.cancelProposal, cancel)
+assert.equal(cancellation.targetProposal, bundle)
+assert.equal(linkBundles([cancel])[0].targetProposal, null)
+assert.equal(linkBundles([cancel, { ...bundle, actionHex: 'ffff' }])[0].targetProposal, null)
+assert.equal(linkBundles([cancel, { ...bundle, updateIdInQueue: 1 }])[0].targetProposal, null)
+
+let response: unknown = view
+let args: unknown
+Object.assign(globalThis, {
+	window: {
+		__TAURI_INTERNALS__: {
+			invoke: async (_command: string, input: unknown) => {
+				args = input
+				return response
+			},
+		},
+	},
+})
+
+assert.deepEqual(await asmAdmin('asm_admin_overview', scope), { ok: true, data: view })
+assert.deepEqual(args, scope)
+response = { ...view, bundles: [{ ...bundle, status: 'new_status' }] }
+assert.equal((await asmAdmin('asm_admin_overview', scope)).ok, false)
+
+response = sync
+const online = { authority, baseUrl: 'http://localhost:3000' } as const
+assert.deepEqual(await asmAdmin('asm_admin_sync', online), { ok: true, data: sync })
+assert.deepEqual(args, online)
+response = view
+assert.equal((await asmAdmin('asm_admin_sync', online)).ok, false)
+
+for (const invalid of ['-1', '1.1', '1e9', '', '18446744073709551616', Number(maxSequence)]) {
+	response = invalid
+	const result = await asmAdmin('asm_admin_next_seq_no', scope)
+	assert.ok(!result.ok && result.errorCode === 'ipc_schema_mismatch')
+}
+
+const text = '{"seqNo":18446744073709551615}\n'
+response = { bundleId: 'parent', leftOut: [{ bundleId: 'parent', signerPubkey: '02bb', reason: 'Not a signer' }] }
+assert.deepEqual(await asmAdmin('asm_admin_import_bundle', { authority, text }), { ok: true, data: response })
+assert.deepEqual(args, { authority, text })
+response = text
+assert.deepEqual(await asmAdmin('asm_admin_export_bundle', { authority, bundleId: 'parent' }), { ok: true, data: text })

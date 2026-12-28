@@ -1,3 +1,5 @@
+> **Outdated** — Proposal broadcast commands and signing path. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Watch-only Admin Wallet (hardware-wallet login)
 
 > Phase 3.8 of the [Admin Wallet implementation plan](./admin-wallet-implementation-plan.md).

@@ -1,3 +1,4 @@
+import { fundingSignerMismatch } from '../model/broadcast-proposal'
 import type { WalletVendor } from '@/wallet/types'
 import { deviceCopy } from '@/lib/device-copy'
 
@@ -17,7 +18,7 @@ function labelFor(kind: 'hardware' | 'mnemonic' | 'none', vendor: WalletVendor):
 }
 
 export function BroadcastFundingSignerBanner({ backendSignerKind, connectVendor }: Props) {
-	const mismatch = (connectVendor === 'ledger' || connectVendor === 'trezor') && backendSignerKind !== 'hardware'
+	const mismatch = fundingSignerMismatch(connectVendor, backendSignerKind)
 
 	return (
 		<div

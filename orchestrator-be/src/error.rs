@@ -27,6 +27,10 @@ impl AppError {
                 status: StatusCode::BAD_REQUEST,
                 error_code: "bad_request",
             },
+            AppError::PayloadTooLarge => ErrorMeta {
+                status: StatusCode::PAYLOAD_TOO_LARGE,
+                error_code: "payload_too_large",
+            },
             AppError::Conflict(_) => ErrorMeta {
                 status: StatusCode::CONFLICT,
                 error_code: "conflict",
@@ -53,6 +57,9 @@ pub enum AppError {
 
     #[error("bad request: {0}")]
     BadRequest(String),
+
+    #[error("payload too large")]
+    PayloadTooLarge,
 
     #[error("conflict: {0}")]
     Conflict(String),

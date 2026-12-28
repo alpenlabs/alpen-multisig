@@ -1,3 +1,5 @@
+> **Outdated** — ASM proposal routes, status and cancellation coverage. See [ASM admin local database](asm-admin-local-database.md).
+
 # Security Council — PRD compliance matrix
 
 **PRD source:** [`06-prd-hardware-signer-and-block-payouts-update.md`](../0-prd/06-prd-hardware-signer-and-block-payouts-update.md) (current snapshot)

@@ -7,30 +7,24 @@
 
 import assert from 'node:assert/strict'
 import { inferProposalTypeLabel } from '../proposal-type-label.ts'
-import type { ActionType, Proposal, ProposalKind } from '../../api/proposals.ts'
-
-function proposal(actionType: ActionType, kind: ProposalKind = 'update', authority = 'security_council') {
-	return { actionType, kind, authority } as Proposal
+import type { AsmActionType, AsmAuthority } from '../../types/asm-admin'
+function proposal(actionType: AsmActionType, authority: AsmAuthority = 'security_council') {
+	return { actionType, authority }
 }
-
 assert.equal(inferProposalTypeLabel(proposal('defcon_3')), 'Defcon 3')
 
 assert.equal(inferProposalTypeLabel(proposal('defcon_1')), 'Defcon 1')
 
-// A cancel is named by what it is, never by the action hex it wraps — the rule the council's
-// cancel of a queued Defcon 3 leans on. The offline route sets `kind` from the decoded
-// actionType, so the `kind === 'cancel'` arm is enough on every path.
-assert.equal(inferProposalTypeLabel(proposal('defcon_3', 'cancel')), 'Cancel')
-
+assert.equal(inferProposalTypeLabel(proposal('cancel')), 'Cancel')
 // The authority still disambiguates a multisig update, and Defcon 3 must not have disturbed it.
-assert.equal(inferProposalTypeLabel(proposal('multisig_update', 'update', 'sequencer_manager')), 'Sequencer update')
-assert.equal(inferProposalTypeLabel(proposal('multisig_update', 'update', 'strata_admin')), 'Signer update')
+assert.equal(inferProposalTypeLabel(proposal('multisig_update', 'sequencer_manager')), 'Sequencer update')
+assert.equal(inferProposalTypeLabel(proposal('multisig_update', 'strata_admin')), 'Signer update')
 
 // A council rotation's proposal authority IS `strata_admin` (the existing `multisig_update` arm
 // above derives its label from that same authority), so passing `strata_admin` explicitly here
 // proves the new label comes from `actionType`, not from a copy of the authority-branching logic.
 assert.equal(
-	inferProposalTypeLabel(proposal('council_signer_update', 'update', 'strata_admin')),
+	inferProposalTypeLabel(proposal('council_signer_update', 'strata_admin')),
 	'Security Council signer update',
 )
 

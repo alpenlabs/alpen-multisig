@@ -5,7 +5,6 @@ export type {
 	SyncStatusDto,
 	SyncProgressDto,
 	KeychainDto,
-	BumpMethodDto,
 	SendInput,
 	SendResultDto,
 	SendEstimateDto,

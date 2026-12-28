@@ -1,7 +1,8 @@
+import { ProposalBundleActions } from '@/domain/proposal-detail/components/proposal-bundle-actions'
 import { useState, type ReactNode } from 'react'
 import { Paginator } from '@/components/paginator'
 import { PendingExpiryCountdown } from '@/components/pending-expiry-countdown'
-import type { Proposal } from '@/api/proposals'
+import type { Proposal } from '@/hooks/use-asm'
 import {
 	AlertTriangleIcon,
 	CheckCircleEmeraldIcon,
@@ -15,16 +16,14 @@ import {
 import { ActivationCountdown } from '@/domain/cancel-proposal/components/activation-countdown'
 import { deriveProposalActions } from '@/domain/proposal-detail/model/derive-proposal-actions'
 import { inferProposalTypeLabel } from '@/lib/proposal-type-label'
-import { lastChangeLabel } from '@/lib/last-change-label'
-import { changedNothingActionIds, harborFrozeDestination } from '@/lib/safe-harbor-redundancy'
-import { buildProposalTitle } from '@/lib/proposal-title'
+import { changedNothingActionIds } from '@/lib/safe-harbor-redundancy'
 import {
 	PROPOSAL_STATUS_STYLE,
 	proposalDisplayStatus,
+	outcomeExplanation,
 	showsActivationCountdown,
 	type DisplayStatus,
 } from '@/lib/proposal-status'
-import { proposalSendState, sendButtonLabel } from '@/lib/proposal-send-state'
 
 const PAGE_SIZE = 10
 
@@ -34,6 +33,7 @@ type Props = {
 	authorityLabel: string
 	/** Rendered above the header, inside the same column. Nothing is reserved when it is absent. */
 	notice?: ReactNode
+	errorNotice?: ReactNode
 	signerPubkey: string | null
 	currentBlockHeight: number | null
 	/**
@@ -46,8 +46,7 @@ type Props = {
 	executedOrCanceled: Proposal[]
 	expiredOrSkipped: Proposal[]
 	isLoading: boolean
-	error: string | null
-	onRetry: () => void
+
 	onRefresh: () => void
 	onCreateProposal: () => void
 	onSignProposal: (actionId: string) => void
@@ -59,6 +58,7 @@ type Props = {
 export function ProposalsDashboard({
 	authorityLabel,
 	notice,
+	errorNotice,
 	signerPubkey,
 	currentBlockHeight,
 	safeHarborActivated,
@@ -67,8 +67,7 @@ export function ProposalsDashboard({
 	executedOrCanceled,
 	expiredOrSkipped,
 	isLoading,
-	error,
-	onRetry,
+
 	onRefresh,
 	onCreateProposal,
 	onSignProposal,
@@ -86,8 +85,6 @@ export function ProposalsDashboard({
 	const changedNothing = changedNothingActionIds(pastProposals)
 	const totalPastPages = Math.ceil(pastProposals.length / PAGE_SIZE)
 	const pagedPastProposals = pastProposals.slice((pastPage - 1) * PAGE_SIZE, pastPage * PAGE_SIZE)
-
-	const isEmpty = !isLoading && !error && activeProposals.length === 0 && pastProposals.length === 0
 
 	const handleTabChange = (tab: Tab) => {
 		setActiveTab(tab)
@@ -108,15 +105,21 @@ export function ProposalsDashboard({
 					</p>
 				</div>
 				<div className="flex shrink-0 items-center gap-2">
-					<button
-						type="button"
-						aria-label="Refresh proposals"
-						disabled={isLoading}
-						className="inline-flex items-center justify-center rounded-lg border border-[#e5e7eb] bg-white p-2 text-[#6b7280] transition hover:border-[#d1d5db] hover:bg-[#f9fafb] active:scale-[0.97] disabled:opacity-50"
-						onClick={onRefresh}
-					>
-						<UndoIcon width={16} height={16} className={isLoading ? 'animate-spin' : ''} />
-					</button>
+					<ProposalBundleActions />
+					<div className="group relative">
+						<button
+							type="button"
+							aria-label="Refresh proposals"
+							disabled={isLoading}
+							className="inline-flex items-center justify-center rounded-lg border border-[#e5e7eb] bg-white p-2 text-[#6b7280] transition hover:border-[#d1d5db] hover:bg-[#f9fafb] active:scale-[0.97] disabled:opacity-50"
+							onClick={onRefresh}
+						>
+							<UndoIcon width={16} height={16} className={isLoading ? 'animate-spin' : ''} />
+						</button>
+						<span className="pointer-events-none absolute bottom-full left-1/2 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md bg-[#111827] px-2 py-1 text-mono-sm text-white opacity-0 transition-opacity group-hover:opacity-100">
+							Refresh proposals
+						</span>
+					</div>
 					<button
 						type="button"
 						data-testid="e2e-dashboard-create-proposal"
@@ -129,25 +132,11 @@ export function ProposalsDashboard({
 				</div>
 			</div>
 
-			{error ? (
-				<div className="rounded-xl border border-danger-border bg-danger-surface px-4 py-3">
-					<p className="m-0 text-body text-danger-deep">{error}</p>
-					<button
-						type="button"
-						className="mt-2 rounded-md border border-danger-deep bg-white px-3 py-1 text-label font-medium text-danger-deep transition hover:bg-danger-surface"
-						onClick={onRetry}
-					>
-						Retry
-					</button>
-				</div>
-			) : null}
-
+			{errorNotice && <div className="mb-6">{errorNotice}</div>}
 			{isLoading ? (
 				<div className="rounded-xl border border-[#e5e7eb] bg-white px-4 py-3 text-body text-[#6b7280]">
 					Loading proposals...
 				</div>
-			) : isEmpty ? (
-				<EmptyState authorityLabel={authorityLabel} onCreateProposal={onCreateProposal} />
 			) : (
 				<>
 					{/* Tabs */}
@@ -337,11 +326,11 @@ function PastTab({
 		<div className="flex flex-col gap-2.5">
 			{proposals.map((proposal) => (
 				<ProposalCard
-					key={proposal.actionId}
+					key={proposal.bundleId}
 					proposal={proposal}
 					signerPubkey={signerPubkey}
 					currentBlockHeight={currentBlockHeight}
-					changedNothing={changedNothing.has(proposal.actionId)}
+					changedNothing={changedNothing.has(proposal.bundleId)}
 					safeHarborActivated={safeHarborActivated}
 					onSignProposal={onSignProposal}
 					onBroadcastProposal={onBroadcastProposal}
@@ -350,26 +339,6 @@ function PastTab({
 				/>
 			))}
 			<Paginator page={page} totalPages={totalPages} onPageChange={onPageChange} />
-		</div>
-	)
-}
-
-function EmptyState({ authorityLabel, onCreateProposal }: { authorityLabel: string; onCreateProposal: () => void }) {
-	return (
-		<div className="rounded-xl border border-[#e5e7eb] bg-white px-6 py-16 text-center">
-			<div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full border border-[#e5e7eb] bg-bg-base text-[#9ca3af]">
-				<FileTextMutedIcon width={22} height={22} className="block" />
-			</div>
-			<p className="m-0 font-display text-display-sm font-normal text-[#0a0a0a]">No proposals for {authorityLabel}</p>
-			<p className="m-0 mt-2 text-body-sm text-[#6b7280]">Create the first proposal to begin collecting signatures.</p>
-			<button
-				type="button"
-				className="mt-5 inline-flex items-center gap-1.5 rounded-lg border border-[#0a0a0a] bg-[#0a0a0a] px-4 py-2 text-body font-medium text-white transition hover:bg-[#2a2a2a]"
-				onClick={onCreateProposal}
-			>
-				<span aria-hidden="true">+</span>
-				Create proposal
-			</button>
 		</div>
 	)
 }
@@ -426,7 +395,7 @@ function ProposalGroup({
 				<div className="flex flex-col gap-2.5">
 					{proposals.map((proposal) => (
 						<ProposalCard
-							key={proposal.actionId}
+							key={proposal.bundleId}
 							proposal={proposal}
 							signerPubkey={signerPubkey}
 							currentBlockHeight={currentBlockHeight}
@@ -470,19 +439,15 @@ function ProposalCard({
 	onCancelProposal: (actionId: string) => void
 }) {
 	const [hovered, setHovered] = useState(false)
-	const requiredSignatures = proposal.requiredSignatures
-	const collectedSignatures = proposal.signatures.length
+	const requiredSignatures = proposal.threshold
+	const collectedSignatures = proposal.signedBy.length
 	const signaturesProgress =
 		requiredSignatures === 0 ? 0 : Math.min((collectedSignatures / requiredSignatures) * 100, 100)
-	const proposalTitle = buildProposalTitle(proposal)
+	const proposalTitle = proposal.title
 	const proposalTypeLabel = inferProposalTypeLabel(proposal)
 	const { hasQuorum, canSign, canBroadcast, canCancel } = deriveProposalActions(proposal, signerPubkey)
-	const sendState = proposalSendState({
-		...proposal,
-		harborFrozeDestination: harborFrozeDestination(proposal, safeHarborActivated),
-	})
-	const lastChange = lastChangeLabel(proposal.updatedAtMs)
-	const awaitingEnactment = sendState.kind === 'confirmed'
+	const explanation = outcomeExplanation(proposal, safeHarborActivated)
+	const awaitingEnactment = proposal.status === 'awaiting_enactment'
 
 	const signButton = canSign ? (
 		<button
@@ -491,7 +456,7 @@ function ProposalCard({
 			className="inline-flex items-center rounded-xl border border-[#111827] bg-[#111827] px-4 py-2 text-body font-medium text-white transition hover:bg-black"
 			onClick={(e) => {
 				e.stopPropagation()
-				onSignProposal(proposal.actionId)
+				onSignProposal(proposal.bundleId)
 			}}
 		>
 			Sign
@@ -512,22 +477,22 @@ function ProposalCard({
 			}}
 			onMouseEnter={() => setHovered(true)}
 			onMouseLeave={() => setHovered(false)}
-			onClick={() => onViewProposal(proposal.actionId)}
+			onClick={() => onViewProposal(proposal.bundleId)}
 		>
 			<div className="flex items-start justify-between gap-3">
 				<div className="min-w-0 flex-1">
 					<p className="m-0 font-display text-heading leading-[1.3] text-[#121212]">{proposalTitle}</p>
 					<p className="m-0 mt-1 text-body-sm text-[#6b7280]">
 						#{proposal.seqNo} · {proposalTypeLabel} · Created{' '}
-						{new Date(proposal.createdAtMs).toLocaleDateString(undefined, {
+						{new Date(proposal.createdAtUnixSeconds * 1000).toLocaleDateString(undefined, {
 							year: 'numeric',
 							month: 'short',
 							day: 'numeric',
 						})}
-						{proposal.kind === 'cancel' && proposal.targetActionId !== null && (
+						{proposal.targetProposal && (
 							<>
 								{' '}
-								· Cancels <span className="font-mono">{proposal.targetActionId.slice(0, 8)}…</span>
+								· Cancels <span className="font-mono">{proposal.targetProposal.bundleId.slice(0, 8)}…</span>
 							</>
 						)}
 					</p>
@@ -558,16 +523,19 @@ function ProposalCard({
 						<AlertTriangleIcon width={13} height={13} className="shrink-0 text-emphasis-soft" />
 						<p className="m-0 flex-1 text-label text-[#6b7280]">
 							<span className="font-semibold text-emphasis-soft">
-								{proposal.cancelProposal.signatures.length} of {proposal.cancelProposal.requiredSignatures}
+								{proposal.cancelProposal.signedBy.length} of {proposal.cancelProposal.threshold}
 							</span>{' '}
-							cancellation signature{proposal.cancelProposal.signatures.length === 1 ? '' : 's'} collected
+							cancellation signature{proposal.cancelProposal.signedBy.length === 1 ? '' : 's'} collected
 						</p>
 					</div>
 				)}
 
-				{proposal.status === 'pending' && (
+				{(proposal.status === 'pending' || proposal.status === 'approved') && (
 					<div className="mt-1.5">
-						<PendingExpiryCountdown createdAtMs={proposal.createdAtMs} expiresAtMs={proposal.expiresAtMs} />
+						<PendingExpiryCountdown
+							createdAtMs={proposal.createdAtUnixSeconds * 1000}
+							expiresAtMs={proposal.expiresAtUnixSeconds * 1000}
+						/>
 					</div>
 				)}
 			</div>
@@ -584,16 +552,10 @@ function ProposalCard({
 
 			{canBroadcast ? (
 				<div className="mt-4 flex items-center justify-between gap-3 border-t border-[#eceff3] pt-3">
-					{sendState.kind === 'failed' ? (
-						<p className="m-0 text-body font-medium text-danger-deep">
-							{sendState.label} — {sendState.detail}
-						</p>
-					) : (
-						<p className="m-0 inline-flex items-center gap-1.5 text-body font-medium text-[#0f9d7a]">
-							<CheckCircleEmeraldIcon width={15} height={15} className="block shrink-0" />
-							Quorum reached — ready to send
-						</p>
-					)}
+					<p className="m-0 inline-flex items-center gap-1.5 text-body font-medium text-[#0f9d7a]">
+						<CheckCircleEmeraldIcon width={15} height={15} className="block shrink-0" />
+						Quorum reached — ready to send
+					</p>
 					<div className="flex shrink-0 items-center gap-2">
 						{signButton}
 						<button
@@ -601,12 +563,12 @@ function ProposalCard({
 							className="inline-flex items-center gap-1.5 rounded-xl border border-[#111827] bg-[#111827] px-4 py-2 text-body font-medium text-white transition hover:bg-black"
 							onClick={(e) => {
 								e.stopPropagation()
-								onBroadcastProposal(proposal.actionId)
+								onBroadcastProposal(proposal.bundleId)
 							}}
 							data-testid="e2e-proposal-broadcast-button"
 						>
 							<SendIcon width={14} height={14} />
-							{sendButtonLabel(sendState)}
+							Send
 						</button>
 					</div>
 				</div>
@@ -614,9 +576,7 @@ function ProposalCard({
 				<div className="mt-4 border-t border-[#eceff3] pt-3">
 					<div className="flex items-start justify-between gap-3">
 						<div>
-							<p className="m-0 text-body font-medium text-[#0f9d7a]">
-								{sendState.kind === 'confirmed' ? sendState.label : ''}
-							</p>
+							<p className="m-0 text-body font-medium text-[#0f9d7a]">Awaiting ASM enactment</p>
 							{/* The tip has to be known as well: this countdown replaces the refresh line, and one
 							    that can only say "activation in block N" tells a signer neither how far away that
 							    is nor what to do next. The detail screen needs no such term — there the countdown
@@ -634,13 +594,13 @@ function ProposalCard({
 								<p className="m-0 mt-1 text-label text-[#6b7280]">Refresh to check whether the ASM has applied it.</p>
 							)}
 						</div>
-						{canCancel && proposal.cancelProposal === null && (
+						{canCancel && (
 							<button
 								type="button"
 								className="shrink-0 rounded-xl border border-danger bg-white px-3 py-1.5 text-body-sm font-medium text-danger transition hover:bg-danger-surface"
 								onClick={(e) => {
 									e.stopPropagation()
-									onCancelProposal(proposal.actionId)
+									onCancelProposal(proposal.bundleId)
 								}}
 							>
 								Cancel
@@ -648,25 +608,10 @@ function ProposalCard({
 						)}
 					</div>
 				</div>
-			) : sendState.kind === 'in-flight' ? (
-				<button
-					type="button"
-					className="mt-4 w-full border-t border-[#eceff3] pt-3 text-left"
-					data-testid="e2e-proposal-inflight-link"
-					onClick={(e) => {
-						e.stopPropagation()
-						onBroadcastProposal(proposal.actionId)
-					}}
-				>
-					<p className="m-0 text-body font-medium text-[#111827]">{sendState.label}</p>
-					<p className="m-0 mt-1 text-label text-[#6b7280]">{sendState.detail}</p>
-					{lastChange !== null && <p className="m-0 mt-1 text-label text-[#9ca3af]">{lastChange}</p>}
-				</button>
-			) : sendState.kind === 'superseded' ? (
+			) : explanation ? (
 				<div className="mt-4 border-t border-[#eceff3] pt-3">
-					<p className="m-0 text-body font-medium text-[#111827]">{sendState.label}</p>
-					<p className="m-0 mt-1 text-label text-[#6b7280]">{sendState.detail}</p>
-					{lastChange !== null && <p className="m-0 mt-1 text-label text-[#9ca3af]">{lastChange}</p>}
+					<p className="m-0 text-body font-medium text-[#111827]">{PROPOSAL_STATUS_STYLE[proposal.status].label}</p>
+					<p className="m-0 mt-1 text-label text-[#6b7280]">{explanation}</p>
 				</div>
 			) : hasQuorum ? (
 				<div className="mt-4 flex items-center justify-between gap-3 border-t border-[#eceff3] pt-3">

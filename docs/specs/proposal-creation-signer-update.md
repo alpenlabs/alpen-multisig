@@ -1,3 +1,5 @@
+> **Outdated** — Coordinator session requirements for creation and preview. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Proposal Creation — Signer Update
 
 ## Objective

@@ -1,3 +1,5 @@
+> **Outdated** — US-H5, US-EXP and US-RESET goals for manual exchange, expiry and send recovery. See [ASM admin local database](../specs/asm-admin-local-database.md).
+
 # Deferred backlog — post-assessment
 
 > **Current — SSOT:** Open user-story and NFR backlog after Waves 1–3. For P-ID closure status, use [`action-plan-progress.md`](./action-plan-progress.md). See [`assessment/README.md`](./README.md).

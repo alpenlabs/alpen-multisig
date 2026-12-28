@@ -1,29 +1,40 @@
 # Backend operations runbook (P-051)
 
-Deployment steps and every variable in detail: [Backend Deployment Guide](../external/backend-deployment-guide.md).
+**Back up the database before updating. The update deletes all old ASM proposals, their signatures and
+their send records, including transaction IDs. This applies to finished, canceled and expired proposals too.**
+The coordinator updates Postgres automatically on startup. It keeps block payouts data in the current
+format but deletes the older block payouts records stored by `v0.5.0-rc.1`. An older coordinator
+cannot run on the updated database. To roll back, restore the backup.
+
+If a previous build of PR #37 created the database with migration `20261222000000`, the coordinator
+refuses to start. Recreate that database. Use one Postgres database per network.
+
+The coordinator signs admins in and stores and syncs [ASM bundles](../specs/asm-admin-local-database.md).
+The app checks each bundle and computes its status locally. The coordinator has no ASM send records.
 
 ## Health
 
 | Endpoint | Meaning |
 |----------|---------|
 | `GET /api/v1/health` | Process up |
-| `GET /api/v1/ready` | Bitcoin RPC reachable (governance broadcasts run on the desktop). Does not check the ASM. |
+| `GET /api/v1/ready` | HTTP handler responds. No dependency checks. |
 
 ## Environment
 
 | Variable | Required | Notes |
 |----------|----------|-------|
 | `ORCHESTRATOR_PROFILE=production` | Prod | Makes `DATABASE_URL` mandatory; without it a missing database silently falls back to memory |
-| `DATABASE_URL` | Prod | Postgres for durable proposals |
+| `DATABASE_URL` | Prod | Postgres for durable bundles |
 | `STRATA_ADMIN_STATE_RPC_URL` | Yes | ASM runner JSON-RPC. Default `http://127.0.0.1:8080`. `mock://` URLs require a test build or the `dev-mocks` feature. |
 | `BITCOIN_NETWORK` | Yes | `bitcoin` on mainnet. Default `regtest`. Part of the governance signing message. Signatures made for another network fail verification. |
 | `SERVER_HOST` | Prod | Default `127.0.0.1` (local only); set `0.0.0.0` behind a proxy |
 | `SERVER_PORT` | No | Default `3000` |
-| `PROPOSAL_EXPIRY_DAYS` | No | Days a `pending` proposal stays open; default `7` |
 | `AUTH_CHALLENGE_TTL_MS` | No | Sign-in challenge lifetime; default `120000` (2 min) |
 | `AUTH_SESSION_TTL_MS` | No | Bearer session lifetime from sign-in; default `86400000` (24 h) |
-| `BITCOIN_RPC_URL`, `BITCOIN_RPC_USER`, `BITCOIN_RPC_PASS` | Yes | Used for readiness, activation heights and broadcast reconciliation. The orchestrator refuses to start if the node reports a missing transaction index. Start Bitcoin Core with `-txindex=1`. A syncing index or an unreachable node logs a warning and startup continues. |
 | `RUST_LOG` | No | Log level, e.g. `info` |
+
+The coordinator ignores `BITCOIN_RPC_URL`, `BITCOIN_RPC_USER`, `BITCOIN_RPC_PASS` and `PROPOSAL_EXPIRY_DAYS`.
+The desktop handles Bitcoin broadcast and the seven-day expiry.
 
 ## Desktop signing and broadcast
 
@@ -34,7 +45,7 @@ The desktop takes its broadcast defaults from **`desktop-app/.env`** (see `deskt
 
 The mnemonic-signing IPC is dev/E2E-only. Debug builds expose it automatically; release builds expose it only with `ALLOW_DEV_MNEMONIC_SIGNING` (P-040, see `docs/specs/secret-custody-wave2.md`).
 
-The wallet panel and commit funding follow the login session:
+The wallet panel and commit funding use the connected wallet:
 
 - **Hardware wallets** open a watch-only session (`wallet_session_init_watch_only`), and the device signs.
 - **The mnemonic session** (`wallet_session_init`) uses the same dev-signing gate.
@@ -44,15 +55,24 @@ The wallet panel and commit funding follow the login session:
 
 ## Incidents
 
-1. **Proposal stuck in broadcast.** Check the desktop logs and the proposal's `broadcast_status`, `commit_txid`, `reveal_txid` and `broadcast_attempts`. There is no admin reset endpoint; recovery is built in:
-   - **Claimed but never sent.** The proposal is `commit_broadcasted` with no txids, and the claim is older than 10 minutes. It shows `broadcast_claim_stale: true` and any signer can claim and send it again.
-   - **Stale claim with txids.** After 10 minutes, reconciliation checks all tracked and registered pairs. If every pair is abandoned (commit absent, or mined commit with absent reveal) or has a mined reveal for another proposal, the coordinator marks the broadcast `failed`. A live pair or inconclusive lookup keeps the slot occupied.
-   - **Manual recovery.** Import the bundle on the matching proposal or cancel screen. Its action payload, sequence number and authority must match. Signatures can be imported alone. Broadcast progress requires both txids and a reveal confirmed by the desktop's node or Electrum. The coordinator checks the mined spend, signed action and quorum before confirming it. Only the ASM can establish enactment.
-   - **Sent but not confirming,** e.g. low fee. Another signer can send their own commit/reveal pair, up to 3 per signer. The ASM acts on whichever reveal is mined first.
-2. **Auth failures.** Confirm the signer is in the ASM signer set for the selected authority. Confirm the challenge was signed within `AUTH_CHALLENGE_TTL_MS`.
-3. **Cross-authority access.** Sessions are authority-scoped (P-002). Reading another authority's proposal returns `404`; writes and the additional-broadcast pre-check return `401`.
-4. **Everyone signed out.** Sessions live in memory, so a restart of the orchestrator ends them all. Signers sign in again.
+### Failed or uncertain ASM send
+
+**The app never retries a reveal automatically.** If the commit confirms without the reveal, the commit output may be lost.
+A second send can cost a second pair of fees.
+
+1. Save both raw transactions from **Send manually** before quitting the app. You can reopen the proposal or cancel in the sending app to find them.
+2. Check the commit and reveal with your Bitcoin node, especially if delivery was uncertain.
+3. For a delivery failure, submit the saved commit if missing.
+4. Submit the saved reveal if missing once the node knows the commit.
+5. Check the latest ASM state before considering a new send.
+6. Coordinate with other signers before sending a new pair at a higher fee. There is no fee bump for a pair.
+
+### Access
+
+- **Auth failures.** Confirm the signer is in the ASM signer set for the selected authority. Confirm the challenge was signed within `AUTH_CHALLENGE_TTL_MS`.
+- **Cross-authority access.** A session lists only its role's bundles. Uploading another role's bundle returns 404.
+- **Everyone signed out.** Sessions live in memory, so a coordinator restart ends them all. Signers sign in again.
 
 ## Logs
 
-Logs go to stdout, at the level set by `RUST_LOG`. Instrumented proposal handlers log authority or action ID where available. There is no request ID yet. Correlate by `action_id` and time.
+Logs go to stdout at the level set by `RUST_LOG`. Check the sending desktop for broadcast errors.

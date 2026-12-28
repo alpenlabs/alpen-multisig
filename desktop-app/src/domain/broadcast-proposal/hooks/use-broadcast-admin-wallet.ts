@@ -1,12 +1,11 @@
 import { useEffect, useMemo } from 'react'
+import { fundingSignerMismatch } from '../model/broadcast-proposal'
+import type { WalletVendor } from '@/wallet/types'
 import type { AdminWalletError } from '@/api/admin-wallet'
 import { useAdminWalletCapability } from '@/domain/admin-wallet/hooks/use-admin-wallet-capability'
 import { useAdminWalletSync } from '@/domain/admin-wallet/hooks'
-import { useEnsureAdminWalletSession } from '@/domain/admin-wallet/hooks/use-ensure-admin-wallet-session'
-import type { WalletAdapter } from '@/wallet/types'
 import { useAdminWalletInfo } from './use-admin-wallet-info'
 import type { AdminWalletInfoView } from './use-admin-wallet-info'
-import type { SignerKind } from './use-broadcast-proposal'
 
 /** Admin-wallet props of `BroadcastDetailsCard` — spread as `{...cardProps}`. */
 export type BroadcastAdminWalletCardProps = {
@@ -19,12 +18,8 @@ export type BroadcastAdminWalletCardProps = {
 }
 
 type UseBroadcastAdminWalletReturn = {
-	/** Normalised for `useBroadcastProposal` — `'hardware'` only when the backend says so. */
-	signerKind: SignerKind
 	/** Raw backend value including `'none'`, for `<BroadcastFundingSignerBanner />`. */
 	backendSignerKind: 'hardware' | 'mnemonic' | 'none'
-	canSign: boolean
-	canSignReason: string | undefined
 	isAdminWalletMode: boolean
 	cardProps: BroadcastAdminWalletCardProps
 }
@@ -37,13 +32,11 @@ type UseBroadcastAdminWalletReturn = {
  * by the Admin Wallet — so it lives in one place. Leaving it to each screen is what left the cancel
  * route with a permanently disabled send button (issue #484).
  */
-export function useBroadcastAdminWallet(adapter: WalletAdapter): UseBroadcastAdminWalletReturn {
-	const { sessionReady } = useEnsureAdminWalletSession(adapter)
-
-	const { adminWalletInfo, refresh: refreshAdminWalletInfo } = useAdminWalletInfo(sessionReady)
+export function useBroadcastAdminWallet(vendor: WalletVendor): UseBroadcastAdminWalletReturn {
+	const { adminWalletInfo, refresh: refreshAdminWalletInfo } = useAdminWalletInfo()
 	const { canSign, signerKind: backendSignerKind, canSignReason } = useAdminWalletCapability()
+	const mismatch = fundingSignerMismatch(vendor, backendSignerKind)
 	const isAdminWalletMode = adminWalletInfo != null
-	const signerKind: SignerKind = backendSignerKind === 'hardware' ? 'hardware' : 'mnemonic'
 
 	const { syncStatus, triggerSync } = useAdminWalletSync()
 
@@ -62,7 +55,7 @@ export function useBroadcastAdminWallet(adapter: WalletAdapter): UseBroadcastAdm
 
 	const cardProps = useMemo<BroadcastAdminWalletCardProps>(
 		() => ({
-			canSign,
+			canSign: canSign && !mismatch,
 			canSignReason,
 			adminWalletInfo,
 			lastSyncedAt: isAdminWalletMode ? (syncStatus?.lastSyncedAt ?? null) : undefined,
@@ -72,8 +65,8 @@ export function useBroadcastAdminWallet(adapter: WalletAdapter): UseBroadcastAdm
 					: null
 				: undefined,
 		}),
-		[canSign, canSignReason, adminWalletInfo, isAdminWalletMode, syncStatus],
+		[mismatch, canSign, canSignReason, adminWalletInfo, isAdminWalletMode, syncStatus],
 	)
 
-	return { signerKind, backendSignerKind, canSign, canSignReason, isAdminWalletMode, cardProps }
+	return { backendSignerKind, isAdminWalletMode, cardProps }
 }

@@ -1,3 +1,5 @@
+> **Outdated** — Send progress and background confirmation checks. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Unblock broadcast UI — decouple submit from confirmation
 
 ## Objective

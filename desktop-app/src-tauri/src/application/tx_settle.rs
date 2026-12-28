@@ -1,9 +1,7 @@
 //! Settling transactions whose broadcast got no definitive answer (#516).
 //!
-//! A broadcaster's answer settles most broadcasts on the spot (see `tx_broadcaster`). What it
-//! leaves open — a send or bundle that may be live (`Ambiguous`), a bundle nothing could deliver
-//! (`NotDelivered`, handed over for a manual broadcast), a commit whose reveal was not accepted —
-//! is settled here, by asking every configured source whether it holds the transaction.
+//! An unsettled wallet send, replacement or commit is settled by asking every configured source
+//! whether it holds the transaction.
 //!
 //! One rule for every open transaction:
 //!
@@ -59,8 +57,8 @@ pub trait TxLookup: Send + Sync {
 /// Where one transaction stands across every configured source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Presence {
-    /// At least one source holds it; `confirmed` if any source knows it is mined.
-    Found { confirmed: bool },
+    /// At least one source holds it.
+    Found,
     /// Every source answered, and none holds it.
     Absent,
     /// No source holds it, and at least one did not answer (or there is no source).
@@ -70,24 +68,23 @@ pub enum Presence {
 impl Presence {
     /// Found if any source found it; Absent only if every source answered `NotFound`.
     pub fn combine(lookups: impl IntoIterator<Item = Lookup>) -> Presence {
-        let mut found: Option<bool> = None;
-        let mut every_source_answered = true;
-        let mut any_source = false;
-        for lookup in lookups {
-            any_source = true;
-            match lookup {
-                Lookup::Found { confirmed } => {
-                    found = Some(found.unwrap_or(false) || confirmed);
-                }
+        let mut answers = lookups.into_iter().peekable();
+
+        if answers.peek().is_none() {
+            return Presence::Unknown;
+        }
+
+        let mut presence = Presence::Absent;
+
+        for answer in answers {
+            match answer {
+                Lookup::Found { .. } => return Presence::Found,
+                Lookup::Unanswered => presence = Presence::Unknown,
                 Lookup::NotFound => {}
-                Lookup::Unanswered => every_source_answered = false,
             }
         }
-        match found {
-            Some(confirmed) => Presence::Found { confirmed },
-            None if any_source && every_source_answered => Presence::Absent,
-            None => Presence::Unknown,
-        }
+
+        presence
     }
 }
 
@@ -113,7 +110,7 @@ pub struct AbsenceWindow {
 
 impl AbsenceWindow {
     /// 3 checks over at least 10 minutes: far beyond mempool propagation and Electrum indexing
-    /// lag (seconds), short enough that a dropped bundle's coins and claim come back the same
+    /// lag (seconds), short enough that a dropped transaction's coins come back the same
     /// session.
     pub const DEFAULT: AbsenceWindow = AbsenceWindow {
         checks: 3,
@@ -140,7 +137,7 @@ impl AbsenceWindow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     /// Live: some source holds it.
-    Found { confirmed: bool },
+    Found,
     /// Absent across the whole window: it is not, and will not be, on the network.
     Gone,
     /// Not decided yet.
@@ -166,9 +163,9 @@ impl AbsenceTracker {
     /// Applies one check's [`Presence`] of `txid`, observed at `now`.
     pub fn observe(&mut self, txid: Txid, presence: Presence, now: Instant) -> Verdict {
         match presence {
-            Presence::Found { confirmed } => {
+            Presence::Found => {
                 self.absent.remove(&txid);
-                Verdict::Found { confirmed }
+                Verdict::Found
             }
             Presence::Unknown => {
                 self.absent.remove(&txid);
@@ -242,12 +239,9 @@ pub mod tests {
     fn answers_combine_across_sources() {
         use Lookup::{NotFound, Unanswered};
         let cases: Vec<(Vec<Lookup>, Presence)> = vec![
-            (vec![NotFound, FOUND], Presence::Found { confirmed: false }),
-            (
-                vec![Unanswered, FOUND],
-                Presence::Found { confirmed: false },
-            ),
-            (vec![FOUND, MINED], Presence::Found { confirmed: true }),
+            (vec![NotFound, FOUND], Presence::Found),
+            (vec![Unanswered, FOUND], Presence::Found),
+            (vec![FOUND, MINED], Presence::Found),
             (vec![NotFound, NotFound], Presence::Absent),
             (vec![NotFound, Unanswered], Presence::Unknown),
             (vec![Unanswered, Unanswered], Presence::Unknown),
@@ -272,7 +266,7 @@ pub mod tests {
             checks: 3,
             span: Duration::from_secs(600),
         };
-        let found = Presence::Found { confirmed: false };
+        let found = Presence::Found;
         let minutes = |m: u64| Duration::from_secs(60 * m);
         // (checks as (minute, presence), verdict of the last one)
         let cases: Vec<(Vec<(u64, Presence)>, Verdict)> = vec![
@@ -296,10 +290,7 @@ pub mod tests {
                 ],
                 Verdict::Gone,
             ),
-            (
-                vec![(0, Absent), (5, Absent), (10, found)],
-                Verdict::Found { confirmed: false },
-            ),
+            (vec![(0, Absent), (5, Absent), (10, found)], Verdict::Found),
         ];
         for (checks, expected) in cases {
             let start = Instant::now();

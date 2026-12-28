@@ -1,33 +1,29 @@
 //! One read of the ASM's `strata_asm_getStatus`, decoded into the subprotocol states the
 //! orchestrator asks about. Every live ASM read in this crate goes through here.
 
+use asm_admin_core::state::{authorities, decode_admin, decode_anchor, Authorities};
 use serde_json::{json, Value};
-use ssz::Decode;
-use strata_asm_admin_types::Role;
 use strata_asm_common::{AnchorState, SectionStateExt, Subprotocol};
-use strata_asm_proto_administration::{AdministrationSubprotoState, AdministrationSubprotocol};
 use strata_asm_proto_bridge::{BridgeStateV1, BridgeSubprotoV1};
-use strata_asm_proto_checkpoint::{CheckpointState, CheckpointSubprotocol};
 
-use crate::error::AppError;
 use crate::infrastructure::{http_client, rpc_timeout};
 
 /// The current `AnchorState`, as the ASM reports it.
 pub(crate) async fn fetch_anchor_state(rpc_url: &str) -> Result<AnchorState, String> {
     let status_result = rpc_call(rpc_url, "strata_asm_getStatus", json!([])).await?;
-    decode_anchor_state_from_status(&status_result)
+    decode_anchor(&status_result).map_err(|error| error.to_string())
 }
 
-/// The error for a role the admin state does not carry.
-pub(crate) fn missing_authority(role: Role) -> AppError {
-    AppError::BadRequest(format!("admin state missing authority for role `{role:?}`"))
-}
+pub(crate) async fn fetch_authorities(rpc_url: &str) -> Result<Authorities, String> {
+    #[cfg(any(test, feature = "dev-mocks"))]
+    if rpc_url == "mock://asm-membership" {
+        return Ok(super::asm_role_membership::mock_authorities());
+    }
 
-/// The administration subprotocol's state, read live.
-pub(crate) async fn fetch_admin_state(
-    rpc_url: &str,
-) -> Result<AdministrationSubprotoState, String> {
-    decode_admin_state(&fetch_anchor_state(rpc_url).await?)
+    let anchor = fetch_anchor_state(rpc_url).await?;
+    let admin = decode_admin(&anchor).map_err(|error| error.to_string())?;
+
+    Ok(authorities(&admin))
 }
 
 async fn rpc_call(rpc_url: &str, method: &str, params: Value) -> Result<Value, String> {
@@ -70,54 +66,6 @@ async fn rpc_call(rpc_url: &str, method: &str, params: Value) -> Result<Value, S
         .ok_or_else(|| format!("RPC method `{method}` response does not contain `result`: {body}"))
 }
 
-fn decode_state_bytes_from_status(status_result: &Value) -> Result<Vec<u8>, String> {
-    // `cur_state` is an `Option<AnchorState>`, which serializes as its SSZ bytes (asm v0.5).
-    let raw_state = status_result
-        .get("cur_state")
-        .filter(|v| !v.is_null())
-        .ok_or_else(|| "status result missing `cur_state` bytes".to_string())?;
-
-    let items = raw_state
-        .as_array()
-        .ok_or_else(|| "`cur_state` is not an array".to_string())?;
-
-    items
-        .iter()
-        .map(|v| {
-            let n = v
-                .as_u64()
-                .ok_or_else(|| format!("state entry is not an unsigned integer: {v}"))?;
-            u8::try_from(n).map_err(|_| format!("state entry out of byte range: {n}"))
-        })
-        .collect::<Result<Vec<u8>, String>>()
-}
-
-fn decode_anchor_state_from_status(status_result: &Value) -> Result<AnchorState, String> {
-    let bytes = decode_state_bytes_from_status(status_result)?;
-    AnchorState::from_ssz_bytes(&bytes)
-        .map_err(|err| format!("failed to SSZ-decode AnchorState from status state bytes: {err}"))
-}
-
-pub(crate) fn decode_admin_state(
-    anchor: &AnchorState,
-) -> Result<AdministrationSubprotoState, String> {
-    let id = AdministrationSubprotocol::ID;
-    let section = anchor.find_section(id).ok_or_else(|| {
-        format!(
-            "AnchorState has no administration subprotocol section (expected id {id}). \
-             The RPC returned a decodable `AnchorState`, but it does not include admin — \
-             often wrong `strata-asm-runner` spec/params, or state from an incompatible DB snapshot."
-        )
-    })?;
-    section.try_to_state::<AdministrationSubprotocol>().map_err(|e| {
-        format!(
-            "Administration section (id {id}) is present but its SSZ payload does not decode with this app ({e:?}). \
-             Rebuild `strata-asm-runner` from the same `alpenlabs/asm` commit as this workspace and delete the runner DB \
-             (see `[database].path` in orchestrator ASM config / asm-config.toml, e.g. /tmp/asm-runner-db) so genesis is recreated."
-        )
-    })
-}
-
 pub(crate) fn decode_bridge_state(anchor: &AnchorState) -> Result<BridgeStateV1, String> {
     let id = BridgeSubprotoV1::ID;
     let section = anchor.find_section(id).ok_or_else(|| {
@@ -126,14 +74,4 @@ pub(crate) fn decode_bridge_state(anchor: &AnchorState) -> Result<BridgeStateV1,
     section
         .try_to_state::<BridgeSubprotoV1>()
         .map_err(|e| format!("BridgeV1 section SSZ decode failed: {e:?}"))
-}
-
-pub(crate) fn decode_checkpoint_state(anchor: &AnchorState) -> Result<CheckpointState, String> {
-    let id = CheckpointSubprotocol::ID;
-    let section = anchor.find_section(id).ok_or_else(|| {
-        format!("AnchorState has no checkpoint subprotocol section (expected id {id}).")
-    })?;
-    section
-        .try_to_state::<CheckpointSubprotocol>()
-        .map_err(|e| format!("Checkpoint section (id {id}) does not decode with this app ({e:?})."))
 }

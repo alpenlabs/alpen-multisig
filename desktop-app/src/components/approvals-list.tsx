@@ -1,4 +1,3 @@
-import { CopyButton } from '@/components/copy-button'
 import { SignaturePenMutedIcon } from '@/assets/icons'
 import { SignerAdminId } from '@/components/signer-admin-id'
 import { useAdminIds } from '@/hooks/use-admin-ids'
@@ -6,20 +5,13 @@ import { normalizeAdminId } from '@/lib/admin-id'
 import { pendingSigners } from '@/lib/pending-signers'
 import { normalizePubkey } from '@/lib/pubkey'
 
-type Approval = { signerPubkey: string; signatureHex: string }
-
 type Props = {
-	signatures: Approval[]
+	signatures: string[]
 	/** Every signer of the authority as the ASM lists it (Admin IDs), so the ones still missing can be listed. */
 	allSigners: string[]
 	/** The connected signer's key, highlighted with a YOU badge. */
 	signerPubkey: string | null
 	requiredSignatures: number
-	/**
-	 * True only while the proposal is still pending AND below quorum — missing signers read "Pending" then,
-	 * "No signature" otherwise (#540). Quorum is checked too because the backend leaves a quorum-full proposal at
-	 * `pending` until the desktop PATCHes it to `approved`; if that call fails, nothing is left for them to do either.
-	 */
 	isPending: boolean
 	/** Section heading — 'Approvals' for a proposal, 'Cancel approvals' for a cancellation. */
 	title?: string
@@ -40,10 +32,10 @@ export function ApprovalsList({
 	isPending,
 }: Props) {
 	// Signatures and the session carry keys; the role's set carries Admin IDs. Compared as Admin IDs.
-	const adminIds = useAdminIds([...signatures.map((s) => s.signerPubkey), ...(signerPubkey ? [signerPubkey] : [])])
+	const adminIds = useAdminIds([...signatures, ...(signerPubkey ? [signerPubkey] : [])])
 	const pending = pendingSigners(
 		allSigners,
-		signatures.map((s) => adminIds.get(normalizePubkey(s.signerPubkey))),
+		signatures.map((s) => adminIds.get(normalizePubkey(s))),
 	)
 	const myAdminId = signerPubkey ? adminIds.get(normalizePubkey(signerPubkey)) : undefined
 
@@ -57,19 +49,18 @@ export function ApprovalsList({
 			<div className="divide-y divide-[#f3f4f6]">
 				{/* Signed rows */}
 				{signatures.map((sig, i) => {
-					const isMe = signerPubkey !== null && sig.signerPubkey.toLowerCase() === signerPubkey.toLowerCase()
+					const isMe = signerPubkey !== null && sig.toLowerCase() === signerPubkey.toLowerCase()
 					return (
 						<div key={i} className="flex items-center gap-3 bg-[#f0fdf9] px-6 py-3">
 							<span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#0f9d7a]">
 								<SignaturePenMutedIcon width={10} height={10} style={{ filter: 'brightness(10)' }} />
 							</span>
-							<SignerAdminId pubkey={sig.signerPubkey} className="flex-1 font-mono text-label text-[#111827]" />
+							<SignerAdminId pubkey={sig} className="flex-1 font-mono text-label text-[#111827]" />
 							{isMe && (
 								<span className="rounded-full border border-accent-border bg-bg-surface px-2 py-0.5 text-[10px] font-medium text-emphasis">
 									YOU
 								</span>
 							)}
-							<CopyButton text={sig.signatureHex} variant="icon" />
 							<span className="shrink-0 text-label text-[#6b7280]">Signed</span>
 						</div>
 					)

@@ -1,3 +1,5 @@
+> **Outdated** — ASM send commands, preview and coordinator claims. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Admin Wallet — Ephemeral Reveal Key (R1.0)
 
 > Release 1, step R1.0 of the [Admin Wallet implementation plan](./admin-wallet-implementation-plan.md).

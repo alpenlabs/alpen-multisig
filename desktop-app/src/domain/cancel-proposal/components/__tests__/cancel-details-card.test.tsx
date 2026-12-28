@@ -52,33 +52,14 @@ console.log('CancelDetailsCard: signed note independent of quorum OK')
 // Optional props are how #484 happened: a screen forgot to pass them and the card silently
 // rendered a degraded state forever.
 const propsBlock = cardSource.slice(cardSource.indexOf('type Props = {'), cardSource.indexOf('export function'))
-for (const prop of [
-	'cancelSeqNo',
-	'cancelActionHex',
-	'isLoadingDetails',
-	'targetActionId',
-	'targetUpdateId',
-	'targetStatus',
-	'allSigners',
-	'signerPubkey',
-]) {
+for (const prop of ['cancelProposal', 'targetActionId', 'allSigners', 'signerPubkey']) {
 	assert.ok(new RegExp(`\\n\\t${prop}: `).test(propsBlock), `${prop} must stay a required prop`)
 }
 console.log('CancelDetailsCard: display props required OK')
 
 // ── 6. The screen wires them from data it already holds ─────────────────────
-for (const wiring of [
-	'cancelSeqNo={cancelDetails.cancelProposal?.seqNo ?? null}',
-	'cancelActionHex={cancelDetails.cancelProposal?.actionHex ?? null}',
-	'allSigners={decodedData.allSigners}',
-	'targetUpdateId={proposal.updateIdInQueue}',
-]) {
-	assert.ok(screenSource.includes(wiring), `cancel-proposal-screen must wire ${wiring}`)
-}
-assert.ok(
-	screenSource.includes('useSignerPubkey('),
-	'the screen must fall back to the session pubkey — router state is lost on refresh',
-)
+for (const wiring of ['cancelProposal={cancel}', 'allSigners={overview?.signers ?? []}', 'signerPubkey={signerPubkey}'])
+	assert.ok(screenSource.includes(wiring))
 console.log('CancelDetailsCard: screen wiring OK')
 
 // ── 7. A finished cancel offers no action ───────────────────────────────────

@@ -29,12 +29,6 @@ describe('Strata Multisig signing — no SPS-65 sighash on screen', () => {
 		await $('//h1[contains(.,"Create")]').waitForDisplayed({ timeout: 60000 })
 		await $('//button[.//p[contains(text(),"Signer update")]]').click()
 
-		const title = await $('input[data-testid="e2e-create-proposal-title"]')
-		await title.waitForDisplayed({ timeout: 30000 })
-		// The title must not contain the word this spec searches for, or the assertion finds its
-		// own fixture and fails on a screen that is perfectly clean.
-		await title.setValue(`E2E device value ${Date.now()}`)
-
 		const pubkeyIn = await $('input[data-testid="e2e-new-signer-pubkey-input"]')
 		await pubkeyIn.waitForDisplayed({ timeout: 60000 })
 		await pubkeyIn.setValue(NEW_SIGNER)

@@ -1,12 +1,11 @@
 import { useState, useEffect } from 'react'
 import type { ReactNode } from 'react'
-import type { PrepareBroadcastResult, Proposal } from '@/api/proposals'
+import type { AsmSendPreview, AsmBundle } from '@/types/asm-admin'
 import type { AdminWalletError } from '@/api/admin-wallet'
 import { WalletIcon } from '@/assets/icons'
 import { CopyButton } from '@/components/copy-button'
 import { SectionLabel } from '@/components/section-label'
 import { isBroadcastConfirmDisabled, satsToBtc } from '../model/broadcast-proposal'
-import type { BroadcastPhase } from '../model/broadcast-proposal'
 import type { AdminWalletInfoView } from '../hooks/use-admin-wallet-info'
 import { BroadcastDevicePrompt } from './broadcast-device-prompt'
 import { authorityDisplayName } from '@/lib/authority-label'
@@ -14,18 +13,19 @@ import { deviceCopy } from '@/lib/device-copy'
 import type { WalletVendor } from '@/wallet/types'
 
 type Props = {
-	bundle: PrepareBroadcastResult
-	proposal: Proposal | null
+	bundle: AsmSendPreview
+	feeRateSatPerKvb: number | null
+	proposal: AsmBundle | null
 	onBroadcast: () => void
 	isBroadcasting: boolean
-	phase: BroadcastPhase
+
 	/** Cancel flow only — `false` means the targeted action already left the ASM queue. */
 	targetQueued?: boolean | null
 	// ── Admin Wallet, required on purpose ─────────────────────────────────────
 	// The Admin Wallet always funds the commit, so a screen that renders this card must wire it.
 	// These were optional once, and the cancel screen silently omitted them: the send button read
 	// `adminWalletInfo == null` and stayed disabled forever (issue #484). Required keys turn that
-	// class of mistake into a compile error. Use `useBroadcastAdminWallet(adapter)` and spread its
+	// class of mistake into a compile error. Use `useBroadcastAdminWallet(adapter.vendor)` and spread its
 	// `cardProps`. Values may still be null/undefined — only the wiring is mandatory.
 	canSign: boolean
 	canSignReason: string | undefined
@@ -35,7 +35,7 @@ type Props = {
 	syncError: AdminWalletError | null | undefined
 	/** Signer connected in this session — drives the device-specific broadcast prompt. */
 	walletVendor: WalletVendor
-	/** Fee selection UI (presets + custom input), rendered above the estimated fee. */
+	/** Fee selection UI (presets + custom input), rendered above the fee breakdown. */
 	feeSelector?: ReactNode
 }
 
@@ -76,6 +76,7 @@ function LastSyncLabel({ lastSyncedAt }: { lastSyncedAt: string }) {
 }
 
 export function BroadcastDetailsCard({
+	feeRateSatPerKvb,
 	bundle,
 	proposal,
 	onBroadcast,
@@ -86,12 +87,13 @@ export function BroadcastDetailsCard({
 	adminWalletInfo,
 	lastSyncedAt,
 	syncError,
-	phase,
+
 	feeSelector,
 	walletVendor,
 }: Props) {
-	const collectedSignatures = proposal?.signatures.length ?? 0
-	const requiredSignatures = proposal?.requiredSignatures ?? 0
+	const previewCurrent = bundle.feeRateSatPerKvb === feeRateSatPerKvb
+	const collectedSignatures = proposal?.signedBy.length ?? 0
+	const requiredSignatures = proposal?.threshold ?? 0
 	// The commit preview is rendered the way the connected device will show it, which off
 	// mainnet is a different prefix from the network's own (issue #401). The wallet's funding
 	// address is the network's, so a differing HRP is exactly that case.
@@ -102,7 +104,7 @@ export function BroadcastDetailsCard({
 
 	return (
 		<div className="overflow-hidden rounded-xl border border-[#e5e7eb] bg-white shadow-sm">
-			{phase === 'awaiting-device' && (
+			{isBroadcasting && deviceCopy(walletVendor).isHardware && (
 				<div className="border-b border-[#f3f4f6] p-6">
 					<BroadcastDevicePrompt walletVendor={walletVendor} />
 				</div>
@@ -153,8 +155,14 @@ export function BroadcastDetailsCard({
 						</p>
 					)}
 					<p className="mt-2 text-body-sm text-[#6b7280]">
-						{satsToBtc(bundle.commitAmountSats)} BTC{' '}
-						<span className="text-label text-[#9ca3af]">({bundle.commitAmountSats.toLocaleString()} sats)</span>
+						{previewCurrent ? (
+							<>
+								{satsToBtc(bundle.commitAmountSats)} BTC{' '}
+								<span className="text-label text-[#9ca3af]">({bundle.commitAmountSats.toLocaleString()} sats)</span>
+							</>
+						) : (
+							'Updating…'
+						)}
 					</p>
 				</div>
 
@@ -174,9 +182,9 @@ export function BroadcastDetailsCard({
 
 				{feeSelector === undefined && (
 					<div className="flex items-center justify-between rounded-lg border border-[#e5e7eb] bg-[#f9fafb] px-3 py-2.5">
-						<span className="text-mono-sm font-semibold uppercase tracking-wider text-[#9ca3af]">Estimated fee</span>
+						<span className="text-mono-sm font-semibold uppercase tracking-wider text-[#9ca3af]">Total fee</span>
 						<span className="text-body-sm font-medium text-[#111827]">
-							{bundle.estimatedFeeSats.toLocaleString()} sats
+							{(bundle.commitFeeSats + bundle.revealFeeSats).toLocaleString()} sats
 						</span>
 					</div>
 				)}
@@ -242,11 +250,21 @@ export function BroadcastDetailsCard({
 				<button
 					type="button"
 					data-testid="e2e-broadcast-confirm"
-					disabled={isBroadcastConfirmDisabled({ isBroadcasting, canSign, targetQueued, adminWalletInfo })}
+					disabled={isBroadcastConfirmDisabled({
+						previewCurrent: previewCurrent && proposal?.status === 'approved',
+						isBroadcasting,
+						canSign,
+						targetQueued,
+						adminWalletInfo,
+					})}
 					onClick={onBroadcast}
 					className="w-full rounded-xl border border-[#111827] bg-[#111827] px-4 py-2.5 text-body font-medium text-white transition hover:bg-black disabled:cursor-not-allowed disabled:opacity-60"
 				>
-					{phase === 'awaiting-device' ? 'Approve on device…' : isBroadcasting ? 'Sending…' : 'Confirm & Send'}
+					{isBroadcasting && deviceCopy(walletVendor).isHardware
+						? 'Approve on device…'
+						: isBroadcasting
+							? 'Sending…'
+							: 'Confirm & Send'}
 				</button>
 				{targetQueued === false && (
 					<p className="mt-2 text-center text-label text-danger-strong">

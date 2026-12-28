@@ -8,9 +8,13 @@
 - Admin Wallet keys that pay broadcast fees (hardware wallet, BIP-86)
 - Per-broadcast envelope key (random, in memory only, never persisted)
 - Session bearer tokens (authority-scoped, in orchestrator memory)
-- Proposal `action_hex` and collected signatures (orchestrator database)
+- ASM bundles with signed actions (app memory, coordinator storage and unencrypted exports)
 
 ## Trust boundaries
+
+For [ASM bundles](../specs/asm-admin-local-database.md), the app trusts its ASM node for signer lists and state.
+The coordinator is untrusted. It computes no status and can withhold or lose bundles. The app checks every
+incoming file and computes the status of each bundle locally. The unsigned timestamp can extend expiry.
 
 The configured ASM endpoint is trusted for the N/N key history used to verify false-claim reports.
 Each signer checks a version 2 report against their own Electrum server during review and again before signing.
@@ -62,7 +66,7 @@ flowchart LR
   Tauri -->|RPC| ASM
   Tauri -->|SSL| ELEC
   Orch -->|RPC| ASM
-  Orch -->|RPC| BTC
+  Orch -->|Payouts| ELEC
   Orch --> DB
 ```
 
@@ -73,17 +77,18 @@ trusting the orchestrator. The Orchestrator URL can be set in every node mode. T
 
 | Risk | Mitigation |
 |------|------------|
-| Malicious backend returns wrong proposal | P-005 hash verify (Track F) |
+| Malicious coordinator supplies a different action | The app derives the ID and role and verifies signatures. Review the action before signing. |
 | Well-known test mnemonic in production | R1.1 per-signer capability: the software mnemonic signer is rejected on mainnet (`allowed_on` = regtest/testnet/testnet4/signet), only a hardware signer is allowed on mainnet; the mnemonic-signing IPC is off in release builds (`ALLOW_DEV_MNEMONIC_SIGNING` / `dev_secrets.rs`, P-040). Reveal key is a per-broadcast ephemeral key (R1.0) |
 | Mnemonic / raw key exfil via XSS | P-003 + P-040: dev signing IPC off in release (Track A) |
 | Supply-chain compromise | P-011 audit/deny/lockfile |
-| Cross-authority data leak | P-002 session + proposal scope |
-| Coordinator/UI desync on broadcast | P-066 desktop execute + PATCH metadata |
-| UTXO double-selection: two commits (or a commit and a send) spend the same coin, so one bundle is replaced and its reveal — whose envelope key is already evicted — can never land | In-memory reservation of every built tx's inputs before the wallet lock is released; a failed broadcast is settled from the broadcaster's typed answer, and what stays open (ambiguous, undelivered, reveal missing) by the desktop settle loop: found → recorded, absent at every source for 3 checks over 10 min → released and `failed`, commit live + reveal missing → reveal resubmitted. `claim_broadcast` also returns 409 while another approved proposal of that authority is in flight. A proposal that is no longer approved does not count. A `commit_broadcasted` row with no txids older than 10 minutes can be re-claimed and does not block the authority; a row with TXIDs can be released after ten minutes when the indexed node finds every pair abandoned or foreign. Release preserves a concurrent claim or registration. A sender retaining signed transactions can still broadcast later and race the next proposal for its sequence number. The desktop offers send again on that empty claim only once it is past the window (`broadcast_claim_stale`, on the server clock); inside it, the row reads in flight to every signer. Documented limits: reservations and absence counters are in memory (an app restart forgets them); a recorded tx dropped without a conflict keeps its inputs looking spent until the session is rebuilt; a commit chained on unconfirmed change dies with its parent. See the [broadcast specification](../specs/proposal-broadcast-commit-reveal.md) |
+| Cross-authority data leak | Role-scoped sessions, lists and uploads |
+| Duplicate ASM sends | No shared send lock. Coordinate before sending. Both pairs can cost fees. |
+| Commit inputs reused | The wallet reserves inputs in memory and settles uncertain commits like ordinary sends. Restart loses reservations. |
 
 ## Accepted risks
 
-- **Removed signer retains some access until session expiry.** A governance bearer token remains valid until logout or expiry (24 hours by default). A removed member can still read proposals and make coordination requests in the session's authority. Update creation, cancel creation and approval store a signature only after verifying the SPS-65 message and current membership of the signing key. Approve may relay another current member's valid signature. A new cancel must match its target's decoded update and queue ID. Follow-up: re-check membership on the write endpoints that store no signature.
+- **Lost reveal.** A confirmed commit may become unspendable. Save both raw transactions on failure and [check delivery](runbook.md#incidents). There is no automatic retry.
+- **Removed signer retains access until logout or session expiry** (24 hours by default). The token can list and upload bundles for its role. Only signatures from current signers are admitted on upload.
 - **A claim can end up in a second bundle if a bundle syncs in while the Block payouts page is open.** The page reuses the verification it made when it opened and does not see bundles that arrive afterwards. Two pending transactions then spend the same claim connector, and the app marks the claim input "Also in another pending transaction". At most one of them can confirm; the other disappears when its inputs are spent. The cost is extra signing work for the admins, not funds.
 - **The configured Electrum server is trusted (PRD 05/06 §2.1).** A dishonest server can fabricate contest and ACK transactions and claim they are mined with six confirmations. A false-claim report can then pass `report::verify_report` in `payout-admin-core`, which trusts the server’s answers about inclusion and depth without verifying Merkle proofs or block headers. The server alone cannot spend Bitcoin. Blocking a payout still requires a real unspent connector, fee funding, and an admin quorum with device approvals. Remote Electrum URLs require `ssl://`, with plaintext `tcp://` allowed only on loopback, so trust ends at the configured server. A future mainnet-only defense would verify inclusion using `blockchain.transaction.get_merkle` and verify depth against a proof-of-work header chain anchored at a hardcoded checkpoint.
 

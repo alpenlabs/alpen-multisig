@@ -1,3 +1,5 @@
+> **Outdated** — Manual entry and standalone signature exchange. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Manual Execution Flow
 
 ## Objective

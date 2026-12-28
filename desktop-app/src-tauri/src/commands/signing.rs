@@ -4,11 +4,15 @@ use desktop_app::infrastructure::signing;
 
 #[tauri::command]
 pub(crate) fn compute_sighash(
-    seqno: u64,
+    seqno: String,
     action_hex: String,
 ) -> Result<signing::SighashResult, String> {
     let network = network_env::network_from_env().map_err(|e| e.to_string())?;
-    signing::compute_sighash(seqno, &action_hex, network)
+    signing::compute_sighash(
+        super::asm_admin::sequence_number(&seqno)?,
+        &action_hex,
+        network,
+    )
 }
 
 /// Reports whether mnemonic / raw-key signing over IPC is enabled (debug build, or
@@ -23,19 +27,13 @@ pub(crate) fn dev_mnemonic_signing_enabled() -> bool {
 /// this text; Ledger renders its SHA-256 as the "Message hash"), instead of the BIP-137
 /// sighash which never appears on-device.
 #[tauri::command]
-pub(crate) fn render_signing_message(seqno: u64, action_hex: String) -> Result<String, String> {
+pub(crate) fn render_signing_message(seqno: String, action_hex: String) -> Result<String, String> {
     let network = network_env::network_from_env().map_err(|e| e.to_string())?;
-    signing::render_signing_message(seqno, &action_hex, network)
-}
-
-#[tauri::command]
-pub(crate) fn verify_threshold(
-    public_keys_hex: Vec<String>,
-    threshold: u32,
-    signatures_hex: Vec<String>,
-    sighash_hex: String,
-) -> Result<signing::VerifyResult, String> {
-    signing::verify_threshold(&public_keys_hex, threshold, &signatures_hex, &sighash_hex)
+    signing::render_signing_message(
+        super::asm_admin::sequence_number(&seqno)?,
+        &action_hex,
+        network,
+    )
 }
 
 #[tauri::command]

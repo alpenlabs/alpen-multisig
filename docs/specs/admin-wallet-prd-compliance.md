@@ -1,3 +1,5 @@
+> **Outdated** — Fee bump coverage for ASM commits under §4.3.3. See [ASM admin local database](asm-admin-local-database.md).
+
 # Admin Wallet program — PRD compliance matrix
 
 **PRD source:** [`docs/0-prd/06-prd-hardware-signer-and-block-payouts-update.md`](../0-prd/06-prd-hardware-signer-and-block-payouts-update.md) (current snapshot; rows below still carry the §-IDs of `03-prd-update.md`, which the 06 renumbering does not move for this program)  

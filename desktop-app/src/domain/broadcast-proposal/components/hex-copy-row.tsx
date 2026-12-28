@@ -1,13 +1,5 @@
 import { CopyButton } from '@/components/copy-button'
 
-/**
- * A labelled, truncated hex value with a copy button — a txid on the progress
- * stepper, a raw signed transaction on the manual-send panel.
- *
- * One implementation on purpose: the panel that renders raw transactions was
- * extracted from the stepper, and copying this row alongside it would have been
- * the same "one rule, two copies" the cancel gate cost this phase.
- */
 export function HexCopyRow({ label, value }: { label: string; value: string }) {
 	return (
 		<div>

@@ -6,9 +6,9 @@ alwaysApply: true
 # Key Conventions
 
 - **Protocol alignment**: SPS-50, SPS-51, SPS-65 are source of truth
-- **Backend is coordination only**: proposal creation, signature collection, lifecycle tracking — never re-implement protocol validity rules
+- **ASM coordinator** — Sign in, store and sync bundles by role. The app checks every bundle, computes status and sends. Only the ASM decides protocol validity.
 - **Signer safety**: Explicit confirmation steps, authority context, high-signal errors
-- **Manual fallback**: Users can aggregate signatures and broadcast if backend unavailable
+- **Offline ASM work** — Exchange complete bundles. Skip sign-in and sync.
 - **Error handling**: `anyhow::Result` for binaries, `thiserror` for libraries
 - **Frontend**: Use tabs, single quotes, ~120 char lines, strict equality
 - **Naming**: Use kebab-case for directories and file names

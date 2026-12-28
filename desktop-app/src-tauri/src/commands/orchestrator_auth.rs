@@ -33,9 +33,10 @@ pub async fn orchestrator_auth_start(
 #[tauri::command]
 pub async fn orchestrator_auth_complete(
     input: CompleteOrchestratorAuthInput,
+    app: tauri::State<'_, desktop_app::application::asm_admin::AsmAdminState>,
 ) -> Result<OrchestratorAuthSessionView, String> {
     validate_orchestrator_base_url(&input.base_url)?;
-    orchestrator_auth::complete_auth(
+    let session = orchestrator_auth::complete_auth(
         &input.base_url,
         CompleteOrchestratorAuthRequest {
             challenge_id: input.challenge_id,
@@ -44,7 +45,12 @@ pub async fn orchestrator_auth_complete(
             signature_format: input.signature_format,
         },
     )
-    .await
+    .await?;
+    let authority = desktop_app::domain::authority::Authority::from_wire(&session.authority)
+        .map_err(|error| error.to_string())?;
+    app.signed_in(authority).await;
+
+    Ok(session)
 }
 
 #[tauri::command]

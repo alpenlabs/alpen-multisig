@@ -1,0 +1,30 @@
+[package]
+name = "asm-admin-core"
+version = "0.5.0-rc.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bitcoin.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error = "0.1"
+ssz.workspace = true
+strata-asm-admin-threshold-sig.workspace = true
+strata-asm-admin-types.workspace = true
+strata-asm-common.workspace = true
+strata-asm-proto-administration.workspace = true
+strata-asm-proto-bridge.workspace = true
+strata-asm-proto-checkpoint.workspace = true
+strata-asm-txs-admin.workspace = true
+strata-crypto.workspace = true
+strata-identifiers.workspace = true
+strata-predicate.workspace = true
+thiserror = "1"
+
+[dev-dependencies]
+bitcoin-bosd.workspace = true
+strata-asm-bridge-types.workspace = true
+strata-asm-params.workspace = true
+strata-asm-spec = { git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }

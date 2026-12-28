@@ -93,7 +93,7 @@ electrs runs alongside bitcoind and exposes the Electrum protocol on port **6040
 
 # Terminal 2: run orchestrator from source (in-memory storage: the stack's
 # Postgres is not reachable from the host)
-BITCOIN_RPC_USER=user BITCOIN_RPC_PASS=password cargo run -p orchestrator-be
+cargo run -p orchestrator-be
 
 # Terminal 3: (optional) watch logs
 docker compose -f staging/docker-compose.local.yml logs -f

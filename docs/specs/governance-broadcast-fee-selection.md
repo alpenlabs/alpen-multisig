@@ -1,3 +1,5 @@
+> **Outdated** — Replace signals and fee bumps for ASM commits. See [ASM admin local database](asm-admin-local-database.md).
+
 # Governance Broadcast — Fee Rate Selection
 
 ## 1. Purpose

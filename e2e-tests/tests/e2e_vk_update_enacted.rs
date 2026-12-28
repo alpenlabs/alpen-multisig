@@ -35,13 +35,11 @@ use bitcoin::secp256k1::Secp256k1;
 use bitcoin::Amount;
 use bitcoind_async_client::traits::{Reader, Wallet};
 use rand::rngs::OsRng;
-use ssz::Decode;
-use strata_asm_txs_admin::actions::MultisigAction;
 use strata_predicate::PredicateTypeId;
 
 use desktop_app::domain::action::{Action, VkUpdate};
 use desktop_app::domain::authority::Authority;
-use desktop_app::domain::proposal::ProposalSignature;
+use desktop_app::infrastructure::broadcast_tx::SignatureFile;
 use desktop_app::infrastructure::{action_codec, broadcast_tx, signing};
 
 fn anyhow_string<T>(r: Result<T, String>) -> anyhow::Result<T> {
@@ -133,11 +131,11 @@ async fn run_ol_stf_vk_update_enacted(fixture: &SignerUpdateEnactedFixture) -> a
     );
 
     let proposal_sigs = vec![
-        ProposalSignature {
+        SignatureFile {
             signer_pubkey: a_hex.clone(),
             signature_hex: sig_a.signature_hex,
         },
-        ProposalSignature {
+        SignatureFile {
             signer_pubkey: b_hex.clone(),
             signature_hex: sig_b.signature_hex,
         },
@@ -157,17 +155,23 @@ async fn run_ol_stf_vk_update_enacted(fixture: &SignerUpdateEnactedFixture) -> a
     // Derive commit address and build the reveal tx.
     let secp = Secp256k1::new();
     let envelope_keypair = UntweakedKeypair::new(&secp, &mut OsRng);
-    let (commit_address, reveal_script, taproot_spend_info) =
-        anyhow_string(broadcast_tx::derive_commit_address(
-            &envelope_keypair,
-            &payload_bytes,
-            bitcoin::Network::Regtest,
-        ))?;
+    let change_addr: bitcoin::Address = harness.client.get_new_address().await?;
+    let change_spk = change_addr.script_pubkey();
+    let reveal = anyhow_string(broadcast_tx::Reveal::new(
+        &envelope_keypair,
+        &payload_bytes,
+        bitcoin::Network::Regtest,
+        &action_hex,
+        harness.asm_params.magic,
+        change_spk,
+    ))?;
+    let rate = desktop_app::domain::fee_rate::FeeRate::new(2_000, 1_000)?;
+    let amount = anyhow_string(reveal.commit_amount(rate))?;
 
     let commit_txid_str = harness
         .bitcoind
         .client
-        .send_to_address(&commit_address, Amount::from_sat(10_000))?
+        .send_to_address(&reveal.commit_address, Amount::from_sat(amount))?
         .0;
     let commit_txid: bitcoin::Txid = commit_txid_str.parse()?;
     let commit_tx = harness
@@ -179,20 +183,7 @@ async fn run_ol_stf_vk_update_enacted(fixture: &SignerUpdateEnactedFixture) -> a
     // Mine the commit block before broadcasting the reveal.
     let _ = harness.mine_block(None).await?;
 
-    let change_addr: bitcoin::Address = harness.client.get_new_address().await?;
-    let change_spk = change_addr.script_pubkey();
-    let action_strata = MultisigAction::from_ssz_bytes(&hex::decode(&action_hex)?)?;
-    let reveal_tx = anyhow_string(broadcast_tx::build_reveal_tx(
-        &envelope_keypair,
-        &reveal_script,
-        &taproot_spend_info,
-        &commit_tx,
-        &commit_address.script_pubkey(),
-        &action_strata,
-        harness.asm_params.magic,
-        change_spk,
-        1_000,
-    ))?;
+    let reveal_tx = anyhow_string(reveal.sign(&envelope_keypair, &commit_tx))?;
 
     let _ = harness.submit_and_mine_tx(&reveal_tx).await?;
 

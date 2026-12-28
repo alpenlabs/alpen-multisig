@@ -54,10 +54,13 @@ cd desktop-app && npm run tauri dev   # Full desktop app (Rust + React)
 
 ## Architecture
 
-**Cargo workspace** with 3 members: `orchestrator-be`, `desktop-app/src-tauri`, `e2e-tests`
+**Cargo workspace** with six members
 
-- **`orchestrator-be`** — Offchain coordination backend (Axum HTTP). Domain-driven layout: `domain/`, `application/`, `infrastructure/`, `handlers/`, `state.rs`, `config.rs`, `error.rs`. Entry: `src/main.rs`. Postgres when `DATABASE_URL` is set; in-memory repo for local dev without it.
-- **`desktop-app/src-tauri`** — Tauri 2 desktop shell. Rust backend process communicates with React frontend via IPC (`invoke()`). Entry: `src/main.rs`
+- **`orchestrator-be`** — Axum coordinator. Role-scoped sign-in and bundle storage in Postgres or memory.
+- **`asm-admin-core`** — Shared ASM bundle checks and merge rules. Only the app uses the [status rules](docs/specs/asm-admin-local-database.md#status-of-a-bundle).
+- **`payout-admin-core`** — Shared block payout checks and bundle rules.
+- **`regtest-dev-api`** — Local regtest services.
+- **`desktop-app/src-tauri`** — Tauri 2 shell. Keeps ASM bundles in memory, reads the ASM and broadcasts from the Admin Wallet.
 - **`e2e-tests`** — Workspace member. Integration tests against Alpen/Strata protocol crates. See `docs/architecture/adrs/001-alpen-crate-dependencies.md` for dependency strategy.
 
 **Frontend** (`desktop-app/src/`): React 18 + TypeScript + Vite + react-router-dom. Current layout: `components/`, `contexts/`, `hooks/`, `screens/`, `wallet/`, `api/tauri-bridge.ts`, `api/signing.ts`, `types/`, `App.tsx`, `main.tsx`
@@ -71,9 +74,9 @@ Alpen/Strata crates are not on crates.io — consumed as git dependencies. Share
 ## Key Conventions
 
 - **Protocol alignment**: SPS-50, SPS-51, SPS-65 are source of truth
-- **Backend is coordination only**: proposal creation, signature collection, lifecycle tracking — never re-implement protocol validity rules
+- **ASM coordinator** — Sign in, store and sync bundles by role. The app checks every bundle, computes status and sends. Only the ASM decides protocol validity.
 - **Signer safety**: Explicit confirmation steps, authority context, high-signal errors
-- **Manual fallback**: Users can aggregate signatures and broadcast if backend unavailable
+- **Offline ASM work** — Exchange complete bundles. Skip sign-in and sync.
 - **Error handling**: `anyhow::Result` for binaries, `thiserror` for libraries
 - **Frontend**: Use tabs, single quotes, ~120 char lines, strict equality
 - **Naming**: Use kebab-case for directories and file names
@@ -106,5 +109,5 @@ Rules in `.claude/rules/` auto-load based on `paths` frontmatter — only the ru
 
 - `typescript-standards.md` — Loaded for `desktop-app/src/**/*.{ts,tsx}`
 - `react-frontend-patterns.md` — Loaded for `desktop-app/src/**/*.{ts,tsx}`
-- `rust-backend-standards.md` — Loaded for `orchestrator-be/**/*.rs`, `desktop-app/src-tauri/**/*.rs`
+- `rust-backend-standards.md` — Loaded for `orchestrator-be/**/*.rs`, `desktop-app/src-tauri/**/*.rs`, `asm-admin-core/**/*.rs`
 - `backend-api-conventions.md` — Loaded for `orchestrator-be/**/*.rs`

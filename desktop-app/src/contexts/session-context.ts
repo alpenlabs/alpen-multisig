@@ -1,5 +1,5 @@
 import { createContext } from 'react'
-import type { AuthRole, AuthSession } from '@/api/authentication'
+import type { AuthRole } from '@/types/auth-role'
 import type { WalletAccountInfo, WalletAdapter, WalletAdapterOptions, WalletVendor } from '@/wallet/types'
 
 export type SigningStepInfo = {
@@ -9,18 +9,18 @@ export type SigningStepInfo = {
 }
 
 export type SessionContextValue = {
+	openRole: AuthRole | null
+	offline: boolean
+	markSignedOut: () => void
 	remainingMs: number
 	sessionTimeLabel: string
 	sessionWarning: boolean
-	connectOrchestratorSession: () => Promise<void>
-	connectOnChainSession: () => Promise<void>
+	connectOrchestratorSession: (workOffline?: boolean) => Promise<void>
+
 	disconnectSession: () => Promise<void>
-	ensureOrchestratorSession: () => Promise<void>
+
 	extendOrchestratorSession: () => Promise<void>
-	session: AuthSession | null
-	isAuthenticated: boolean
-	isOrchestratorSessionActive: boolean
-	isLoading: boolean
+
 	selectedRole: AuthRole
 	setSelectedRole: (role: AuthRole) => void
 	wallet: WalletAccountInfo | null

@@ -1,3 +1,5 @@
+> **Outdated** — ASM workspace dependencies, coordinator codec and proposal storage. See [ASM admin local database](../specs/asm-admin-local-database.md).
+
 # Alpen Protocol Dependencies and Upgrades
 
 Strata Multisig does not implement the governance protocol itself. It uses Alpen's own Rust crates for the

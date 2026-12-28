@@ -29,6 +29,7 @@ jobs:
               - 'desktop-app/**'
               - 'e2e-tests/**'
               - 'payout-admin-core/**'
+              - 'asm-admin-core/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               # Root npm manifest/lockfile drive `npm ci` and the `npm audit` gate,
@@ -43,7 +44,7 @@ jobs:
     if: needs.detect-changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     continue-on-error: false
-    # A real Postgres for the orchestrator's repository tests (`--ignored postgres_`).
+    # The coordinator repository tests and ASM regtest flows share this service.
     services:
       postgres:
         image: postgres:15
@@ -132,12 +133,15 @@ jobs:
       - name: Test workspace
         run: cargo test --workspace
 
-      # Ignored by default because they need outside services: the repository SQL against the
-      # Postgres service above, and the commit + reveal reconcile against a regtest bitcoind (#605).
-      - name: Orchestrator integration tests (Postgres, regtest bitcoind)
+      - name: ASM admin regtest (memory and Postgres)
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+        run: cargo test --workspace --test e2e_asm_admin -- --ignored
+
+      - name: Orchestrator integration tests (Postgres)
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
-        run: cargo test -p orchestrator-be -- --ignored postgres_ regtest_
+        run: cargo test -p orchestrator-be -- --ignored postgres_
 
       # Everything above builds with debug_assertions. Dependencies can gate impls on it (trezor-thp
       # derives Debug only in debug builds), so code that compiles here can still break the release

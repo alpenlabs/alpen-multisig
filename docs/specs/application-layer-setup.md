@@ -1,3 +1,5 @@
+> **Outdated** — Proposal handlers and signature commands. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Application Layer Setup
 
 ## Objective

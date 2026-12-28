@@ -7,10 +7,7 @@ use desktop_app::domain::action::{
 use desktop_app::domain::authority::Authority;
 use desktop_app::domain::signer_id::SignerId;
 use desktop_app::infrastructure::action_codec;
-use desktop_app::infrastructure::asm_status_rpc;
-use desktop_app::infrastructure::broadcast_env;
 use desktop_app::infrastructure::network_env;
-use desktop_app::infrastructure::node_config_store::NodeConfigState;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize)]
@@ -569,30 +566,4 @@ mod tests {
             other => panic!("expected Cancel, got {other:?}"),
         }
     }
-}
-
-#[tauri::command]
-pub async fn build_cancel_action_hex(
-    target_action_hex: String,
-    wallet_session: tauri::State<'_, desktop_app::application::wallet_session::WalletSession>,
-    node_config: tauri::State<'_, NodeConfigState>,
-) -> Result<BuildActionHexResponse, String> {
-    let cfg = node_config
-        .0
-        .read()
-        .map_err(|e| format!("lock error: {e}"))?
-        .clone();
-    let env =
-        broadcast_env::load_broadcast_env(&wallet_session, &cfg).map_err(|e| e.to_string())?;
-    let update_id = asm_status_rpc::find_update_id_in_queue(&env.asm_rpc_url, &target_action_hex)
-        .await?
-        .ok_or_else(|| {
-            "The update has not been confirmed in the ASM queue yet. \
-             Wait for the reveal transaction to confirm before canceling."
-                .to_string()
-        })?;
-    let action_hex =
-        action_codec::encode_cancel_hex_for_target(&target_action_hex, update_id as u64)
-            .map_err(|e| e.to_string())?;
-    Ok(BuildActionHexResponse { action_hex })
 }

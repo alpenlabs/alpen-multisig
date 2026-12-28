@@ -1,51 +1,59 @@
-# E2E Tests — Strata Multisig
+# Strata Multisig end-to-end tests
 
-End-to-end integration tests that exercise the moving parts of the multisig stack against real Alpen/Strata crates and a real orchestrator process.
+Use the workspace's pinned Rust nightly and put Bitcoin Core 30.2 (`bitcoind`) on `PATH`.
+The first build needs access to the Alpen git dependencies.
 
-This crate is a member of the Cargo workspace and is gated by the workspace `rust-toolchain.toml` (nightly; see [`docs/2-discovery/15-nightly-dependency-finding.md`](../docs/2-discovery/15-nightly-dependency-finding.md)).
+## ASM admin flows
 
-## Test suites
+[The three flows](tests/e2e_asm_admin.rs) each start a fresh regtest node and an ASM worker.
+They run the Rust app in process with two independent wallets and databases. The native session
+is process-wide, so each app signs in with its own mnemonic before an online refresh.
+A local RPC endpoint serves the worker's latest anchor. A small [Electrum adapter](tests/asm_admin/electrum.rs)
+reads confirmed history from Bitcoin Core and submits transactions to the same node.
+Every deposit and pair is mined before the next wallet sync.
 
-| Test | What it covers | External requirements |
-|---|---|---|
-| [`e2e_admin_subprotocol`](./tests/e2e_admin_subprotocol.rs) | Full admin action flow against the upstream Alpen/Strata crates: generate signer keys → build `MultisigAction` → SPS-65 tagged sighash → ECDSA threshold signatures → SSZ-encoded SPS-50+51 transaction → parse back and verify. Stops before broadcast. Background in [`docs/2-discovery/03-poc1-findings.md`](../docs/2-discovery/03-poc1-findings.md). | None |
-| [`e2e_admin_commit_reveal`](./tests/e2e_admin_commit_reveal.rs) | On-chain commit → reveal with regtest + harness: funded envelope, mined commit, reveal tx, parse SPS payload and verify threshold signatures. | `bitcoind` in `PATH` |
-| [`e2e_propose_sign`](./tests/e2e_propose_sign.rs) | Desktop ↔ orchestrator integration. Spawns the real `orchestrator-be` binary as a subprocess and drives the desktop `application::proposals` layer over real HTTP (create → get → approve → verify_threshold). Exercises domain + action_codec + signing without pulling Strata crates into the desktop app. | None (builds and launches the orchestrator binary on a random port) |
-| [`e2e_harness_hello_world`](./tests/e2e_harness_hello_world.rs) | Smoke test for the reusable ASM test harness (`src/test_harness.rs`). Boots Bitcoin regtest, launches the ASM worker, mines one block, and asserts that the processed height advances. Skipped at runtime if `bitcoind` is not in `PATH`. | `bitcoind` in `PATH` |
-| [`e2e_signer_update_enacted_light`](./tests/e2e_signer_update_enacted_light.rs) | Desktop signing + `broadcast_tx` against regtest + ASM: multisig update is committed, revealed, mined past confirmation depth, and **enacted** state is asserted via `AdministrationSubprotoState`. Uses shared fixtures in [`src/fixtures/`](./src/fixtures/). Two cases: `DEFAULT_REPO_ASM` (confirmation depth 144) and `FAST_ENACTMENT` (depth 5). Skipped if `bitcoind` is missing. | `bitcoind` in `PATH` |
-| [`e2e_enactment_predicate`](./tests/e2e_enactment_predicate.rs) | `asm_enactment::is_multisig_update_enacted_in_admin_state` is **false** right after reveal is queued and **true** after mining past `confirmation_depth` (`FAST_ENACTMENT`). Guards coordination-layer enacted timing. | `bitcoind` in `PATH` |
-| [`e2e_council_rotation`](./tests/e2e_council_rotation.rs) | Tx type 15 against regtest + ASM: an administrator-authorized Security Council rotation queues at its own live depth, enacts exactly at activation and changes which council quorum can trigger Defcon 1; a separate path cancels the exact queued action and proves the council stays unchanged past activation. Uses fixed disjoint administrator/council keys and measured heights. | `bitcoind` in `PATH` |
+- **Propose to Enacted** checks both apps from Pending through Approved and Awaiting enactment
+  to Enacted. After restart the sender starts empty, downloads the bundle and shows Outcome unknown
+  with no send history.
+- **Cancel** sends a separate co-signed cancel before activation. Both apps show Canceled for
+  the update and Enacted for the cancel. The ASM signer set stays unchanged past activation.
+- **Offline** exchanges exported bundle text in both directions. The coordinator starts only after
+  enactment. On sign-in the app uploads the complete bundle.
 
-## Shared fixtures (`src/fixtures`)
+Each send checks the mined pair against the preview and returned TXIDs, including both fees and
+the commit's replace signal. The [fixture](src/fixtures/signer_update_enacted.rs) gives signer
+updates a five-block wait. Both apps refresh after every block. An observer that misses a block
+at activation must show Outcome unknown.
 
-Deterministic JSON + mnemonic profiles live in the library crate so integration tests stay thin. [`fixtures::signer_update_enacted`](./src/fixtures/signer_update_enacted.rs) defines `DEFAULT_REPO_ASM` and `FAST_ENACTMENT`; signer A uses the primary demo mnemonic at `m/84'/0'/73'/0/0`, signer B uses `DEMO_COSIGN_MNEMONIC` at the same path (see `scripts/asm-params.example.json` `keys[1]`). Derivation must stay aligned with `desktop_app::infrastructure::signing::list_mnemonic_addresses`.
+The flows are ignored by default because they launch the separately built coordinator binary.
+Build and run with in-memory storage from the workspace root.
 
-## Requirements
+```sh
+cargo build -p orchestrator-be
+cargo test -p alpen-multisig-e2e-tests --test e2e_asm_admin -- --ignored memory_
+```
 
-- **Rust nightly** pinned via the workspace `rust-toolchain.toml`.
-- Internet access on first build (git dependencies from `alpenlabs/asm` and `alpenlabs/strata-common`).
-- **`bitcoind` in `PATH`** for any test that boots regtest (`e2e_harness_hello_world`, `e2e_admin_commit_reveal`, `e2e_signer_update_enacted_light`, `e2e_council_rotation`). GitHub Actions installs **Bitcoin Core 30.2** from [bitcoincore.org](https://bitcoincore.org/en/download/) (Ubuntu 24.04 runners do not provide an apt `bitcoind` package). The harness builds with the corepc `30_2` features (ADR-008), so the binary must be 30.x: with a missing binary the suites skip instead of failing. Locally, install `bitcoind` however you prefer (distro package when available, or the same tarball) and ensure it is on `PATH`.
+With `DATABASE_URL` set to a disposable Postgres service whose user can create databases,
+run the Postgres cases. SQLx isolates each case in a fresh database. The coordinator runs the
+migrations. CI runs both storage modes by omitting the name filter.
 
-## Run
+```sh
+cargo test -p alpen-multisig-e2e-tests --test e2e_asm_admin -- --ignored postgres_
+```
+
+## Protocol tests
 
 ```sh
 cargo test -p alpen-multisig-e2e-tests
 ```
 
-Run a single test:
+These regtest suites skip when `bitcoind` is missing.
 
-```sh
-cargo test -p alpen-multisig-e2e-tests --test e2e_admin_subprotocol
-```
-
-Enacted signer-update tests (default + fast confirmation fixture):
-
-```sh
-cargo test -p alpen-multisig-e2e-tests --test e2e_signer_update_enacted_light -- --nocapture
-```
-
-Security Council rotation (enacted, membership effect and cancelled paths):
-
-```sh
-cargo test -p alpen-multisig-e2e-tests --test e2e_council_rotation -- --nocapture
-```
+- [Harness smoke test](tests/e2e_harness_hello_world.rs) checks that the worker processes mined blocks.
+- [Council rotation](tests/e2e_council_rotation.rs) checks administrator authorization, activation,
+  cancellation and which quorum can trigger Defcon 1 after rotation.
+- [Defcon](tests/e2e_defcon_probe.rs) checks the signing message and delayed or canceled safe harbor activation.
+- [Safe harbor address](tests/e2e_safe_harbor_address.rs) covers activation, cancellation and a frozen
+  destination that stays unchanged even after the update leaves the queue.
+- [Verification key update](tests/e2e_vk_update_enacted.rs) checks that the checkpoint subprotocol
+  holds the pending OL key while the active key remains unchanged.

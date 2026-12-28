@@ -32,7 +32,7 @@ type Props = {
 		selectedAuthorityLabel: string | null
 		options: AuthorityOption[]
 		isAuthenticating: boolean
-		isAuthenticated: boolean
+
 		authError: string | null
 		authOkMessage: string | null
 		signingStep: SigningStepInfo | null
@@ -40,7 +40,7 @@ type Props = {
 		onContinueToAuthenticate: () => void
 		onBackToAuthority: () => void
 		onAuthenticate: () => void
-		onManualProposal: () => void
+		onWorkOffline: () => void
 	} | null
 }
 
@@ -170,7 +170,7 @@ export function HwWalletConnect({
 						walletVendor={walletVendor}
 						onBackToAuthority={authoritySelection.onBackToAuthority}
 						onAuthenticate={authoritySelection.onAuthenticate}
-						onManualProposal={authoritySelection.onManualProposal}
+						onWorkOffline={authoritySelection.onWorkOffline}
 					/>
 				)}
 			{state.phase === 'selected' && state.selectedEntry && state.account && authoritySelection === null && (

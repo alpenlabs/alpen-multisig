@@ -1,3 +1,5 @@
+> **Outdated** — ASM send commands and coordinator reports. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Retire operator hot key (interim Admin Wallet derivation)
 
 ## Objective

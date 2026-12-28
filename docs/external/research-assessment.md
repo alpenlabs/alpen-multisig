@@ -1,3 +1,5 @@
+> **Outdated** — Coordinator responsibilities and ASM proposal status. See [ASM admin local database](../specs/asm-admin-local-database.md).
+
 # Protocol Research and Integration Assessment
 
 This document provides a comprehensive technical assessment of the Strata Multisig system, covering protocol integration, hardware wallet compatibility, and system architecture.

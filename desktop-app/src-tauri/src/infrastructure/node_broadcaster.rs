@@ -107,7 +107,6 @@ impl TxBroadcaster for NodeBroadcaster {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use bitcoin::Transaction;
     use std::sync::Mutex;
 
     /// Stub node: `submitpackage` and each `sendrawtransaction` answer from a script.
@@ -144,9 +143,6 @@ mod tests {
         async fn submit_package(&self, _: &[String]) -> Result<(), RpcError> {
             self.package_result.clone()
         }
-        async fn get_transaction_confirmations(&self, _: &str) -> Result<u32, String> {
-            unimplemented!()
-        }
         async fn estimate_smart_fee_sat_per_kvb(&self, _: u16) -> Result<u64, String> {
             unimplemented!()
         }
@@ -157,12 +153,6 @@ mod tests {
             &self,
             _: &str,
         ) -> Result<u32, crate::infrastructure::bitcoin_rpc::RpcError> {
-            unimplemented!()
-        }
-        async fn get_raw_transaction(&self, _: &str) -> Result<Transaction, String> {
-            unimplemented!()
-        }
-        async fn get_block_count(&self) -> Result<u64, String> {
             unimplemented!()
         }
     }

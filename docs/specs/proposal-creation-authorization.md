@@ -1,3 +1,5 @@
+> **Outdated** — Proposal routes and session requirements for local work. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Proposal Creation Authorization by Canonical Signer Set
 
 ## Objective

@@ -10,8 +10,10 @@ import {
 	buildVkUpdateHex,
 	type BuildActionHexResponse,
 } from '@/api/action-builder'
-import { authorityFromRole, orchestratorAuthGetSession, getOrchestratorBaseUrl } from '@/api/orchestrator-auth'
-import { createProposal, getNextSeqNo, type Proposal } from '@/api/proposals'
+import { authorityFromRole } from '@/api/orchestrator-auth'
+import { asmAdmin } from '@/api/asm-admin'
+import { useAsm } from '@/hooks/use-asm'
+import { assertWalletPubkeyBinding } from '@/domain/sign-proposal/wallet-binding'
 import { computeSighash } from '@/api/signing'
 import { useSession } from '@/hooks/use-session'
 import { useWalletSession } from '@/hooks/use-wallet-session'
@@ -21,38 +23,19 @@ import type { ProposalPreview } from '../model/create-proposal.types'
 import { multisigTargetAuthority } from '../model/multisig-target'
 import type { ApiResult } from '@/types'
 
-export const SESSION_EXPIRED_REAUTH_MESSAGE = 'Session expired. Re-authenticate to continue.'
-
 /** Every builder answers the same shape; a failure here must reach the signer, never a blank hex. */
 function unwrapActionHex(result: ApiResult<BuildActionHexResponse>): string {
 	if (!result.ok) throw new Error(result.error)
 	return result.data.actionHex
 }
 
-export function isSessionExpiredReauthError(error: unknown): boolean {
-	return String(error).includes(SESSION_EXPIRED_REAUTH_MESSAGE)
-}
-
-export type UseCreateProposalReturn = {
-	nextSeqNo: number | null
-	isLoadingSeqNo: boolean
-	currentVk: CurrentVk | null
-	isLoadingCurrentVk: boolean
-	currentOperators: string[]
-	isLoadingOperators: boolean
-	isSubmitting: boolean
-	error: string | null
-	createdProposal: Proposal | null
-	computeProposalPreview: (data: CreateProposalFormValues) => Promise<ProposalPreview | null>
-	submitCreateProposal: (data: CreateProposalFormValues) => Promise<void>
-	clearError: () => void
-}
-
-export function useCreateProposal(): UseCreateProposalReturn {
+export function useCreateProposal() {
+	const { authority, signerPubkey, refresh } = useAsm()
 	const { adapter } = useWalletSession()
 	const { selectedRole } = useSession()
 
-	const [nextSeqNo, setNextSeqNo] = useState<number | null>(null)
+	const [sequenceError, setSequenceError] = useState<string | null>(null)
+	const [nextSeqNo, setNextSeqNo] = useState<string | null>(null)
 	const [isLoadingSeqNo, setIsLoadingSeqNo] = useState(true)
 	const [currentVk, setCurrentVk] = useState<CurrentVk | null>(null)
 	const [isLoadingCurrentVk, setIsLoadingCurrentVk] = useState(true)
@@ -65,15 +48,7 @@ export function useCreateProposal(): UseCreateProposalReturn {
 	// rejected preview or submit is a verdict about the values it was given, so it stops being
 	// about anything the moment those values change.
 	const clearError = useCallback(() => setError(null), [])
-	const [createdProposal, setCreatedProposal] = useState<Proposal | null>(null)
-
-	async function assertValidSessionForProposalCreation() {
-		const sessionResult = await orchestratorAuthGetSession()
-		if (!sessionResult.ok) throw new Error(sessionResult.error)
-		if (sessionResult.data === null) {
-			throw new Error(SESSION_EXPIRED_REAUTH_MESSAGE)
-		}
-	}
+	const [createdProposal, setCreatedProposal] = useState<string | null>(null)
 
 	async function buildActionHex(formData: CreateProposalFormValues): Promise<string> {
 		const sessionAuthority = authorityFromRole(selectedRole)
@@ -142,15 +117,16 @@ export function useCreateProposal(): UseCreateProposalReturn {
 	useEffect(() => {
 		let cancelled = false
 		setIsLoadingSeqNo(true)
-		getNextSeqNo({ baseUrl: getOrchestratorBaseUrl() }).then((result) => {
+		asmAdmin('asm_admin_next_seq_no', { authority }).then((result) => {
 			if (cancelled) return
 			setIsLoadingSeqNo(false)
 			if (result.ok) setNextSeqNo(result.data)
+			else setSequenceError(result.error)
 		})
 		return () => {
 			cancelled = true
 		}
-	}, [])
+	}, [authority])
 
 	useEffect(() => {
 		let cancelled = false
@@ -186,52 +162,38 @@ export function useCreateProposal(): UseCreateProposalReturn {
 		}
 	}, [])
 
-	async function submitCreateProposal(formData: CreateProposalFormValues) {
+	async function submitCreateProposal({ seqNo, actionHex }: ProposalPreview) {
+		if (!signerPubkey) return
+
 		setError(null)
 		setIsSubmitting(true)
 		try {
-			const seqNo = Number(formData.seqNo.trim())
-			if (!Number.isInteger(seqNo) || seqNo < 0) {
-				throw new Error('Sequence number must be a valid non-negative integer')
-			}
-
-			await assertValidSessionForProposalCreation()
-
-			const actionHex = await buildActionHex(formData)
-
 			const sighashResult = await computeSighash(seqNo, actionHex)
 			if (!sighashResult.ok) throw new Error(sighashResult.error)
 
-			const sig = await adapter.signSighash(sighashResult.data.sighashHex, { seqno: seqNo, actionHex })
-
-			const createResult = await createProposal({
-				baseUrl: getOrchestratorBaseUrl(),
+			const signature = await adapter.signSighash(sighashResult.data.sighashHex, { seqno: seqNo, actionHex })
+			assertWalletPubkeyBinding(signerPubkey, signature.publicKeyHex)
+			const result = await asmAdmin('asm_admin_create', {
+				authority,
 				seqNo,
 				actionHex,
-				signerPubkey: sig.publicKeyHex,
-				signatureHex: sig.signatureHex,
-				title: formData.title.trim() || undefined,
+				signerPubkey,
+				signatureHex: signature.signatureHex,
 			})
-			if (!createResult.ok) throw new Error(createResult.error)
-			setCreatedProposal(createResult.data)
-		} catch (err) {
-			if (isSessionExpiredReauthError(err)) {
-				throw err
-			}
-			setError(String(err))
+			if (!result.ok) throw new Error(result.error)
+			setCreatedProposal(result.data)
+		} catch (error) {
+			setError(String(error))
 		} finally {
 			setIsSubmitting(false)
+			void refresh()
 		}
 	}
 
 	async function computeProposalPreview(formData: CreateProposalFormValues): Promise<ProposalPreview | null> {
 		setError(null)
 		try {
-			const seqNo = Number(formData.seqNo.trim())
-			if (!Number.isInteger(seqNo) || seqNo < 0) {
-				throw new Error('Sequence number must be a valid non-negative integer')
-			}
-			await assertValidSessionForProposalCreation()
+			const seqNo = formData.seqNo.trim()
 			const actionHex = await buildActionHex(formData)
 			// The sighash is not shown and not carried: signing recomputes it. This call stays as a
 			// pre-flight check, so a draft that cannot be signed fails here instead of after the
@@ -240,15 +202,15 @@ export function useCreateProposal(): UseCreateProposalReturn {
 			if (!sighashResult.ok) throw new Error(sighashResult.error)
 			return { seqNo, actionHex }
 		} catch (err) {
-			if (isSessionExpiredReauthError(err)) {
-				throw err
-			}
 			setError(String(err))
 			return null
+		} finally {
+			void refresh()
 		}
 	}
 
 	return {
+		sequenceError,
 		nextSeqNo,
 		isLoadingSeqNo,
 		currentVk,

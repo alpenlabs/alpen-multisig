@@ -20,7 +20,7 @@ use strata_asm_txs_admin::signing_message::SigningMessage;
 #[serde(rename_all = "camelCase")]
 pub struct SighashResult {
     pub sighash_hex: String,
-    pub seqno: u64,
+    pub seqno: String,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -67,7 +67,7 @@ pub fn compute_sighash(
 
     Ok(SighashResult {
         sighash_hex: hex::encode(digest.0),
-        seqno,
+        seqno: seqno.to_string(),
     })
 }
 
@@ -310,7 +310,7 @@ mod tests {
         let result = compute_sighash(1, &demo_action_hex(), bitcoin::Network::Regtest)
             .expect("should succeed");
         assert_eq!(result.sighash_hex.len(), 64, "32 bytes = 64 hex chars");
-        assert_eq!(result.seqno, 1);
+        assert_eq!(result.seqno, "1");
     }
 
     #[test]

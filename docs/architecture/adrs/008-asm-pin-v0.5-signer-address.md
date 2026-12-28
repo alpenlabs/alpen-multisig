@@ -105,18 +105,17 @@ Every admin signature collected at `v0.1-alpha.11` fails verification after the 
 - **The bump is one compile boundary and one revert target.** The `29_0` and `30_2` features are mutually
   exclusive, and the threshold types cannot be mixed, so the pins, the identity change and the e2e
   harness land in one commit.
-- **`signer_pubkey` stays the backend's internal identity.** It is still the DB key, the auth subject and
+- **`signer_pubkey` stays the backend's internal identity.** It is the auth subject and
   the source of signature recovery. Every comparison against the ASM goes through the witness program,
   and the Admin ID is rendered on the chain's network. The device-native HRP never enters a comparison.
-- **The orchestrator needs the chain's network** to render the message it checks in `signed_by_quorum`.
-  Phase 3 added `BITCOIN_NETWORK` for this. A wrong value makes every quorum check fail.
+- **The orchestrator needs the chain's network** for `check_incoming`.
+  Set `BITCOIN_NETWORK` to match the bundles.
 - **The reset is mandatory.**
   - Old signer-update `action_hex` fails to decode, because the signer field shrinks from 33 bytes to 20.
   - Old signatures fail to verify.
   - The regtest genesis carries the old params format.
 
-  Run [`asm-pin-bump-reset.md`](../../operations/asm-pin-bump-reset.md) on local and staging. Nothing is
-  migrated.
+  [Recreate the coordinator database](../../operations/runbook.md) and [reset the stack](../../operations/asm-pin-bump-reset.md).
 - **We pin a release candidate.** If `v0.5.0` final changes the signed message or the signer identity, that
   is new scope. Otherwise the re-pin uses the reserve of Phase 7.
 

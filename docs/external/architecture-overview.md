@@ -1,3 +1,5 @@
+> **Outdated** — ASM proposal storage, status and send coordination. See [ASM admin local database](../specs/asm-admin-local-database.md).
+
 # Architecture Overview
 
 ## System Context

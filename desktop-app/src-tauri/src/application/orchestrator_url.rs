@@ -1,4 +1,4 @@
-//! Orchestrator backend URL policy — shared by auth and proposal IPC paths.
+//! Orchestrator backend URL policy — shared by auth and bundle IPC paths.
 
 use std::net::IpAddr;
 

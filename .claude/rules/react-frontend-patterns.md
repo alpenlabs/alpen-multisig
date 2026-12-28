@@ -46,10 +46,10 @@ paths:
 
 ## Product Flow Requirements
 
-- Preserve the required navigation flow: wallet connect -> address select -> multisig select -> nonce sign auth -> multisig dashboard
+- Preserve the required navigation flow: wallet connect -> address select -> multisig select -> sign in or work offline -> multisig dashboard
 - Always show signer-visible quorum progress (`collected / required`) for pending actions
-- Support copy/paste signature workflows with clear validation and failure feedback
-- Keep approved/pending/past views distinct and consistent with backend lifecycle semantics
+- Exchange complete ASM bundles and report omitted signers on import
+- If a screen shows the status of an ASM bundle, then use the [local app result](../../docs/specs/asm-admin-local-database.md#status-of-a-bundle).
 - Surface expiry windows and countdowns where the spec requires time-bounded actions
 
 ## Security and UX Constraints

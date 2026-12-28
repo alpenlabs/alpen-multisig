@@ -1,3 +1,5 @@
+> **Outdated** — ASM coordinator responsibilities. The app computes status and sends independently. See [ASM admin local database](../../specs/asm-admin-local-database.md).
+
 # ADR-006: Backend coordination boundary
 
 **Status:** Accepted  

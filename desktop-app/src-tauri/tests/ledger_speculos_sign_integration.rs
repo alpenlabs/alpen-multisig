@@ -7,8 +7,8 @@
 //!   cargo test -p desktop-app --test ledger_speculos_sign_integration -- --nocapture
 
 use bdk_bitcoind_rpc::bitcoincore_rpc::RpcApi;
-use bdk_wallet::bitcoin::FeeRate as BdkFeeRate;
 use desktop_app::application::wallet_session::WalletSession;
+use desktop_app::domain::fee_rate::FeeRate;
 use desktop_app::infrastructure::admin_wallet::get_external_address;
 use desktop_app::infrastructure::hw_wallet::hw_psbt_signer::HwDeviceType;
 use desktop_app::infrastructure::hw_wallet::ledger;
@@ -94,9 +94,13 @@ async fn ledger_signs_admin_commit_psbt_without_register_wallet() {
     let _ = svc.sync().await.expect("sync");
 
     let commit_dest = fund_addr.clone();
-    let fee_rate = BdkFeeRate::from_sat_per_vb(2).unwrap_or(BdkFeeRate::BROADCAST_MIN);
-    let tx = svc
-        .build_signed_commit(&commit_dest, 50_000, fee_rate)
+    let fee_rate = FeeRate::new(2_000, 1_000).unwrap();
+    let preview_fee = svc
+        .preview_commit_fee(&recv, 50_000, fee_rate)
+        .await
+        .unwrap();
+    let (tx, _) = svc
+        .build_signed_commit(&commit_dest, 50_000, fee_rate, preview_fee)
         .await
         .expect("build_signed_commit with Ledger PSBT sign");
 

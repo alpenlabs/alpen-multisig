@@ -1,3 +1,5 @@
+> **Outdated** — Proposal access, send checks and manual fallback. See [ASM admin local database](../specs/asm-admin-local-database.md).
+
 # Security Review Summary
 
 **Satisfies: Proposal §Deliverables** — Security review of signing integration and authentication

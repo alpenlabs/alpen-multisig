@@ -10,12 +10,13 @@ path = "src/main.rs"
 
 [features]
 # Compiles the in-process ASM mock (mock:// RPC URLs) used by local dev and the
-# Rust e2e suite. MUST NOT be enabled for production builds — the mock bypasses
-# all on-chain authorization checks (membership, threshold, seqno, enactment).
+# sign-in tests. MUST NOT be enabled for production builds — the mock bypasses
+# on-chain membership checks.
 # See orchestrator-be/src/infrastructure/asm_role_membership.rs.
-dev-mocks = []
+dev-mocks = ["dep:strata-asm-admin-threshold-sig"]
 
 [dependencies]
+asm-admin-core.workspace = true
 bdk_electrum = { workspace = true }
 payout-admin-core = { workspace = true, features = ["electrum"] }
 axum = { version = "0.7", features = ["macros"] }
@@ -24,39 +25,27 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = "1"
 anyhow = "1"
-chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-tower-http = { version = "0.5", features = ["trace", "cors", "request-id"] }
+tower-http = { version = "0.5", features = ["trace", "cors"] }
 dotenvy = "0.15"
 async-trait = "0.1"
-futures = "0.3"
 bitcoin = { workspace = true }
 rand = { workspace = true }
 hex = "0.4"
-sha2 = "0.10"
 reqwest = { workspace = true }
-sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "macros", "migrate", "chrono"] }
-ssz = { workspace = true }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "macros", "migrate"] }
 strata-asm-common = { workspace = true }
-strata-asm-params = { workspace = true }
-strata-asm-proto-administration = { workspace = true }
-strata-asm-admin-threshold-sig = { workspace = true }
+strata-asm-admin-threshold-sig = { workspace = true, optional = true }
 strata-asm-admin-types = { workspace = true }
 strata-asm-proto-bridge = { workspace = true }
-strata-asm-proto-checkpoint = { workspace = true }
-strata-asm-txs-admin = { workspace = true }
-strata-predicate = { workspace = true }
-strata-crypto = { workspace = true }
-strata-l1-txfmt = { workspace = true }
-strata-l1-envelope-fmt = { workspace = true }
 
 [dev-dependencies]
 payout-admin-core = { workspace = true, features = ["test-support"] }
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }
-# Test-only: building a `SafeHarborAddress` fixture needs the constructor, while production only
-# reads the installed one through inherent methods and compares bytes. Keeping these out of
-# `[dependencies]` is what keeps that true.
-bitcoin-bosd = { workspace = true }
-strata-asm-bridge-types = { workspace = true }
+ssz.workspace = true
+strata-asm-admin-threshold-sig.workspace = true
+strata-asm-txs-admin.workspace = true
+strata-asm-params.workspace = true
+strata-asm-spec = { git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }

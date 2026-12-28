@@ -1,24 +1,26 @@
 //! HTTP implementation of the `OrchestratorClient` trait.
 
 use crate::application::orchestrator_client::{
-    ApproveActionRequest, CancelTargetStatusResponse, CompleteOrchestratorAuthRequest,
-    CreateCancelProposalRequest, CreateProposalRequest, NextSeqNoResponse,
-    OrchestratorAuthChallenge, OrchestratorAuthSession, OrchestratorClient, OrchestratorError,
-    ProposalListResponse, StartOrchestratorAuthRequest, TransitionProposalRequest,
+    CompleteOrchestratorAuthRequest, OrchestratorAuthChallenge, OrchestratorAuthSession,
+    OrchestratorClient, OrchestratorError, StartOrchestratorAuthRequest,
 };
-use crate::domain::proposal::Proposal;
+use asm_admin_core::{bundle::BundleFile, wire::BUNDLES};
+use serde_json::value::RawValue;
 
 pub struct HttpOrchestratorClient {
-    base_url: String,
+    origin: String,
     client: reqwest::Client,
     token: Option<String>,
 }
 
 impl HttpOrchestratorClient {
     pub fn new(base_url: String) -> Self {
+        let base_url = base_url.trim_end_matches('/');
+        let origin = base_url.strip_suffix("/api/v1").unwrap_or(base_url);
+
         Self {
-            base_url,
-            client: reqwest::Client::new(),
+            origin: origin.to_string(),
+            client: super::rpc_timeout::rpc_client(),
             token: None,
         }
     }
@@ -72,7 +74,7 @@ impl OrchestratorClient for HttpOrchestratorClient {
     ) -> Result<OrchestratorAuthChallenge, OrchestratorError> {
         let req = self
             .client
-            .post(format!("{}/auth/challenge", self.base_url))
+            .post(format!("{}/api/v1/auth/challenge", self.origin))
             .json(&request);
         self.send_and_parse(req).await
     }
@@ -83,14 +85,16 @@ impl OrchestratorClient for HttpOrchestratorClient {
     ) -> Result<OrchestratorAuthSession, OrchestratorError> {
         let req = self
             .client
-            .post(format!("{}/auth/verify", self.base_url))
+            .post(format!("{}/api/v1/auth/verify", self.origin))
             .json(&request);
         self.send_and_parse(req).await
     }
 
     async fn auth_logout(&self) -> Result<(), OrchestratorError> {
-        let req =
-            self.with_auth_headers(self.client.post(format!("{}/auth/logout", self.base_url)))?;
+        let req = self.with_auth_headers(
+            self.client
+                .post(format!("{}/api/v1/auth/logout", self.origin)),
+        )?;
         let res = req
             .send()
             .await
@@ -103,189 +107,28 @@ impl OrchestratorClient for HttpOrchestratorClient {
         Ok(())
     }
 
-    async fn create_proposal(
-        &self,
-        request: CreateProposalRequest,
-    ) -> Result<Proposal, OrchestratorError> {
-        let req = self.with_auth_headers(
-            self.client
-                .post(format!("{}/proposals", self.base_url))
-                .json(&request),
-        )?;
-        self.send_and_parse(req).await
+    async fn bundles(&self) -> Result<Vec<Box<RawValue>>, OrchestratorError> {
+        self.send_and_parse(
+            self.with_auth_headers(self.client.get(format!("{}{BUNDLES}", self.origin)))?,
+        )
+        .await
     }
 
-    async fn get_proposal(&self, action_id: &str) -> Result<Proposal, OrchestratorError> {
-        let req = self.with_auth_headers(
-            self.client
-                .get(format!("{}/proposals/{}", self.base_url, action_id)),
-        )?;
-        self.send_and_parse(req).await
-    }
-
-    async fn get_cancel_target_status(
-        &self,
-        action_id: &str,
-    ) -> Result<CancelTargetStatusResponse, OrchestratorError> {
-        let req = self.with_auth_headers(self.client.get(format!(
-            "{}/proposals/{}/cancel-target-status",
-            self.base_url, action_id
-        )))?;
-        self.send_and_parse(req).await
-    }
-
-    async fn approve_action(
-        &self,
-        action_id: &str,
-        request: ApproveActionRequest,
-    ) -> Result<Proposal, OrchestratorError> {
-        let req = self.with_auth_headers(
-            self.client
-                .post(format!("{}/proposals/{}/approve", self.base_url, action_id))
-                .json(&request),
-        )?;
-        self.send_and_parse(req).await
-    }
-
-    async fn transition_to_approved(
-        &self,
-        action_id: &str,
-        request: TransitionProposalRequest,
-    ) -> Result<Proposal, OrchestratorError> {
-        let req = self.with_auth_headers(
-            self.client
-                .patch(format!("{}/proposals/{}", self.base_url, action_id))
-                .json(&request),
-        )?;
-        self.send_and_parse(req).await
-    }
-
-    async fn list_proposals(
-        &self,
-        status: Option<&str>,
-    ) -> Result<Vec<Proposal>, OrchestratorError> {
-        let mut req = self.client.get(format!("{}/proposals", self.base_url));
-        if let Some(status) = status {
-            req = req.query(&[("status", status)]);
-        }
-        let req = self.with_auth_headers(req)?;
-        let response: ProposalListResponse = self.send_and_parse(req).await?;
-        Ok(response.proposals)
-    }
-
-    async fn get_next_seq_no(&self) -> Result<u64, OrchestratorError> {
-        let req = self.with_auth_headers(
-            self.client
-                .get(format!("{}/proposals/next-seq-no", self.base_url)),
-        )?;
-        let response: NextSeqNoResponse = self.send_and_parse(req).await?;
-        Ok(response.next_seq_no)
-    }
-
-    async fn claim_broadcast(&self, action_id: &str) -> Result<Proposal, OrchestratorError> {
-        let req = self.with_auth_headers(self.client.post(format!(
-            "{}/proposals/{action_id}/broadcast/claim",
-            self.base_url
-        )))?;
-        self.send_and_parse(req).await
-    }
-
-    async fn check_broadcast_attempt(
-        &self,
-        action_id: &str,
-    ) -> Result<Proposal, OrchestratorError> {
-        let req = self.with_auth_headers(self.client.get(format!(
-            "{}/proposals/{action_id}/broadcast/attempts/check",
-            self.base_url
-        )))?;
-        self.send_and_parse(req).await
-    }
-
-    async fn register_broadcast_attempt(
-        &self,
-        action_id: &str,
-        request: crate::application::orchestrator_client::RegisterBroadcastAttemptRequest,
-    ) -> Result<Proposal, OrchestratorError> {
-        let req = self.with_auth_headers(
-            self.client
-                .post(format!(
-                    "{}/proposals/{action_id}/broadcast/attempts",
-                    self.base_url
-                ))
-                .json(&request),
-        )?;
-        self.send_and_parse(req).await
-    }
-
-    async fn report_broadcast_progress(
-        &self,
-        action_id: &str,
-        request: crate::application::orchestrator_client::ReportBroadcastProgressRequest,
-    ) -> Result<Proposal, OrchestratorError> {
-        let req = self.with_auth_headers(
-            self.client
-                .patch(format!("{}/proposals/{action_id}/broadcast", self.base_url))
-                .json(&request),
-        )?;
-        self.send_and_parse(req).await
-    }
-
-    async fn create_cancel_proposal(
-        &self,
-        target_action_id: &str,
-        request: CreateCancelProposalRequest,
-    ) -> Result<Proposal, OrchestratorError> {
-        let req = self.with_auth_headers(
-            self.client
-                .post(format!(
-                    "{}/proposals/{target_action_id}/cancel",
-                    self.base_url
-                ))
-                .json(&request),
-        )?;
-        self.send_and_parse(req).await
+    async fn upload(&self, file: &BundleFile) -> Result<Box<RawValue>, OrchestratorError> {
+        self.send_and_parse(
+            self.with_auth_headers(
+                self.client
+                    .post(format!("{}{BUNDLES}", self.origin))
+                    .json(file),
+            )?,
+        )
+        .await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn create_proposal_requires_bearer_context() {
-        let client = HttpOrchestratorClient::new("http://127.0.0.1:9".to_string());
-
-        let err = client
-            .create_proposal(CreateProposalRequest {
-                seq_no: 1,
-                action_hex: "deadbeef".to_string(),
-                signer_pubkey: "02aa".to_string(),
-                signature_hex: "sig".to_string(),
-                title: None,
-            })
-            .await
-            .unwrap_err();
-
-        assert!(matches!(err, OrchestratorError::Request(_)));
-    }
-
-    #[tokio::test]
-    async fn create_proposal_with_bearer_attempts_http_request() {
-        let client = HttpOrchestratorClient::new("http://127.0.0.1:9".to_string())
-            .with_bearer_token("test-token".to_string());
-
-        let err = client
-            .create_proposal(CreateProposalRequest {
-                seq_no: 1,
-                action_hex: "deadbeef".to_string(),
-                signer_pubkey: "02aa".to_string(),
-                signature_hex: "sig".to_string(),
-                title: None,
-            })
-            .await
-            .unwrap_err();
-        assert!(matches!(err, OrchestratorError::Request(_)));
-    }
 
     #[tokio::test]
     async fn every_request_carries_x_request_id_header() {
@@ -306,16 +149,7 @@ mod tests {
             .with_bearer_token("tok".to_string());
 
         // fires a request; response will be garbled but server captures the raw headers
-        let _ = client
-            .approve_action(
-                "a1",
-                ApproveActionRequest {
-                    signature_hex: "sig".to_string(),
-                    signer_pubkey: "02aa".to_string(),
-                },
-            )
-            .await;
-
+        let _ = client.bundles().await;
         let raw = server.await.unwrap();
         assert!(
             raw.to_lowercase().contains("x-request-id"),

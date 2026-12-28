@@ -1,7 +1,9 @@
 import { CopyButton } from '@/components/copy-button'
 import { ApprovalsList } from '@/components/approvals-list'
 import { CheckCircleEmeraldIcon } from '@/assets/icons'
-import type { CancelProposalSummary, ProposalStatus } from '@/api/proposals'
+import type { AsmBundle, AsmStatus as ProposalStatus } from '@/types/asm-admin'
+import { deriveProposalActions } from '@/domain/proposal-detail/model/derive-proposal-actions'
+import { outcomeExplanation } from '@/lib/proposal-status'
 import { deviceCopy } from '@/lib/device-copy'
 import { isTerminalProposalStatus } from '@/lib/proposal-status'
 import { truncatePubkey } from '@/lib/pubkey'
@@ -11,24 +13,14 @@ import type { WalletVendor } from '@/wallet/types'
 const CANCEL_OUTCOME_COPY: Partial<Record<ProposalStatus, string>> = {
 	enacted: 'Cancellation enacted — the update was removed from the queue',
 	canceled: 'Cancellation canceled',
+	outcome_unknown: 'Outcome unknown',
 	expired: 'Cancellation expired',
 	superseded: 'Cancellation superseded',
 }
 
 type Props = {
-	cancelProposal: CancelProposalSummary
-	/** The cancellation's own sequence number — null while its proposal row is still loading. */
-	cancelSeqNo: number | null
-	/** Reviewable cancellation payload — null while its proposal row is still loading. */
-	cancelActionHex: string | null
-	/** Whether the fetch backing the two fields above is still in flight. */
-	isLoadingDetails: boolean
-	/** Action id of the update being cancelled. */
-	targetActionId: string
-	/** ASM queue update id the CancelAction targets — null until the target's reveal confirmed. */
-	targetUpdateId: number | null
-	/** Status of the update being cancelled — a cancel of a settled target has nothing left to do. */
-	targetStatus: ProposalStatus
+	cancelProposal: AsmBundle
+	targetActionId: string | null
 	/** Every signer of the authority, so the ones still missing are listed as Pending. */
 	allSigners: string[]
 	signerPubkey: string | null
@@ -40,30 +32,20 @@ type Props = {
 
 export function CancelDetailsCard({
 	cancelProposal,
-	cancelSeqNo,
-	cancelActionHex,
-	isLoadingDetails,
 	targetActionId,
-	targetUpdateId,
-	targetStatus,
 	allSigners,
 	signerPubkey,
 	walletVendor,
 	onSign,
 	onBroadcast,
 }: Props) {
-	const collected = cancelProposal.signatures.length
-	const required = cancelProposal.requiredSignatures
+	const collected = cancelProposal.signedBy.length
+	const required = cancelProposal.threshold
 	const progress = required === 0 ? 100 : Math.min((collected / required) * 100, 100)
-	const hasQuorum = collected >= required
+	const { hasQuorum, alreadySigned, canSign, canBroadcast } = deriveProposalActions(cancelProposal, signerPubkey)
 	const isTerminal = isTerminalProposalStatus(cancelProposal.status)
-	const isActionable = !isTerminal && !isTerminalProposalStatus(targetStatus)
-	const alreadySigned =
-		signerPubkey !== null &&
-		cancelProposal.signatures.some((s) => s.signerPubkey.toLowerCase() === signerPubkey.toLowerCase())
-
-	const sigsJson = JSON.stringify(cancelProposal.signatures, null, 2)
-
+	const isActionable = cancelProposal.target?.queued === true
+	const cancelActionHex = cancelProposal.actionHex
 	return (
 		<div className="space-y-4">
 			<div className="overflow-hidden rounded-xl border border-accent-border bg-highlight-surface shadow-sm">
@@ -73,34 +55,25 @@ export function CancelDetailsCard({
 				<div className="px-6 py-5 space-y-4">
 					{/* Identity — which cancellation this is, and which update it removes */}
 					<div>
-						{isLoadingDetails ? (
-							<div className="h-3 w-56 animate-pulse rounded bg-[#e5e7eb]" />
-						) : (
-							<p className="m-0 text-body-sm text-[#374151]">
-								{cancelSeqNo !== null && <>Cancel #{cancelSeqNo} · </>}
-								Cancels <span className="font-mono">{truncatePubkey(targetActionId)}</span>
-								{targetUpdateId !== null && <> · Queue update ID {targetUpdateId}</>}
-							</p>
-						)}
+						<p className="m-0 text-body-sm text-[#374151]">
+							Cancel #{cancelProposal.seqNo} ·{' '}
+							{targetActionId && (
+								<>
+									Cancels <span className="font-mono">{truncatePubkey(targetActionId)}</span> ·{' '}
+								</>
+							)}
+							Queue update ID {cancelProposal.target?.updateId}
+						</p>
 					</div>
-
-					{/* Reviewable cancellation payload */}
-					{isLoadingDetails ? (
-						<div className="h-12 animate-pulse rounded-lg bg-[#e5e7eb]" />
-					) : (
-						cancelActionHex !== null && (
-							<div>
-								<div className="mb-1.5 flex items-center justify-between gap-3">
-									<p className="m-0 text-body-sm font-medium text-[#111827]">Cancel payload</p>
-									<CopyButton text={cancelActionHex} label="Copy payload" />
-								</div>
-								<p className="m-0 break-all rounded-lg border border-[#e5e7eb] bg-white px-3 py-2.5 font-mono text-mono-sm leading-relaxed text-[#374151]">
-									{cancelActionHex}
-								</p>
-							</div>
-						)
-					)}
-
+					<div>
+						<div className="mb-1.5 flex items-center justify-between gap-3">
+							<p className="m-0 text-body-sm font-medium text-[#111827]">Cancel payload</p>
+							<CopyButton text={cancelActionHex} label="Copy payload" />
+						</div>
+						<p className="m-0 break-all rounded-lg border border-[#e5e7eb] bg-white px-3 py-2.5 font-mono text-mono-sm leading-relaxed text-[#374151]">
+							{cancelActionHex}
+						</p>
+					</div>
 					{/* Sig progress */}
 					<div>
 						<div className="mb-1.5 flex items-center justify-between gap-3">
@@ -109,7 +82,6 @@ export function CancelDetailsCard({
 								<span className="text-body-sm font-medium text-[#111827]">
 									{collected} / {required} <span className="font-normal text-[#6b7280]">signed</span>
 								</span>
-								{cancelProposal.signatures.length > 0 && <CopyButton text={sigsJson} label="Copy sigs" />}
 							</div>
 						</div>
 						<div className="h-1.5 rounded-full bg-[#e5e7eb]">
@@ -140,7 +112,8 @@ export function CancelDetailsCard({
 							{cancelProposal.status === 'enacted' && (
 								<CheckCircleEmeraldIcon width={14} height={14} className="block shrink-0" />
 							)}
-							{CANCEL_OUTCOME_COPY[cancelProposal.status] ?? `Cancellation ${cancelProposal.status}`}
+							{CANCEL_OUTCOME_COPY[cancelProposal.status] ?? `Cancellation ${cancelProposal.status}`}{' '}
+							{outcomeExplanation(cancelProposal, false)}
 						</p>
 					) : (
 						isActionable && (
@@ -152,7 +125,7 @@ export function CancelDetailsCard({
 									</p>
 								)}
 
-								{hasQuorum ? (
+								{canBroadcast && (
 									<button
 										type="button"
 										className="w-full rounded-xl border border-[#111827] bg-[#111827] px-4 py-2.5 text-body font-medium text-white transition hover:bg-black"
@@ -160,16 +133,15 @@ export function CancelDetailsCard({
 									>
 										Send cancel tx
 									</button>
-								) : (
-									!alreadySigned && (
-										<button
-											type="button"
-											className="w-full rounded-xl border border-[#111827] bg-[#111827] px-4 py-2.5 text-body font-medium text-white transition hover:bg-black"
-											onClick={onSign}
-										>
-											Sign with {deviceCopy(walletVendor).label}
-										</button>
-									)
+								)}
+								{canSign && (
+									<button
+										type="button"
+										className="w-full rounded-xl border border-[#111827] bg-[#111827] px-4 py-2.5 text-body font-medium text-white transition hover:bg-black"
+										onClick={onSign}
+									>
+										Sign with {deviceCopy(walletVendor).label}
+									</button>
 								)}
 							</>
 						)
@@ -178,7 +150,7 @@ export function CancelDetailsCard({
 			</div>
 
 			<ApprovalsList
-				signatures={cancelProposal.signatures}
+				signatures={cancelProposal.signedBy}
 				allSigners={allSigners}
 				signerPubkey={signerPubkey}
 				requiredSignatures={required}

@@ -28,7 +28,7 @@ flowchart LR
 | Client PRD (latest snapshot) | [`0-prd/06-prd-hardware-signer-and-block-payouts-update.md`](./0-prd/06-prd-hardware-signer-and-block-payouts-update.md) | Current |
 | System architecture (internal) | [`architecture/overview.md`](./architecture/overview.md) + [`architecture/adrs/`](./architecture/adrs/) | Current |
 | Client-facing architecture | [`external/architecture-overview.md`](./external/architecture-overview.md) | Client |
-| Coordination boundary (backend vs desktop) | [ADR-006](./architecture/adrs/006-backend-coordination-boundary.md) | Current |
+| ASM admin bundles, status, sends and coordinator API | [ASM admin local database](./specs/asm-admin-local-database.md) | Current |
 | Admin Wallet PRD §4 compliance | [`specs/admin-wallet-prd-compliance.md`](./specs/admin-wallet-prd-compliance.md) | Current |
 | Capability / coverage pointers | [`architecture/overview.md`](./architecture/overview.md#capability-status-where-to-look), [`3-stories/README.md`](./3-stories/README.md#capability-status-where-to-look) | Current |
 | Open backlog (user stories + NFRs) | [`assessment/deferred-backlog.md`](./assessment/deferred-backlog.md) | Current |
@@ -55,7 +55,7 @@ flowchart LR
 
 ## SSOT vs. historical competitors
 
-Use this table when two internal docs seem to disagree. **SSOT** is where current truth lives; **do not use** lists common lookalikes that are historical, phased, or superseded.
+For ASM bundles and sends, [ASM admin local database](./specs/asm-admin-local-database.md) supersedes the sections marked outdated.
 
 | Domain | SSOT (read for current truth) | Do not use for current truth | Why |
 |--------|-------------------------------|------------------------------|-----|
@@ -104,7 +104,7 @@ When documents disagree, use this order:
 | `general.mdc` | Global conventions (minimal; see also root `AGENTS.md`) |
 | `typescript-standards` | `desktop-app/src/**/*.{ts,tsx}` |
 | `react-frontend-patterns` | React screens and hooks |
-| `rust-backend-standards` | `orchestrator-be`, `desktop-app/src-tauri` |
+| `rust-backend-standards` | `orchestrator-be`, `desktop-app/src-tauri`, `asm-admin-core` |
 | `backend-api-conventions` | `orchestrator-be` HTTP handlers |
 
 Project commands and architecture summary: [`AGENTS.md`](../AGENTS.md).

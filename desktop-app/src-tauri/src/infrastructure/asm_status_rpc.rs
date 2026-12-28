@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use asm_admin_core::state::{decode_anchor, AsmState};
 use serde_json::{json, Value};
 use ssz::Decode;
 use strata_asm_admin_threshold_sig::ThresholdConfig;
@@ -7,15 +8,10 @@ use strata_asm_common::{AnchorState, SectionStateExt, Subprotocol};
 use strata_asm_proto_administration::{AdministrationSubprotoState, AdministrationSubprotocol};
 use strata_asm_proto_bridge::{BridgeStateV1, BridgeSubprotoV1};
 use strata_asm_proto_checkpoint::{CheckpointState, CheckpointSubprotocol};
-use strata_asm_txs_admin::actions::MultisigAction;
 
 use crate::domain::auth::AuthRole;
 use crate::domain::signer_id::SignerId;
 use crate::infrastructure::network_env;
-
-pub fn default_rpc_url() -> String {
-    "http://127.0.0.1:8080".to_string()
-}
 
 pub struct MultisigConfig {
     /// Admin IDs, in the ASM's canonical order, rendered on the process network.
@@ -49,7 +45,7 @@ pub async fn fetch_multisig_config(
 
 pub async fn fetch_role_membership(
     rpc_url: &str,
-) -> Result<(HashMap<AuthRole, Vec<String>>, u64), String> {
+) -> Result<HashMap<AuthRole, Vec<String>>, String> {
     let status_result = rpc_call(rpc_url, "strata_asm_getStatus", json!([])).await?;
     let anchor = decode_anchor_state_from_status(&status_result)?;
     let admin = decode_admin_state(&anchor)?;
@@ -76,7 +72,7 @@ pub async fn fetch_role_membership(
         }
     }
 
-    Ok((role_to_keys, now_unix_ms()))
+    Ok(role_to_keys)
 }
 
 pub async fn fetch_current_vk(rpc_url: &str) -> Result<CurrentVk, String> {
@@ -140,34 +136,14 @@ pub async fn fetch_safe_harbor(rpc_url: &str) -> Result<SafeHarbor, String> {
     })
 }
 
-/// Search the live ASM queue for the `UpdateId` matching `action_hex`.
-///
-/// Returns `None` when the update is not yet queued (reveal not processed by ASM yet) or
-/// when `action_hex` encodes a Cancel (not an Update).
-pub async fn find_update_id_in_queue(
-    rpc_url: &str,
-    action_hex: &str,
-) -> Result<Option<u32>, String> {
-    let bytes = hex::decode(action_hex.trim_start_matches("0x"))
-        .map_err(|e| format!("invalid action hex: {e}"))?;
-    let target_update = match MultisigAction::from_ssz_bytes(&bytes)
-        .map_err(|e| format!("invalid SSZ MultisigAction: {e:?}"))?
-    {
-        MultisigAction::Update(u) => u,
-        MultisigAction::Cancel(_) => return Ok(None),
-    };
+pub async fn fetch_state(rpc_url: &str) -> Result<AsmState, String> {
+    let status = rpc_call(rpc_url, "strata_asm_getStatus", json!([]))
+        .await
+        .map_err(|error| format!("ASM unreachable: {error}"))?;
 
-    let status_result = rpc_call(rpc_url, "strata_asm_getStatus", json!([])).await?;
-    let anchor = decode_anchor_state_from_status(&status_result)?;
-    let admin = decode_admin_state(&anchor)?;
-
-    let found = admin
-        .queued()
-        .iter()
-        .find(|q| q.action() == &target_update)
-        .map(|q| *q.id());
-
-    Ok(found)
+    decode_anchor(&status)
+        .and_then(|anchor| AsmState::from_anchor(&anchor))
+        .map_err(|error| error.to_string())
 }
 
 async fn rpc_call(rpc_url: &str, method: &str, params: Value) -> Result<Value, String> {
@@ -298,14 +274,6 @@ fn admin_ids(config: &ThresholdConfig) -> Result<Vec<String>, String> {
         .iter()
         .map(|signer| SignerId::from_program(signer.to_byte_array()).admin_id(network))
         .collect())
-}
-
-fn now_unix_ms() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let duration = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    duration.as_millis() as u64
 }
 
 #[cfg(test)]

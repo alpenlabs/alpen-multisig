@@ -1,3 +1,5 @@
+> **Outdated** — ASM send commands, fee calculation and replacement. See [ASM admin local database](asm-admin-local-database.md).
+
 # Spec: Governance Broadcast — Fee Rate Selection (Technical Implementation)
 
 > **Status: ✅ Complete** — M1 (PR [#267](https://github.com/wakeuplabs-io/alpen-multisig/pull/267)), M2+M3 (PR [#273](https://github.com/wakeuplabs-io/alpen-multisig/pull/273)).

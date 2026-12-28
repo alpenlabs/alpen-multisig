@@ -1,12 +1,8 @@
-use std::collections::HashMap;
-
-use serde::{Deserialize, Serialize};
 use strata_asm_admin_types::Role;
 
 use crate::domain::authority::Authority;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AuthRole {
     StrataAdministrator,
     StrataSequencerManager,
@@ -55,42 +51,6 @@ impl AuthRole {
             AuthRole::StrataSecurityCouncil => "strata_security_council",
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthChallenge {
-    pub challenge_id: String,
-    pub challenge_hex: String,
-    pub challenge_message: String,
-    pub nonce_hex: String,
-    pub domain: String,
-    pub role: AuthRole,
-    pub issued_at_unix_ms: u64,
-    pub expires_at_unix_ms: u64,
-    pub session_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthSession {
-    pub role: AuthRole,
-    pub signer_pubkey_hex: String,
-    pub authenticated_at_unix_ms: u64,
-    pub expires_at_unix_ms: u64,
-    pub membership_fetched_at_unix_ms: u64,
-}
-
-#[derive(Debug, Clone)]
-pub struct PendingChallenge {
-    pub challenge: AuthChallenge,
-    pub consumed: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct MembershipCache {
-    pub fetched_at_unix_ms: u64,
-    pub role_to_keys: HashMap<AuthRole, Vec<String>>,
 }
 
 #[cfg(test)]

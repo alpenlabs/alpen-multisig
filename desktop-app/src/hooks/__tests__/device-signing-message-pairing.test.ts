@@ -5,12 +5,16 @@
 import assert from 'node:assert/strict'
 import { messageForInputs, type Resolved } from '../use-device-signing-message.ts'
 
-const resolved: Resolved = { seqno: 5, actionHex: 'aabb', message: 'Sequence: 5', messageHash: 'hash-5' }
+const resolved: Resolved = { seqno: '5', actionHex: 'aabb', message: 'Sequence: 5', messageHash: 'hash-5' }
 const nothing = { message: null, messageHash: null }
 
-assert.deepEqual(messageForInputs(resolved, 5, 'aabb'), { message: 'Sequence: 5', messageHash: 'hash-5' })
+assert.deepEqual(messageForInputs(resolved, '5', 'aabb'), { message: 'Sequence: 5', messageHash: 'hash-5' })
 
-assert.deepEqual(messageForInputs(resolved, 6, 'aabb'), nothing, 'a new sequence number must not reuse the old message')
-assert.deepEqual(messageForInputs(resolved, 5, 'ccdd'), nothing, 'a new action must not reuse the old message')
-assert.deepEqual(messageForInputs(null, 5, 'aabb'), nothing)
+assert.deepEqual(
+	messageForInputs(resolved, '6', 'aabb'),
+	nothing,
+	'a new sequence number must not reuse the old message',
+)
+assert.deepEqual(messageForInputs(resolved, '5', 'ccdd'), nothing, 'a new action must not reuse the old message')
+assert.deepEqual(messageForInputs(null, '5', 'aabb'), nothing)
 assert.deepEqual(messageForInputs(resolved, null, null), nothing)

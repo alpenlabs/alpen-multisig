@@ -31,8 +31,9 @@ RUN mkdir -p orchestrator-be/src \
     && mkdir -p regtest-dev-api/src \
     && echo 'fn main(){}' > regtest-dev-api/src/main.rs
 
-# orchestrator-be depends on payout-admin-core, so it needs the real source
+# Copy both shared workspace libraries before resolving dependencies.
 COPY payout-admin-core payout-admin-core/
+COPY asm-admin-core asm-admin-core/
 
 RUN cargo fetch
 

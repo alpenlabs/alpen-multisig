@@ -1,7 +1,7 @@
-import type { Proposal } from '@/api/proposals'
+import type { AsmBundle } from '@/types/asm-admin'
 
-export function inferProposalTypeLabel(proposal: Proposal): string {
-	if (proposal.kind === 'cancel') return 'Cancel'
+export function inferProposalTypeLabel(proposal: Pick<AsmBundle, 'actionType' | 'authority'>): string {
+	if (proposal.actionType === 'cancel') return 'Cancel'
 	if (proposal.actionType === 'vk_update') return 'Verification key update'
 	if (proposal.actionType === 'operator_set_update') return 'Operator set update'
 	if (proposal.actionType === 'sequencer_key_update') return 'Sequencer key update'

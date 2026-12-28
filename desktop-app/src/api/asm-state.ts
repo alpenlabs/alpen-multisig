@@ -48,7 +48,3 @@ export function getCurrentOperators(): Promise<ApiResult<string[]>> {
 export function getSafeHarborStatus(): Promise<ApiResult<SafeHarborStatus>> {
 	return tauriCall('get_safe_harbor_status', {}, safeHarborStatusSchema)
 }
-
-export function getBitcoinBlockHeight(): Promise<ApiResult<number>> {
-	return tauriCall('get_bitcoin_block_height', {}, z.number())
-}
