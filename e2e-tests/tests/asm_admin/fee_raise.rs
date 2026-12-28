@@ -570,7 +570,8 @@ async fn unanswered_commit_lookup_after_a_wallet_sync_disables_send() {
     flow.config.write().unwrap().custom_electrum_url = Some(unanswered);
     let restarted = flow.restart(&id).await;
 
-    for app in [&flow.proposer, &restarted] {
+    // The running app keeps the send it knows. The restarted app has not found it yet.
+    for (app, known) in [(&flow.proposer, 1), (&restarted, 0)] {
         app.state.rebroadcast().await;
         let wallet = app.wallet.current().unwrap();
         assert!(wallet.sync_status().last_error.is_none());
@@ -578,9 +579,14 @@ async fn unanswered_commit_lookup_after_a_wallet_sync_disables_send() {
         let held = bundle(&view, &id, Approved);
         assert!(!held.can_send);
 
+        assert_eq!(held.own_sends.len(), known);
+
         for shown in &held.own_sends {
             assert!(!shown.can_raise);
-            assert!(matches!(shown.commit, Delivery::Unknown { .. }));
+
+            for delivery in [&shown.commit, &shown.reveal, &shown.child] {
+                assert!(matches!(delivery, Delivery::Unknown { .. }), "{delivery:?}");
+            }
         }
     }
 }
