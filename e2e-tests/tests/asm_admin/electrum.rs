@@ -9,7 +9,7 @@ use bitcoin::{
     consensus::encode::{deserialize_hex, serialize_hex},
     hashes::{sha256, Hash},
     merkle_tree::calculate_root,
-    Block, OutPoint, Transaction, Txid,
+    Block, OutPoint, Script, Transaction, Txid,
 };
 use bitcoind_async_client::{
     traits::{Broadcaster, Reader},
@@ -89,6 +89,48 @@ pub async fn start(
     });
 
     (format!("tcp://{address}"), receiver)
+}
+
+// Forward every request except the history of one script, and hang up on that one.
+pub async fn without_history(url: String, script: &Script) -> String {
+    let unanswered = script_hash(script);
+    let upstream = url.trim_start_matches("tcp://").to_owned();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut server = TcpStream::connect(&upstream).await.unwrap();
+            let unanswered = unanswered.clone();
+            tokio::spawn(async move {
+                let (reader, mut writer) = socket.split();
+                let (answers, mut requests) = server.split();
+                let mut lines = BufReader::new(reader).lines();
+                let mut answers = BufReader::new(answers).lines();
+
+                while let Some(line) = lines.next_line().await? {
+                    if line.contains(&unanswered) {
+                        break;
+                    }
+
+                    requests.write_all(format!("{line}\n").as_bytes()).await?;
+                    let answer = answers.next_line().await?.unwrap();
+                    writer.write_all(format!("{answer}\n").as_bytes()).await?;
+                }
+
+                std::io::Result::Ok(())
+            });
+        }
+    });
+
+    format!("tcp://{address}")
+}
+
+fn script_hash(script: &Script) -> String {
+    let mut hash = sha256::Hash::hash(script.as_bytes()).to_byte_array();
+    hash.reverse();
+
+    hex::encode(hash)
 }
 
 async fn serve(
@@ -201,9 +243,7 @@ async fn script_history(
         }
 
         for (position, output) in transaction.output.iter().enumerate() {
-            let mut hash = sha256::Hash::hash(output.script_pubkey.as_bytes()).to_byte_array();
-            hash.reverse();
-            let script = hex::encode(hash);
+            let script = script_hash(&output.script_pubkey);
             outputs.insert(OutPoint::new(txid, position.try_into()?), script.clone());
             scripts.insert(script);
         }

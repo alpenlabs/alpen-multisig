@@ -524,10 +524,12 @@ mod tests {
         for rejected in [true, false] {
             signer.reject.store(rejected, Relaxed);
             let asked = signer.asked.load(Relaxed);
+            // This rate needs the wallet's other coin. A rejection must release it.
             let preview = application
-                .prepare_raise_fee(COUNCIL, &id, &sent.reveal_txid, 20_000)
+                .prepare_raise_fee(COUNCIL, &id, &sent.reveal_txid, 110_000)
                 .await
                 .unwrap();
+            assert_eq!(preview.input_count, 3);
             assert_eq!(preview.previous_child_txid, sent.child_txid);
             assert_eq!(signer.asked.load(Relaxed), asked);
             let result = application.raise_fee(COUNCIL, preview).await;

@@ -117,7 +117,7 @@ impl Flow {
             fees += self.mined_fee(&commit).await;
         }
 
-        assert_eq!(fees, size as u64 * rate / 1_000);
+        assert_eq!(fees, (size as u64 * rate).div_ceil(1_000));
 
         raised
     }
@@ -553,6 +553,36 @@ async fn unreachable_electrum_leaves_delivery_unknown_and_send_disabled() {
     restarted.state.rebroadcast().await;
     let view = restarted.refresh(None).await;
     assert!(!bundle(&view, &id, Approved).can_send);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bitcoind"]
+async fn unanswered_commit_lookup_after_a_wallet_sync_disables_send() {
+    let flow = Flow::start(None).await;
+    let id = flow.approved().await;
+    let sent = flow.proposer.send(&id, RATE).await;
+    let commit = flow.transaction(&sent.commit_txid).await;
+    let electrum = flow.config.read().unwrap().custom_electrum_url.clone();
+    // The wallet does not own the commit address, so its sync never asks for it.
+    let unanswered =
+        asm_admin::electrum::without_history(electrum.unwrap(), &commit.output[0].script_pubkey)
+            .await;
+    flow.config.write().unwrap().custom_electrum_url = Some(unanswered);
+    let restarted = flow.restart(&id).await;
+
+    for app in [&flow.proposer, &restarted] {
+        app.state.rebroadcast().await;
+        let wallet = app.wallet.current().unwrap();
+        assert!(wallet.sync_status().last_error.is_none());
+        let view = app.refresh(None).await;
+        let held = bundle(&view, &id, Approved);
+        assert!(!held.can_send);
+
+        for shown in &held.own_sends {
+            assert!(!shown.can_raise);
+            assert!(matches!(shown.commit, Delivery::Unknown { .. }));
+        }
+    }
 }
 
 async fn three_signers() -> (Flow, SignerId) {
