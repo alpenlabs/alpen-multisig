@@ -105,7 +105,8 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-sf", "-X", "POST", "http://localhost:3001/mine"]
+      # Do not call /mine here: each call mines a block.
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/3001' 2>/dev/null"]
       interval: 10s
       timeout: 5s
       retries: 5
