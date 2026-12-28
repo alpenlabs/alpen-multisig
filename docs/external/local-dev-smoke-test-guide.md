@@ -216,8 +216,8 @@ It lists **Proposal #1 - Signer update** with **1 / 2 signed**.
 The app keeps proposals in memory only. Restarting it shows that Signer 2 really gets the proposal
 from the orchestrator, as on a second computer.
 
-1. Wait one minute, so the app can upload the proposal. If a red message appears, wait until it is
-   gone. The app tries again every 15 seconds.
+1. Wait one minute. The app is uploading the proposal to the orchestrator, and does not show when it
+   is done. If a red message appears, wait until it is gone. The app tries again every 15 seconds.
 2. Quit the app, then start it again with `./target/debug/desktop-app`.
 3. Repeat **Step 1**, but paste **Signer 2**'s phrase.
 

@@ -19,6 +19,8 @@ import type { FeePresetKey, FeeSelection } from '../model/fee-rate'
 
 type Props = {
 	preview: AsmSendPreview | null
+	/** The app could not calculate the fee, for example because the Admin Wallet is empty. */
+	unavailable: boolean
 	presets: FeeRates
 	selection: FeeSelection
 	onSelectPreset: (preset: FeePresetKey) => void
@@ -51,7 +53,7 @@ function FeeBreakdownRow({ label, sats }: { label: string; sats: number }) {
 	)
 }
 
-export function FeeRateSelector({ preview, presets, selection, onSelectPreset, onSetCustomRate }: Props) {
+export function FeeRateSelector({ preview, unavailable, presets, selection, onSelectPreset, onSetCustomRate }: Props) {
 	const [customInput, setCustomInput] = useState('')
 	const [isBreakdownOpen, setIsBreakdownOpen] = useState(false)
 
@@ -211,7 +213,11 @@ export function FeeRateSelector({ preview, presets, selection, onSelectPreset, o
 						<span className="text-mono-sm font-semibold uppercase tracking-wider text-[#9ca3af]">Total fee</span>
 					</span>
 					<span className="text-body-sm font-semibold text-[#111827]">
-						{!current ? 'Updating…' : `${(preview.commitFeeSats + preview.revealFeeSats).toLocaleString()} sats`}
+						{current
+							? `${(preview.commitFeeSats + preview.revealFeeSats).toLocaleString()} sats`
+							: unavailable
+								? 'Unavailable'
+								: 'Updating…'}
 					</span>
 				</button>
 				{current && isBreakdownOpen && (

@@ -46,6 +46,7 @@ export function BroadcastProposalScreen() {
 		feeState.status === 'ready' ? (
 			<FeeRateSelector
 				preview={preview}
+				unavailable={error !== null}
 				presets={feeState.presets}
 				selection={feeState.selection}
 				onSelectPreset={(preset) => {

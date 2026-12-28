@@ -86,8 +86,6 @@ export function ProposalsDashboard({
 	const totalPastPages = Math.ceil(pastProposals.length / PAGE_SIZE)
 	const pagedPastProposals = pastProposals.slice((pastPage - 1) * PAGE_SIZE, pastPage * PAGE_SIZE)
 
-	const isEmpty = !isLoading && activeProposals.length === 0 && pastProposals.length === 0
-
 	const handleTabChange = (tab: Tab) => {
 		setActiveTab(tab)
 		setPastPage(1)
@@ -108,15 +106,20 @@ export function ProposalsDashboard({
 				</div>
 				<div className="flex shrink-0 items-center gap-2">
 					<ProposalBundleActions />
-					<button
-						type="button"
-						aria-label="Refresh proposals"
-						disabled={isLoading}
-						className="inline-flex items-center justify-center rounded-lg border border-[#e5e7eb] bg-white p-2 text-[#6b7280] transition hover:border-[#d1d5db] hover:bg-[#f9fafb] active:scale-[0.97] disabled:opacity-50"
-						onClick={onRefresh}
-					>
-						<UndoIcon width={16} height={16} className={isLoading ? 'animate-spin' : ''} />
-					</button>
+					<div className="group relative">
+						<button
+							type="button"
+							aria-label="Refresh proposals"
+							disabled={isLoading}
+							className="inline-flex items-center justify-center rounded-lg border border-[#e5e7eb] bg-white p-2 text-[#6b7280] transition hover:border-[#d1d5db] hover:bg-[#f9fafb] active:scale-[0.97] disabled:opacity-50"
+							onClick={onRefresh}
+						>
+							<UndoIcon width={16} height={16} className={isLoading ? 'animate-spin' : ''} />
+						</button>
+						<span className="pointer-events-none absolute bottom-full left-1/2 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md bg-[#111827] px-2 py-1 text-mono-sm text-white opacity-0 transition-opacity group-hover:opacity-100">
+							Refresh proposals
+						</span>
+					</div>
 					<button
 						type="button"
 						data-testid="e2e-dashboard-create-proposal"
@@ -134,8 +137,6 @@ export function ProposalsDashboard({
 				<div className="rounded-xl border border-[#e5e7eb] bg-white px-4 py-3 text-body text-[#6b7280]">
 					Loading proposals...
 				</div>
-			) : isEmpty ? (
-				<EmptyState authorityLabel={authorityLabel} onCreateProposal={onCreateProposal} />
 			) : (
 				<>
 					{/* Tabs */}
@@ -338,26 +339,6 @@ function PastTab({
 				/>
 			))}
 			<Paginator page={page} totalPages={totalPages} onPageChange={onPageChange} />
-		</div>
-	)
-}
-
-function EmptyState({ authorityLabel, onCreateProposal }: { authorityLabel: string; onCreateProposal: () => void }) {
-	return (
-		<div className="rounded-xl border border-[#e5e7eb] bg-white px-6 py-16 text-center">
-			<div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full border border-[#e5e7eb] bg-bg-base text-[#9ca3af]">
-				<FileTextMutedIcon width={22} height={22} className="block" />
-			</div>
-			<p className="m-0 font-display text-display-sm font-normal text-[#0a0a0a]">No proposals for {authorityLabel}</p>
-			<p className="m-0 mt-2 text-body-sm text-[#6b7280]">Create the first proposal to begin collecting signatures.</p>
-			<button
-				type="button"
-				className="mt-5 inline-flex items-center gap-1.5 rounded-lg border border-[#0a0a0a] bg-[#0a0a0a] px-4 py-2 text-body font-medium text-white transition hover:bg-[#2a2a2a]"
-				onClick={onCreateProposal}
-			>
-				<span aria-hidden="true">+</span>
-				Create proposal
-			</button>
 		</div>
 	)
 }

@@ -13,15 +13,17 @@ const preview = {
 	feeRateSatPerKvb: 1_001,
 }
 
-for (const [bundle, expected] of [
-	[preview, '385 sats'],
+for (const [bundle, unavailable, expected] of [
+	[preview, false, '385 sats'],
 
-	[null, 'Updating…'],
-	[{ ...preview, feeRateSatPerKvb: 1_000 }, 'Updating…'],
+	[null, false, 'Updating…'],
+	[null, true, 'Unavailable'],
+	[{ ...preview, feeRateSatPerKvb: 1_000 }, false, 'Updating…'],
 ] as const) {
 	const html = renderToStaticMarkup(
 		<FeeRateSelector
 			preview={bundle}
+			unavailable={unavailable}
 			presets={{
 				fast: { satPerKvb: 1_200, targetBlocks: 1, marginPct: 20 },
 				medium: { satPerKvb: 1_100, targetBlocks: 6, marginPct: 10 },
