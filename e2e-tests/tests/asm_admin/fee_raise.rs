@@ -1,4 +1,6 @@
 //! Run with cargo build -p orchestrator-be, then cargo test --test e2e_asm_admin fee_raise -- --ignored.
+mod recovery;
+
 use super::*;
 use bitcoin::OutPoint;
 use bitcoind_async_client::traits::Wallet;
@@ -197,12 +199,14 @@ async fn offline_replacements_before_and_after_commit_confirmation() {
     let first = flow.raise(&restarted, &id, &sent, 5_000, false, 2).await;
     flow.mine_only(&[&sent.commit_txid]).await;
     let deposit = flow.deposit(&restarted, 100_000).await;
+    let before = flow.pool();
     assert!(restarted
         .state
         .prepare_raise_fee(ROLE, &id, &sent.reveal_txid, 300_000)
         .await
         .unwrap_err()
         .contains("confirmed funds"));
+    assert_eq!(flow.pool(), before);
     flow.mine_only(&[&deposit]).await;
     let second = flow.raise(&restarted, &id, &first, 300_000, true, 3).await;
     let child = flow.transaction(second.child_txid.as_ref().unwrap()).await;
@@ -273,9 +277,8 @@ async fn lost_reveal_rebroadcast_and_offline_raise_without_old_child() {
     flow.raise(&restarted, &id, recovered, 5_000, true, 2).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires bitcoind 30.2"]
-async fn full_mempool_refuses_low_commit_but_accepts_package_and_raise() {
+// Core drops transactions above 5 MB and then demands more than the dropped rate.
+async fn small_mempool() -> AsmTestHarness {
     use bitcoind_async_client::{Auth, Client};
     use corepc_node::{Conf, Node};
 
@@ -291,14 +294,18 @@ async fn full_mempool_refuses_low_commit_but_accepts_package_and_raise() {
     let auth = Auth::UserPass(cookie.user, cookie.password);
     let client = Client::new(node.rpc_url(), auth, None, None, None).unwrap();
     let section = parse_admin_section(FAST_ENACTMENT.admin_section_json);
-    let harness = AsmTestHarnessBuilder::default()
+
+    AsmTestHarnessBuilder::default()
         .with_admin_config(administration_init_config(&section))
         .with_genesis_height(170)
         .build_with_node(node, client)
         .await
-        .unwrap();
+        .unwrap()
+}
+
+// The miner has 70 mature coinbases. Fill 5 MB with independent 5 sat/vB spends.
+fn fill_mempool(harness: &AsmTestHarness) {
     let client = &harness.bitcoind.client;
-    // The miner has 70 mature coinbases. Fill 5 MB with independent 5 sat/vB spends.
     let filler = json!([{"data":"00".repeat(90_000)}]);
 
     for _ in 0..65 {
@@ -317,6 +324,13 @@ async fn full_mempool_refuses_low_commit_but_accepts_package_and_raise() {
 
     let info: Value = client.call("getmempoolinfo", &[]).unwrap();
     assert!(0.00004 < info["mempoolminfee"].as_f64().unwrap(), "{info}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bitcoind 30.2"]
+async fn full_mempool_refuses_low_commit_but_accepts_package_and_raise() {
+    let harness = small_mempool().await;
+    fill_mempool(&harness);
     let mut flow = Flow::with_harness(harness, None).await;
     let id = flow.approved().await;
     let before = flow.pool();

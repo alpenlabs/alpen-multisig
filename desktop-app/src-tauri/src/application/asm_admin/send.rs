@@ -353,6 +353,7 @@ mod tests {
     struct RejectSignature {
         outputs: usize,
         reject: std::sync::atomic::AtomicBool,
+        asked: std::sync::atomic::AtomicUsize,
     }
 
     impl PsbtSigner for RejectSignature {
@@ -361,6 +362,9 @@ mod tests {
             wallet: &mut bdk_wallet::Wallet,
             psbt: &mut Psbt,
         ) -> Result<(), String> {
+            self.asked
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
             if self.reject.load(std::sync::atomic::Ordering::Relaxed)
                 && psbt.unsigned_tx.output.len() == self.outputs
             {
@@ -470,6 +474,7 @@ mod tests {
         let (application, wallet, id) = setup(Arc::new(RejectSignature {
             outputs: 1,
             reject: true.into(),
+            asked: 0.into(),
         }))
         .await;
         let before = application.export_bundle(COUNCIL, &id).await.unwrap();
@@ -495,6 +500,65 @@ mod tests {
         assert!(application.overview(COUNCIL).await.unwrap().bundles[0]
             .own_sends
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejected_raise_keeps_the_old_child_and_the_next_raise_works() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let signer = Arc::new(RejectSignature {
+            outputs: 1,
+            reject: false.into(),
+            asked: 0.into(),
+        });
+        let (application, wallet, id) = setup(signer.clone()).await;
+        let mut sources = Sources::new(&application.config().unwrap());
+        sources.singles = vec![Arc::new(MockBroadcaster::ok("node"))];
+        let sent = submit(&application, &wallet, &id, &sources).await;
+        assert_eq!(signer.asked.load(Relaxed), 2);
+        let (url, mut broadcasts) = electrum(&wallet).await;
+        application.config.write().unwrap().custom_electrum_url = Some(url);
+        let bundle = application.export_bundle(COUNCIL, &id).await.unwrap();
+        let before = wallet.get_balance().await.unwrap();
+
+        for rejected in [true, false] {
+            signer.reject.store(rejected, Relaxed);
+            let asked = signer.asked.load(Relaxed);
+            let preview = application
+                .prepare_raise_fee(COUNCIL, &id, &sent.reveal_txid, 20_000)
+                .await
+                .unwrap();
+            assert_eq!(preview.previous_child_txid, sent.child_txid);
+            assert_eq!(signer.asked.load(Relaxed), asked);
+            let result = application.raise_fee(COUNCIL, preview).await;
+            assert_eq!(signer.asked.load(Relaxed), asked + 1);
+            let view = application.overview(COUNCIL).await.unwrap();
+            let [shown] = view.bundles[0].own_sends.as_slice() else {
+                panic!("expected one send")
+            };
+            assert!(shown.can_raise);
+            assert!(!view.bundles[0].can_send);
+            assert_eq!(shown.child, Delivery::Mempool);
+            assert_eq!(
+                application.export_bundle(COUNCIL, &id).await.unwrap(),
+                bundle
+            );
+
+            if rejected {
+                assert!(result.unwrap_err().contains("Signature rejected"));
+                assert_eq!(shown.child_txid, sent.child_txid);
+                let after = wallet.get_balance().await.unwrap();
+                assert_eq!(after.reserved_sats, before.reserved_sats);
+                assert!(broadcasts.try_recv().is_err());
+            } else {
+                let raised = result.unwrap();
+                assert_eq!(shown.child_txid, raised.child_txid);
+                assert_ne!(raised.child_txid, sent.child_txid);
+                let child = broadcasts.try_recv().unwrap();
+                assert_eq!(Some(child.compute_txid().to_string()), raised.child_txid);
+                assert!(broadcasts.try_recv().is_err());
+            }
+        }
     }
 
     #[tokio::test]
@@ -550,7 +614,9 @@ mod tests {
             panic!("expected three transactions")
         };
         assert_eq!(commit.vsize(), 154);
+        assert_eq!(reveal.vsize(), 184);
         assert_eq!(child.vsize(), 169);
+        assert_eq!(preview.child_fee_sats, 1_581);
         assert_eq!(commit.output[0].value.to_sat(), 330 + reveal.vsize() as u64);
         assert_eq!(
             commit.output[1].value.to_sat(),
@@ -678,6 +744,8 @@ mod tests {
                 raise(true, 10000).preview.child_fee_sats,
                 10 * (preview.reveal_vbytes + 169) - preview.reveal_vbytes
             );
+            assert_eq!(raise(false, 20_000).preview.child_fee_sats, 9_186);
+            assert_eq!(raise(true, 20_000).preview.child_fee_sats, 6_876);
 
             raise(false, 110_000)
         };
@@ -1092,8 +1160,10 @@ mod tests {
         }
     }
 
-    // Serve the wallet's transactions as unconfirmed history for a fresh Electrum scan.
-    async fn scan_balance(wallet: &WalletService) -> u64 {
+    // Serve the wallet's transactions as unconfirmed history. Accept and report every broadcast.
+    async fn electrum(
+        wallet: &WalletService,
+    ) -> (String, tokio::sync::mpsc::UnboundedReceiver<Transaction>) {
         use bitcoin::{consensus::encode::serialize_hex, hashes::sha256};
         use std::collections::HashMap;
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -1124,46 +1194,62 @@ mod tests {
 
         drop(locked);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let config = crate::infrastructure::node_config_store::NodeConfig {
-            mode: crate::infrastructure::node_config_store::ConnectionMode::Custom,
-            custom_electrum_url: Some(format!("tcp://{}", listener.local_addr().unwrap())),
-            ..Default::default()
-        };
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let (reader, mut writer) = socket.split();
-            let mut lines = BufReader::new(reader).lines();
+        let url = format!("tcp://{}", listener.local_addr().unwrap());
+        let (sender, broadcasts) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
             let header = serialize_hex(
                 &bitcoin::blockdata::constants::genesis_block(Network::Regtest).header,
             );
 
-            while let Some(line) = lines.next_line().await.unwrap() {
-                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
-                let first = request["params"][0].as_str().unwrap_or_default();
-                let result = match request["method"].as_str().unwrap() {
-                    "server.version" => json!(["regtest", "1.4"]),
-                    "blockchain.headers.subscribe" => json!({"height":0,"hex":header}),
-                    "blockchain.block.headers" => json!({"count":1,"hex":header,"max":2016}),
-                    "blockchain.scripthash.get_history" => {
-                        json!(history.get(first).cloned().unwrap_or_default())
-                    }
-                    "blockchain.transaction.get" => json!(transactions[first]),
-                    method => panic!("unexpected {method}"),
-                };
-                let response = json!({"jsonrpc":"2.0","id":request["id"],"result":result});
-                writer
-                    .write_all(format!("{response}\n").as_bytes())
-                    .await
-                    .unwrap();
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let (reader, mut writer) = socket.split();
+                let mut lines = BufReader::new(reader).lines();
+
+                while let Some(line) = lines.next_line().await.unwrap() {
+                    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    let first = request["params"][0].as_str().unwrap_or_default();
+                    let result = match request["method"].as_str().unwrap() {
+                        "server.version" => json!(["regtest", "1.4"]),
+                        "blockchain.headers.subscribe" => json!({"height":0,"hex":header}),
+                        "blockchain.block.headers" => json!({"count":1,"hex":header,"max":2016}),
+                        "blockchain.scripthash.get_history" => {
+                            json!(history.get(first).cloned().unwrap_or_default())
+                        }
+                        "blockchain.transaction.get" => json!(transactions[first]),
+                        "blockchain.transaction.broadcast" => {
+                            let transaction: Transaction =
+                                bitcoin::consensus::encode::deserialize_hex(first).unwrap();
+                            let txid = transaction.compute_txid();
+                            sender.send(transaction).unwrap();
+                            json!(txid)
+                        }
+                        method => panic!("unexpected {method}"),
+                    };
+                    let response = json!({"jsonrpc":"2.0","id":request["id"],"result":result});
+                    writer
+                        .write_all(format!("{response}\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
             }
         });
+
+        (url, broadcasts)
+    }
+
+    async fn scan_balance(wallet: &WalletService) -> u64 {
+        let (url, _broadcasts) = electrum(wallet).await;
+        let config = crate::infrastructure::node_config_store::NodeConfig {
+            mode: crate::infrastructure::node_config_store::ConnectionMode::Custom,
+            custom_electrum_url: Some(url),
+            ..Default::default()
+        };
         let fresh = WalletService::with_signer(
             load_admin_wallet(MNEMONIC, Network::Regtest).unwrap(),
             Arc::new(MnemonicPsbtSigner),
             Arc::new(std::sync::RwLock::new(config)),
         );
         fresh.sync().await.unwrap();
-        server.await.unwrap();
 
         fresh.get_balance().await.unwrap().total_sats
     }
@@ -1172,6 +1258,7 @@ mod tests {
         let signer = Arc::new(RejectSignature {
             outputs,
             reject: true.into(),
+            asked: 0.into(),
         });
         let (application, wallet, id) = setup(signer.clone()).await;
         let mut sources = Sources::new(&application.config().unwrap());
