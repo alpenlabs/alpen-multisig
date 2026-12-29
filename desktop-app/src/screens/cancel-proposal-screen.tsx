@@ -117,7 +117,7 @@ export function CancelProposalScreen() {
 								onSign={() => navigate(`/proposals/${actionId}/cancel/sign`)}
 								onBroadcast={() => navigate(`/proposals/${actionId}/cancel/broadcast`)}
 							/>
-							<OwnSends pairs={cancel.ownSends} />
+							<OwnSends proposal={cancel} />
 							{(cancel.status === 'pending' || cancel.status === 'approved') && (
 								<PendingExpiryCountdown
 									createdAtMs={cancel.createdAtUnixSeconds * 1000}

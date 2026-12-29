@@ -143,6 +143,7 @@ pub struct SyncState {
 // ── WalletService ─────────────────────────────────────────────────────────────
 
 pub struct WalletService {
+    pub(super) pairs: super::asm_admin::locks::PairLocks,
     pub wallet: Arc<Mutex<bdk_wallet::Wallet>>,
     pub sync_state: Arc<RwLock<SyncState>>,
     pub sync_in_flight: Arc<AtomicBool>,
@@ -290,19 +291,11 @@ pub fn error_code(e: &AdminWalletError) -> String {
     }
 }
 
-/// Both Admin Wallet descriptors spend by Taproot key path with SIGHASH_DEFAULT.
-/// Select largest first so a preview and a send over the same coins agree. BDK
-/// would otherwise add sub-dust change to the fee. Only accept an exact spend
-/// or a spend with enough left for a standard change output.
-fn commit_plan(
+pub(super) fn spendable_coins(
     wallet: &bdk_wallet::Wallet,
-    reserved: Vec<bitcoin::OutPoint>,
-    recipient: &bitcoin::Address,
-    amount_sats: u64,
-    rate: FeeRate,
-) -> Option<(Vec<bitcoin::OutPoint>, u64, u64)> {
+    reserved: &[bitcoin::OutPoint],
+) -> Vec<bdk_wallet::LocalOutput> {
     use bdk_wallet::chain::ChainPosition;
-    use bitcoin::transaction::{predict_weight, InputWeightPrediction};
 
     let tip = wallet.latest_checkpoint().height();
     let mut coins = wallet
@@ -326,6 +319,24 @@ fn commit_plan(
         .collect::<Vec<_>>();
     coins.sort_unstable_by_key(|coin| (std::cmp::Reverse(coin.txout.value), coin.outpoint));
 
+    coins
+}
+
+/// If we build a commit, then it has standard change sufficient to fund the child.
+fn commit_plan(
+    wallet: &bdk_wallet::Wallet,
+    reserved: Vec<bitcoin::OutPoint>,
+    recipient: &bitcoin::Address,
+    amount_sats: u64,
+    rate: FeeRate,
+) -> Option<(Vec<bitcoin::OutPoint>, u64, u64)> {
+    use super::asm_admin::child::initial_fee;
+    use crate::domain::fee_constants::COMMIT_DUST_SATS;
+    use bitcoin::transaction::{predict_weight, InputWeightPrediction};
+
+    let coins = spendable_coins(wallet, &reserved);
+    let reveal_size = amount_sats.checked_sub(COMMIT_DUST_SATS)?;
+    let child_fee = initial_fee(rate, reveal_size).ok()?;
     let recipient_size = recipient.script_pubkey().len();
     let change = wallet
         .peek_address(Keychain::Internal, 0)
@@ -340,28 +351,15 @@ fn commit_plan(
         let Some(available) = total.checked_sub(amount_sats) else {
             continue;
         };
-        let fee_for = |outputs: &[usize]| {
-            let inputs = selected
-                .iter()
-                .map(|_| InputWeightPrediction::P2TR_KEY_DEFAULT_SIGHASH);
-            let weight = predict_weight(inputs, outputs.iter().copied());
-
-            let vbytes = weight.to_vbytes_ceil();
-
-            Some((rate.fee_sats(vbytes).ok()?, vbytes))
-        };
-
-        let (fee, vbytes) = fee_for(&[recipient_size])?;
-
-        if available == fee {
-            return Some((selected, fee, vbytes));
-        }
-
-        let (fee, vbytes) = fee_for(&[recipient_size, change.len()])?;
+        let inputs = selected
+            .iter()
+            .map(|_| InputWeightPrediction::P2TR_KEY_DEFAULT_SIGHASH);
+        let vbytes = predict_weight(inputs, [recipient_size, change.len()]).to_vbytes_ceil();
+        let fee = rate.fee_sats(vbytes).ok()?;
 
         if available
             .checked_sub(fee)
-            .is_some_and(|remaining| change.minimal_non_dust().to_sat() <= remaining)
+            .is_some_and(|remaining| child_fee.max(change.minimal_non_dust().to_sat()) <= remaining)
         {
             return Some((selected, fee, vbytes));
         }
@@ -371,9 +369,16 @@ fn commit_plan(
 }
 
 impl WalletService {
+    pub(super) fn with_pairs(mut self, pairs: super::asm_admin::locks::PairLocks) -> Self {
+        self.pairs = pairs;
+
+        self
+    }
+
     pub fn new(wallet: bdk_wallet::Wallet, node_config: Arc<StdRwLock<NodeConfig>>) -> Self {
         let network = wallet.network();
         Self {
+            pairs: Default::default(),
             wallet: Arc::new(Mutex::new(wallet)),
             sync_state: Arc::new(RwLock::new(SyncState::default())),
             sync_in_flight: Arc::new(AtomicBool::new(false)),
@@ -514,21 +519,19 @@ impl WalletService {
 
         let result = self.do_sync().await;
 
-        // Clear the start time first so progress disappears the instant the sync ends.
+        // If a concurrent ASM lookup joins this sync, then it must see the
+        // Electrum error before deciding whether a transaction is absent.
+        if let Err(error) = &result {
+            self.sync_state.write().await.last_error = Some(TypedError {
+                code: error_code(error),
+                message: error.to_string(),
+            });
+        }
+
         self.sync_started_at_ms.store(0, Ordering::SeqCst);
         self.sync_in_flight.store(false, Ordering::SeqCst);
 
-        match result {
-            Ok(()) => Ok(self.sync_status()),
-            Err(e) => {
-                let typed = TypedError {
-                    code: error_code(&e),
-                    message: e.to_string(),
-                };
-                self.sync_state.write().await.last_error = Some(typed);
-                Err(e)
-            }
-        }
+        result.map(|()| self.sync_status())
     }
 
     /// Syncs via the Electrum protocol (R2.2). Electrum `script_get_history` includes mempool
@@ -639,12 +642,39 @@ impl WalletService {
         self.reserved.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Outpoints coin selection must skip: inputs of transactions built this session that are
-    /// not in the wallet graph. There is no time expiry (#516): a reservation ends when its tx
-    /// is recorded or seen by a sync, when a broadcaster's answer proves it never landed, or
+    /// If a bundle is loaded, then its open pair locks survive wallet sync and disconnect.
+    /// Ordinary reservations (#516) end when the transaction is
+    /// recorded or seen by a sync, when a broadcaster's answer proves it never landed, or
     /// with the session.
-    pub(crate) fn reserved_outpoints(&self) -> Vec<bdk_wallet::bitcoin::OutPoint> {
-        self.reservations().keys().copied().collect()
+    pub(crate) fn reserved_outpoints(
+        &self,
+        wallet: &bdk_wallet::Wallet,
+    ) -> Vec<bdk_wallet::bitcoin::OutPoint> {
+        let mut reserved = self.reservations().keys().copied().collect();
+        self.pairs.reserve(wallet, &mut reserved);
+
+        reserved.into_iter().collect()
+    }
+
+    /// Whether another transaction of this wallet reserves or spends an input.
+    pub(crate) fn spent_elsewhere(
+        &self,
+        wallet: &bdk_wallet::Wallet,
+        transaction: &bitcoin::Transaction,
+    ) -> bool {
+        let id = transaction.compute_txid();
+        let reserved = self.reservations();
+
+        transaction.input.iter().any(|input| {
+            let coin = input.previous_output;
+
+            reserved.get(&coin).is_some_and(|other| *other != id)
+                || wallet
+                    .tx_graph()
+                    .outspends(coin)
+                    .iter()
+                    .any(|other| *other != id && wallet.get_tx(*other).is_some())
+        })
     }
 
     /// Reserves the inputs of a freshly built PSBT. Call it while still holding the wallet
@@ -799,7 +829,7 @@ impl WalletService {
         let wallet = self.wallet.lock().await;
         let (_, fee, vbytes) = commit_plan(
             &wallet,
-            self.reserved_outpoints(),
+            self.reserved_outpoints(&wallet),
             address,
             amount_sats,
             rate,
@@ -819,7 +849,7 @@ impl WalletService {
             let mut wallet = self.wallet.lock().await;
             let (inputs, fee, _) = commit_plan(
                 &wallet,
-                self.reserved_outpoints(),
+                self.reserved_outpoints(&wallet),
                 &address,
                 amount_sats,
                 rate,
@@ -842,7 +872,9 @@ impl WalletService {
                 .add_utxos(&inputs)
                 .map_err(|error| AdminWalletError::WalletCreation(error.to_string()))?
                 .manually_selected_only()
-                .set_exact_sequence(bitcoin::Sequence::ENABLE_LOCKTIME_NO_RBF)
+                .ordering(bdk_wallet::TxOrdering::Untouched)
+                .nlocktime(bitcoin::absolute::LockTime::ZERO)
+                .set_exact_sequence(bitcoin::Sequence::MAX)
                 .add_recipient(
                     address.script_pubkey(),
                     bitcoin::Amount::from_sat(amount_sats),
@@ -851,6 +883,10 @@ impl WalletService {
             let psbt = builder
                 .finish()
                 .map_err(|error| AdminWalletError::WalletCreation(error.to_string()))?;
+            // If either signature fails or approval lapses, then the commit must
+            // leave no address gap. Release BDK's provisional change mark now.
+            // Recording the broadcast marks the address used by the transaction.
+            wallet.cancel_tx(&psbt.unsigned_tx);
             self.reserve_inputs(&psbt.unsigned_tx);
 
             psbt
@@ -995,7 +1031,7 @@ impl WalletService {
         // #516: in-flight coins are not spendable; they are reported on their own.
         let mut reserved_sats = 0;
         for utxo in self
-            .reserved_outpoints()
+            .reserved_outpoints(&wallet)
             .into_iter()
             .filter_map(|outpoint| wallet.get_utxo(outpoint))
         {
@@ -1022,7 +1058,7 @@ impl WalletService {
     pub async fn list_utxos(&self) -> Result<Vec<UtxoDto>, AdminWalletError> {
         let wallet = self.wallet.lock().await;
         let tip_height = self.sync_state.read().await.tip_height;
-        let reserved = self.reserved_outpoints();
+        let reserved = self.reserved_outpoints(&wallet);
         let utxos = wallet
             .list_unspent()
             .filter(|output| !reserved.contains(&output.outpoint))
@@ -1803,7 +1839,7 @@ mod tests {
         }
 
         async fn build_commit(svc: &WalletService) -> Result<Transaction, AdminWalletError> {
-            let rate = FeeRate::new(2_000, 1_000).unwrap();
+            let rate = FeeRate::new(1_000, 1_000).unwrap();
             let fee = svc
                 .preview_commit_fee(&commit_address(), COMMIT_SATS, rate)
                 .await
@@ -1830,7 +1866,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn commit_accepts_exact_spend_but_never_donates_dust_to_fees() {
+        async fn commit_refuses_exact_spends_and_dust_change() {
             // One P2TR input, one P2WPKH output, no change.
             const EXACT_FEE: u64 = 99;
             let rate = FeeRate::new(1_000, 1_000).unwrap();
@@ -1840,14 +1876,8 @@ mod tests {
                 service
                     .preview_commit_fee(&address, COMMIT_SATS, rate)
                     .await,
-                Some(EXACT_FEE)
+                None
             );
-            let (signed, paid) = service
-                .build_and_sign_tx(address.clone(), COMMIT_SATS, rate, EXACT_FEE)
-                .await
-                .unwrap();
-            assert_eq!(signed.output.len(), 1);
-            assert_eq!(paid, signed.vsize() as u64);
 
             let dust = COMMIT_SATS + EXACT_FEE + 1;
             let service = mnemonic_service(&[dust]);
@@ -2038,7 +2068,7 @@ mod tests {
             drop(wallet);
 
             assert!(
-                svc.reserved_outpoints().is_empty(),
+                svc.reserved_outpoints(&*svc.wallet.lock().await).is_empty(),
                 "once the wallet graph holds the commit, BDK owns the spent state"
             );
         }

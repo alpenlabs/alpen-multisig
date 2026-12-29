@@ -1,5 +1,4 @@
 import { SendResultCard } from '@/domain/broadcast-proposal/components/send-result-card'
-import { HexCopyRow } from '@/domain/broadcast-proposal/components/hex-copy-row'
 import { ProposalBundleActions } from '@/domain/proposal-detail/components/proposal-bundle-actions'
 import type { Proposal } from '@/hooks/use-asm'
 import { CheckCircleEmeraldIcon, SendIcon } from '@/assets/icons'
@@ -139,7 +138,7 @@ export function ProposalDetail({ proposal, signerPubkey, decodedData, onSign, on
 				isPending={displayStatus === 'pending' && !hasQuorum}
 			/>
 
-			<OwnSends pairs={proposal.ownSends} />
+			<OwnSends proposal={proposal} />
 			{/* ── Action buttons ── */}
 			<div className="flex items-center justify-between gap-3">
 				<div className="flex-1 space-y-2">
@@ -182,19 +181,17 @@ export function ProposalDetail({ proposal, signerPubkey, decodedData, onSign, on
 	)
 }
 
-export function OwnSends({ pairs }: { pairs: Proposal['ownSends'] }) {
+export function OwnSends({ proposal }: { proposal: Proposal }) {
 	return (
 		<>
-			{pairs.map((pair) =>
-				pair.failure ? (
-					<SendResultCard key={pair.revealTxid} error={pair.failure} />
-				) : (
-					<div key={pair.revealTxid} className="space-y-3 rounded-xl border border-[#e5e7eb] bg-white p-5 shadow-sm">
-						<HexCopyRow label="Commit TXID" value={pair.commitTxid} />
-						<HexCopyRow label="Reveal TXID" value={pair.revealTxid} />
-					</div>
-				),
+			{proposal.sendUnavailable && (
+				<p role="status" className="text-body-sm text-[#374151]">
+					Send unavailable. {proposal.sendUnavailable}
+				</p>
 			)}
+			{proposal.ownSends.map((pair) => (
+				<SendResultCard key={pair.revealTxid} result={pair} />
+			))}
 		</>
 	)
 }

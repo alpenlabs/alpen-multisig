@@ -119,6 +119,12 @@ export function formatAdminWalletError(err: AdminWalletError): ErrorView {
 				body: 'The wallet balance cannot cover this transaction and its fee.',
 				severity: 'warning',
 			}
+		case 'FundsUnconfirmed':
+			return {
+				title: 'Waiting for confirmation',
+				body: 'Your coins are waiting for confirmation. Try again once they are confirmed.',
+				severity: 'info',
+			}
 		case 'BuildFailed':
 			return {
 				title: 'Could not build replacement',

@@ -64,3 +64,4 @@ assert.ok(!cardSource.includes('canSign = true'), 'canSign must not default to t
 console.log('BroadcastDetailsCard: admin-wallet props required OK')
 
 console.log('All BroadcastDetailsCard pure-logic contract tests passed.')
+assert.ok(cardSource.includes('Adds confirmed funds from the Admin Wallet'))

@@ -118,7 +118,7 @@ export function CancelDetailsCard({
 					) : (
 						isActionable && (
 							<>
-								{hasQuorum && (
+								{canBroadcast && (
 									<p className="m-0 inline-flex items-center gap-1.5 text-body-sm font-medium text-[#0f9d7a]">
 										<CheckCircleEmeraldIcon width={14} height={14} className="block shrink-0" />
 										Quorum reached — ready to send
@@ -131,7 +131,7 @@ export function CancelDetailsCard({
 										className="w-full rounded-xl border border-[#111827] bg-[#111827] px-4 py-2.5 text-body font-medium text-white transition hover:bg-black"
 										onClick={onBroadcast}
 									>
-										Send cancel tx
+										Send
 									</button>
 								)}
 								{canSign && (

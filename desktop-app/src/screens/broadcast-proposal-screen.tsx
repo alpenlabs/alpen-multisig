@@ -1,4 +1,4 @@
-import { Navigate, useNavigate, useParams } from 'react-router-dom'
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ShieldAccentIcon } from '@/assets/icons'
 import { SafeHarborNote } from '@/components/safe-harbor-note'
 import { BroadcastDetailsCard } from '@/domain/broadcast-proposal/components/broadcast-details-card'
@@ -22,6 +22,9 @@ import { useSessionAdminId } from '@/domain/admin-wallet/hooks/use-session-admin
 
 export function BroadcastProposalScreen() {
 	const navigate = useNavigate()
+	const [search] = useSearchParams()
+	const revealTxid = search.get('raise')
+	const raising = revealTxid !== null
 	const { actionId } = useParams<{ actionId: string }>()
 	const { proposals, notice, overview, refresh } = useAsm()
 	const proposal = proposals.find((bundle) => bundle.bundleId === actionId) ?? null
@@ -37,8 +40,9 @@ export function BroadcastProposalScreen() {
 	const feeState = useFeePresets()
 	const feeRateSatPerKvb = feeState.status === 'ready' ? feeState.satPerKvb : null
 
-	const { preview, result, error, sendError, failure, sending, broadcast } = useBroadcastProposal(
+	const { allowed, preview, result, error, sendError, failure, sending, broadcast } = useBroadcastProposal(
 		proposal,
+		revealTxid,
 		feeRateSatPerKvb,
 		cardProps.adminWalletInfo?.balanceSats,
 	)
@@ -78,6 +82,12 @@ export function BroadcastProposalScreen() {
 		return <Navigate to="/proposals" replace />
 	}
 
+	const bundlePath = '/proposals/' + actionId + (proposal?.target ? '/cancel' : '')
+
+	if (proposal && !allowed && !sending && !result && !sendError) {
+		return <Navigate to={bundlePath} replace />
+	}
+
 	const isLoading = !preview && !error && !sendError && feeState.status !== 'error' && !result
 	return (
 		<ScreenShell
@@ -104,19 +114,20 @@ export function BroadcastProposalScreen() {
 				{notice}
 
 				<h1 className="m-0 mt-3 font-display text-[44px] leading-[1.05] tracking-[-0.01em] text-[#0a0a0a]">
-					{proposal?.target ? 'Send cancel tx' : 'Send proposal'}
+					{raising ? 'Raise fee' : proposal?.target ? 'Send cancellation' : 'Send proposal'}
 				</h1>
-				<p className="m-0 mt-1 text-body-sm text-[#6b7280]">
-					{proposal?.target
-						? 'Cancel signatures have reached quorum. Review the commit details, then send to remove the queued update.'
-						: 'Quorum has been reached. Review the commit details, then send via the commit/reveal flow.'}
-				</p>
 				<div className="mt-6 space-y-4">
-					<BroadcastFundingSignerBanner backendSignerKind={backendSignerKind} connectVendor={adapter.vendor} />
+					{!result && !failure && !sending && (
+						<BroadcastFundingSignerBanner
+							backendSignerKind={backendSignerKind}
+							connectVendor={adapter.vendor}
+							raising={raising}
+						/>
+					)}
 
 					{/* The last screen before the fees are spent. The Defcon levers only: no other action
 					    reads on a bridge-wide state, and only when the chain says the harbor is up. */}
-					{defconLevel !== null && safeHarborActivated && (
+					{!result && defconLevel !== null && safeHarborActivated && (
 						<SafeHarborNote>{DEFCON_COPY[defconLevel].broadcastSafeHarborNote}</SafeHarborNote>
 					)}
 
@@ -131,6 +142,7 @@ export function BroadcastProposalScreen() {
 
 					{!result &&
 						!failure &&
+						(allowed || sending) &&
 						(preview ? (
 							<BroadcastDetailsCard
 								{...cardProps}
@@ -155,9 +167,9 @@ export function BroadcastProposalScreen() {
 						</div>
 					)}
 					{result ? (
-						<SendResultCard result={result} onBack={() => navigate('/proposals')} />
+						<SendResultCard result={result} raising={raising} onBack={() => navigate(bundlePath)} />
 					) : (
-						sendError && <SendResultCard error={failure ?? sendError} />
+						sendError && <SendResultCard error={failure ?? sendError} raising={raising} />
 					)}
 				</div>
 			</div>

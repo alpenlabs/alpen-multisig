@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import type { ReactNode } from 'react'
-import type { AsmSendPreview, AsmBundle } from '@/types/asm-admin'
+import type { AsmRaisePreview, AsmSendPreview, AsmBundle } from '@/types/asm-admin'
 import type { AdminWalletError } from '@/api/admin-wallet'
 import { WalletIcon } from '@/assets/icons'
 import { CopyButton } from '@/components/copy-button'
@@ -13,7 +13,7 @@ import { deviceCopy } from '@/lib/device-copy'
 import type { WalletVendor } from '@/wallet/types'
 
 type Props = {
-	bundle: AsmSendPreview
+	bundle: AsmSendPreview | AsmRaisePreview
 	feeRateSatPerKvb: number | null
 	proposal: AsmBundle | null
 	onBroadcast: () => void
@@ -36,7 +36,7 @@ type Props = {
 	/** Signer connected in this session — drives the device-specific broadcast prompt. */
 	walletVendor: WalletVendor
 	/** Fee selection UI (presets + custom input), rendered above the fee breakdown. */
-	feeSelector?: ReactNode
+	feeSelector: ReactNode
 }
 
 /** bech32 human-readable part — everything before the separator (`bcrt`, `tb`, `bc`). */
@@ -91,13 +91,15 @@ export function BroadcastDetailsCard({
 	feeSelector,
 	walletVendor,
 }: Props) {
+	const raising = 'revealTxid' in bundle
 	const previewCurrent = bundle.feeRateSatPerKvb === feeRateSatPerKvb
 	const collectedSignatures = proposal?.signedBy.length ?? 0
 	const requiredSignatures = proposal?.threshold ?? 0
 	// The commit preview is rendered the way the connected device will show it, which off
 	// mainnet is a different prefix from the network's own (issue #401). The wallet's funding
 	// address is the network's, so a differing HRP is exactly that case.
-	const showsForeignPrefix = adminWalletInfo != null && hrpOf(bundle.commitAddress) !== hrpOf(adminWalletInfo.address)
+	const showsForeignPrefix =
+		!raising && adminWalletInfo != null && hrpOf(bundle.commitAddress) !== hrpOf(adminWalletInfo.address)
 
 	const signaturesProgress =
 		requiredSignatures === 0 ? 100 : Math.min((collectedSignatures / requiredSignatures) * 100, 100)
@@ -106,7 +108,7 @@ export function BroadcastDetailsCard({
 		<div className="overflow-hidden rounded-xl border border-[#e5e7eb] bg-white shadow-sm">
 			{isBroadcasting && deviceCopy(walletVendor).isHardware && (
 				<div className="border-b border-[#f3f4f6] p-6">
-					<BroadcastDevicePrompt walletVendor={walletVendor} />
+					<BroadcastDevicePrompt walletVendor={walletVendor} raising={raising} />
 				</div>
 			)}
 			{proposal && (
@@ -140,54 +142,50 @@ export function BroadcastDetailsCard({
 			)}
 
 			<div className="space-y-5 p-6">
-				<div>
-					<SectionLabel>Commit TX (preview)</SectionLabel>
-					<div className="flex items-start gap-2 rounded-lg border border-[#e5e7eb] bg-[#f9fafb] px-3 py-2.5">
-						<span className="min-w-0 flex-1 break-all font-mono text-label leading-relaxed text-[#111827]">
-							{bundle.commitAddress}
-						</span>
-					</div>
-					{deviceCopy(walletVendor).isHardware && showsForeignPrefix && (
-						<p className="mt-2 text-mono-sm leading-[1.45] text-[#9ca3af]">
-							Shown with the prefix your {deviceCopy(walletVendor).label} renders — its firmware has no coin for this
-							network. Compare it with the device screen character for character; the transaction itself pays the
-							address for this network, with the same characters after the prefix.
-						</p>
-					)}
-					<p className="mt-2 text-body-sm text-[#6b7280]">
-						{previewCurrent ? (
-							<>
-								{satsToBtc(bundle.commitAmountSats)} BTC{' '}
-								<span className="text-label text-[#9ca3af]">({bundle.commitAmountSats.toLocaleString()} sats)</span>
-							</>
-						) : (
-							'Updating…'
-						)}
-					</p>
-				</div>
-
-				<div>
-					<SectionLabel>Reveal TX</SectionLabel>
-					<p className="text-body-sm text-[#6b7280]">
-						Signed locally and sent in the same package as the commit — no separate confirmation wait.
-					</p>
-				</div>
-
-				{feeSelector !== undefined && (
+				{raising ? (
 					<div>
-						<SectionLabel>Network fee</SectionLabel>
-						{feeSelector}
+						<SectionLabel>Reveal TXID</SectionLabel>
+						<p className="break-all font-mono text-label text-[#374151]">{bundle.revealTxid}</p>
+						{previewCurrent && (
+							<p className="mt-2 text-body-sm text-[#6b7280]">
+								{bundle.commitMined
+									? 'The rate covers the reveal and the new fee transaction.'
+									: 'The rate covers the commit, reveal and new fee transaction.'}
+							</p>
+						)}
+					</div>
+				) : (
+					<div>
+						<SectionLabel>Commit address</SectionLabel>
+						<div className="flex items-start gap-2 rounded-lg border border-[#e5e7eb] bg-[#f9fafb] px-3 py-2.5">
+							<span className="min-w-0 flex-1 break-all font-mono text-label leading-relaxed text-[#111827]">
+								{bundle.commitAddress}
+							</span>
+						</div>
+						{deviceCopy(walletVendor).isHardware && showsForeignPrefix && (
+							<p className="mt-2 text-mono-sm leading-[1.45] text-[#9ca3af]">
+								Shown with the prefix your {deviceCopy(walletVendor).label} renders — its firmware has no coin for this
+								network. Compare it with the device screen character for character; the transaction itself pays the
+								address for this network, with the same characters after the prefix.
+							</p>
+						)}
+						<p className="mt-2 text-body-sm text-[#6b7280]">
+							{previewCurrent ? (
+								<>
+									{satsToBtc(bundle.commitAmountSats)} BTC{' '}
+									<span className="text-label text-[#9ca3af]">({bundle.commitAmountSats.toLocaleString()} sats)</span>
+								</>
+							) : (
+								'Updating…'
+							)}
+						</p>
 					</div>
 				)}
 
-				{feeSelector === undefined && (
-					<div className="flex items-center justify-between rounded-lg border border-[#e5e7eb] bg-[#f9fafb] px-3 py-2.5">
-						<span className="text-mono-sm font-semibold uppercase tracking-wider text-[#9ca3af]">Total fee</span>
-						<span className="text-body-sm font-medium text-[#111827]">
-							{(bundle.commitFeeSats + bundle.revealFeeSats).toLocaleString()} sats
-						</span>
-					</div>
-				)}
+				<fieldset disabled={isBroadcasting} className="min-w-0">
+					<SectionLabel>Network fee</SectionLabel>
+					{feeSelector}
+				</fieldset>
 
 				{adminWalletInfo !== undefined && (
 					<div>
@@ -206,13 +204,19 @@ export function BroadcastDetailsCard({
 										</span>
 										<span className="flex min-w-0 flex-col">
 											<span className="text-body-sm font-medium text-[#111827]">Admin wallet</span>
-											<span className="text-mono-sm text-[#9ca3af]">Pays the network fee and commit dust</span>
+											<span className="text-mono-sm text-[#9ca3af]">
+												{raising
+													? bundle.addsCoins
+														? 'Adds confirmed funds from the Admin Wallet'
+														: 'Uses funds from this send'
+													: 'Pays the network fee'}
+											</span>
 										</span>
 									</span>
 									<span className="flex shrink-0 flex-col items-end">
 										<span
 											className={`text-body-sm font-semibold ${
-												adminWalletInfo.balanceSats === 0 ? 'text-danger' : 'text-[#111827]'
+												!raising && adminWalletInfo.balanceSats === 0 ? 'text-danger' : 'text-[#111827]'
 											}`}
 										>
 											{adminWalletInfo.balanceSats.toLocaleString()} sats
@@ -251,7 +255,8 @@ export function BroadcastDetailsCard({
 					type="button"
 					data-testid="e2e-broadcast-confirm"
 					disabled={isBroadcastConfirmDisabled({
-						previewCurrent: previewCurrent && proposal?.status === 'approved',
+						previewCurrent,
+						raising,
 						isBroadcasting,
 						canSign,
 						targetQueued,
@@ -264,7 +269,9 @@ export function BroadcastDetailsCard({
 						? 'Approve on device…'
 						: isBroadcasting
 							? 'Sending…'
-							: 'Confirm & Send'}
+							: raising
+								? 'Raise fee'
+								: 'Send'}
 				</button>
 				{targetQueued === false && (
 					<p className="mt-2 text-center text-label text-danger-strong">
@@ -277,7 +284,7 @@ export function BroadcastDetailsCard({
 						{canSignReason ?? 'Hardware wallet required to sign'}
 					</p>
 				)}
-				{canSign && adminWalletInfo != null && adminWalletInfo.balanceSats === 0 && (
+				{!raising && canSign && adminWalletInfo != null && adminWalletInfo.balanceSats === 0 && (
 					<p className="mt-2 text-center text-label text-[#6b7280]">
 						Insufficient balance — fund the admin wallet to broadcast
 					</p>

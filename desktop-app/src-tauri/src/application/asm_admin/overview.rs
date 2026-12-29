@@ -39,6 +39,9 @@ pub struct BundleView {
     pub is_cancelable: bool,
     pub cancel_bundle_id: Option<String>,
     pub target: Option<Target>,
+    pub can_send: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub send_unavailable: Option<String>,
     pub own_sends: Vec<OwnSend>,
 }
 
@@ -94,6 +97,7 @@ impl LocalDatabase {
                 }),
             };
             let (action_type, title) = describe(bundle);
+            let approved = held.check_error.is_none() && self.approved(read, id).is_ok();
 
             bundles.push(BundleView {
                 bundle_id: id.clone(),
@@ -115,7 +119,21 @@ impl LocalDatabase {
                 is_cancelable: self.cancel_action(read, held).is_ok(),
                 cancel_bundle_id: cancel.map(|bundle| bundle.id().to_string()),
                 target,
-                own_sends: held.own_sends.clone(),
+                can_send: approved && held.can_send(read.state.height),
+                send_unavailable: held
+                    .check_error
+                    .clone()
+                    .filter(|_| held.observation.status() == Status::Approved),
+                own_sends: held
+                    .own_sends
+                    .iter()
+                    .cloned()
+                    .map(|mut send| {
+                        send.actions(approved);
+
+                        send
+                    })
+                    .collect(),
             });
         }
 

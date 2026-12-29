@@ -64,6 +64,7 @@ pub(super) fn file(number: u64, seeds: &[u8]) -> BundleFile {
         created_at_unix_seconds: NOW,
         seq_no: number,
         action_hex: ACTION.into(),
+        sent_reveals: vec![],
         signatures: seeds
             .iter()
             .map(|seed| signature(*seed, number, ACTION))
@@ -152,7 +153,7 @@ async fn offline_exchange_reaches_quorum_and_only_the_file_crosses_processes() {
             .as_object()
             .unwrap()
             .len(),
-        7
+        8
     );
     assert!(first
         .export_bundle(Authority::AlpenAdmin, &id)
@@ -827,6 +828,20 @@ pub(super) async fn during_download<T>(
 
             work.await
         } => result,
+    }
+}
+
+#[tokio::test]
+async fn signer_selection_does_not_wait_for_an_asm_read() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let application = app(&format!("http://{}", listener.local_addr().unwrap()), 1).await;
+
+    tokio::select! {
+        result = application.overview(COUNCIL) => panic!("Read ended early: {result:?}"),
+        () = async {
+            let (_stream, _) = timeout(LOCAL_LIMIT, listener.accept()).await.unwrap().unwrap();
+            timeout(LOCAL_LIMIT, application.select_signer(&key(2).to_string())).await.unwrap().unwrap();
+        } => {}
     }
 }
 

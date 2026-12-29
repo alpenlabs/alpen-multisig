@@ -1,6 +1,6 @@
 use std::sync::{Arc, RwLock};
 
-use bdk_electrum::electrum_client::{Client, Error as ElectrumError};
+use bdk_electrum::electrum_client::{Client, ConfigBuilder, Error as ElectrumError};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
@@ -141,7 +141,12 @@ pub fn validate_electrum_url(url: &str) -> Result<&str, &'static str> {
 pub(crate) fn connect_electrum(url: &str) -> Result<Client, ElectrumError> {
     validate_electrum_url(url).map_err(|message| ElectrumError::Message(message.to_owned()))?;
 
-    Client::new(url)
+    let config = ConfigBuilder::new()
+        .timeout(Some(std::time::Duration::from_secs(30)))
+        .retry(0)
+        .build();
+
+    Client::from_config(url, config)
 }
 
 pub struct NodeConfigState(pub Arc<RwLock<NodeConfig>>);

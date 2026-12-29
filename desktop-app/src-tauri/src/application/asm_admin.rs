@@ -1,7 +1,10 @@
 //! One instance per app. Disconnecting a wallet or signing out never clears a database.
 
+pub(super) mod child;
 mod local_database;
+pub(super) mod locks;
 mod overview;
+mod pairs;
 mod send;
 mod sync;
 
@@ -24,9 +27,11 @@ use crate::{
         admin_wallet::EnvelopeKeyCache, asm_status_rpc, node_config_store::NodeConfig,
     },
 };
+pub use child::RaisePreview;
 use local_database::{LocalDatabase, Refresh};
 pub use overview::{BundleView, Overview, Target};
-pub use send::{OwnSend, SendPreview};
+pub use pairs::{Delivery, OwnSend};
+pub use send::SendPreview;
 pub use sync::{Refusal, Sync, SyncError};
 
 #[derive(Debug, Serialize)]
@@ -63,7 +68,9 @@ pub struct AsmAdminState {
     wallet: WalletSession,
     envelopes: EnvelopeKeyCache,
     store: Mutex<Store>,
+    reads: Mutex<()>,
     sync: Mutex<()>,
+    delivery: Mutex<()>,
 }
 
 impl AsmAdminState {
@@ -74,14 +81,28 @@ impl AsmAdminState {
             wallet,
             envelopes: EnvelopeKeyCache::default(),
             store: Mutex::default(),
+            reads: Mutex::default(),
             sync: Mutex::default(),
+            delivery: Mutex::default(),
         }
     }
 
     /// The key selected at membership check, independent of any coordinator credentials.
     pub async fn select_signer(&self, pubkey: &str) -> Result<(), String> {
         let mut store = self.store.lock().await;
-        store.signer = pubkey.parse().ok();
+        let selected = pubkey.parse().ok();
+
+        if store.signer != selected {
+            for database in store.roles.values_mut() {
+                for held in database.held.values_mut() {
+                    held.own_sends.clear();
+                    held.check_error = (!held.bundle.sent_reveals().is_empty())
+                        .then(|| local_database::CHECKING.into());
+                }
+            }
+        }
+
+        store.signer = selected;
 
         store
             .signer
@@ -118,16 +139,48 @@ impl AsmAdminState {
         authority: Authority,
         action: impl FnOnce(&mut LocalDatabase, &Refresh<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut store = self.store.lock().await;
+        let _read = self.reads.lock().await;
+        let signer = self.store.lock().await.signer;
         let state = self.read().await?;
+        let mut store = self.store.lock().await;
+
+        if store.signer != signer {
+            return Err("The signer changed".into());
+        }
+
         let (database, read) = store.refresh(self.network, authority, &state)?;
 
-        action(database, &read)
+        let result = action(database, &read);
+        self.wallet.pairs.update(database);
+
+        result
     }
 
     pub async fn overview(&self, authority: Authority) -> Result<Overview, String> {
+        let unavailable = match self.wallet.current() {
+            Some(wallet) if wallet.network() == self.network => {
+                wallet.sync_status().last_error.map(|error| error.message)
+            }
+            _ => Some("Connect the Admin Wallet".into()),
+        };
         self.local(authority, |database, read| {
-            Ok(database.overview(read, authority))
+            let mut overview = database.overview(read, authority);
+
+            if let Some(reason) = unavailable {
+                for bundle in &mut overview.bundles {
+                    if bundle.status == asm_admin_core::status::Status::Approved {
+                        bundle.send_unavailable = Some(reason.clone());
+                    }
+
+                    bundle.can_send = false;
+
+                    for send in &mut bundle.own_sends {
+                        send.can_raise = false;
+                    }
+                }
+            }
+
+            Ok(overview)
         })
         .await
     }

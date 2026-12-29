@@ -355,8 +355,7 @@ async fn submit_council_action(
         harness.asm_params.magic,
         change_spk,
     ))?;
-    let rate = desktop_app::domain::fee_rate::FeeRate::new(2_000, 1_000)?;
-    let amount = anyhow_string(reveal.commit_amount(rate))?;
+    let amount = anyhow_string(reveal.commit_amount())?;
 
     let commit_txid: bitcoin::Txid = harness
         .bitcoind

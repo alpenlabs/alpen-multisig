@@ -37,7 +37,6 @@ const presets: FeeRates = {
 	maxSatPerKvb: 10_000_000,
 	source: 'node',
 	estimatedAtMs: 1_700_000_000_000,
-	commitDustSats: 1_500,
 }
 
 assert.equal(clampCustomRate(500, presets), 1_000) // below min relay → raised

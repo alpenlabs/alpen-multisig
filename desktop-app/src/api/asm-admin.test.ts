@@ -23,12 +23,19 @@ const bundle: AsmBundle = {
 	isCancelable: false,
 	cancelBundleId: 'cancel',
 	target: null,
+	canSend: false,
 	ownSends: [
-		{ commitTxid: 'commit', revealTxid: 'reveal' },
 		{
-			commitTxid: 'other',
-			revealTxid: 'second',
-			failure: { code: 'broadcast_failed', message: 'Commit rejected.', commitTxHex: '0100', revealTxHex: '0200' },
+			commitTxid: 'commit',
+			revealTxid: 'reveal',
+			childTxid: 'child',
+			commit: { status: 'mined', height: 80 },
+			reveal: { status: 'mempool' },
+			child: { status: 'refused', reason: 'fee' },
+			canRaise: false,
+			packageRefused: false,
+			checkedAtUnixSeconds: 10,
+			saveBundle: false,
 		},
 	],
 }

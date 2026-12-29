@@ -11,12 +11,12 @@ use async_trait::async_trait;
 use bdk_electrum::electrum_client::Error as ElectrumError;
 
 use crate::application::tx_broadcaster::{
-    is_already_known, FailureKind, PairBroadcastError, TxBroadcastError, TxBroadcaster,
+    is_already_known, FailureKind, TxBroadcastError, TxBroadcaster,
 };
 
 const SOURCE: &str = "Electrum";
 
-/// Broadcasts commit+reveal via an Electrum server.
+/// Broadcasts transactions via an Electrum server.
 pub struct ElectrumBroadcaster {
     electrum_url: String,
 }
@@ -136,24 +136,6 @@ impl TxBroadcaster for ElectrumBroadcaster {
         SOURCE
     }
 
-    async fn broadcast_pair(
-        &self,
-        commit_hex: &str,
-        reveal_hex: &str,
-    ) -> Result<(), PairBroadcastError> {
-        let url = self.electrum_url.clone();
-        let commit = commit_hex.to_string();
-        let reveal = reveal_hex.to_string();
-
-        tokio::task::spawn_blocking(move || {
-            let client = connect(&url).map_err(PairBroadcastError::at_commit)?;
-            broadcast_one(&client, &commit).map_err(PairBroadcastError::at_commit)?;
-            broadcast_one(&client, &reveal).map_err(PairBroadcastError::at_reveal)
-        })
-        .await
-        .map_err(|e| PairBroadcastError::at_commit(join_failure(e)))?
-    }
-
     async fn broadcast_one(&self, tx_hex: &str) -> Result<(), TxBroadcastError> {
         let url = self.electrum_url.clone();
         let hex = tx_hex.to_string();
@@ -241,13 +223,10 @@ mod tests {
         drop(listener);
 
         let e = ElectrumBroadcaster::new(format!("tcp://{addr}"))
-            .broadcast_pair("00", "00")
+            .broadcast_one("00")
             .await
             .unwrap_err();
 
-        assert_eq!(
-            (e.commit_accepted, e.error.kind),
-            (false, FailureKind::NotDelivered)
-        );
+        assert_eq!(e.kind, FailureKind::NotDelivered);
     }
 }

@@ -17,8 +17,8 @@ use strata_crypto::keys::compressed::CompressedPublicKey;
 use strata_l1_envelope_fmt::EnvelopeScriptBuilder;
 use strata_l1_txfmt::{MagicBytes, ParseConfig};
 
+use crate::domain::fee_constants::COMMIT_DUST_SATS;
 use crate::domain::signer_id::SignerId;
-use crate::domain::{fee_constants::COMMIT_DUST_SATS, fee_rate::FeeRate};
 use crate::infrastructure::admin_wallet::wallet::{device_hrp_network, render_address_with_hrp};
 use crate::infrastructure::hw_wallet::hw_psbt_signer::HwDeviceType;
 pub use asm_admin_core::bundle::SignatureFile;
@@ -240,7 +240,7 @@ impl Reveal {
             input: vec![TxIn {
                 previous_output: OutPoint::null(),
                 script_sig: ScriptBuf::new(),
-                sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
+                sequence: Sequence::MAX,
                 witness,
             }],
             output: vec![
@@ -265,14 +265,31 @@ impl Reveal {
         self.transaction.vsize() as u64
     }
 
-    pub fn commit_amount(&self, rate: FeeRate) -> Result<u64, String> {
-        let fee = rate
-            .fee_sats(self.transaction.vsize() as u64)
-            .map_err(|error| error.to_string())?;
+    pub fn commit_amount(&self) -> Result<u64, String> {
+        // If a reveal is signed, then it pays exactly 1 sat/vB at every chosen rate.
+        let fee = self.vbytes();
 
         COMMIT_DUST_SATS
             .checked_add(fee)
             .ok_or_else(|| "commit amount exceeds the satoshi range".into())
+    }
+
+    pub(crate) fn message(
+        reveal: &Transaction,
+        output: &TxOut,
+        script: &bitcoin::Script,
+    ) -> Result<Message, String> {
+        let leaf_hash = bitcoin::TapLeafHash::from_script(script, LeafVersion::TapScript);
+        let sighash = SighashCache::new(reveal)
+            .taproot_script_spend_signature_hash(
+                0,
+                &Prevouts::All(&[output]),
+                leaf_hash,
+                TapSighashType::Default,
+            )
+            .map_err(|error| format!("sighash computation: {error}"))?;
+
+        Ok(Message::from_digest(sighash.to_byte_array()))
     }
 
     pub fn sign(
@@ -293,16 +310,7 @@ impl Reveal {
             OutPoint::new(commit.compute_txid(), index as u32);
         let witness = &self.transaction.input[0].witness;
         let script = bitcoin::Script::from_bytes(&witness[1]);
-        let leaf_hash = bitcoin::TapLeafHash::from_script(script, LeafVersion::TapScript);
-        let sighash = SighashCache::new(&self.transaction)
-            .taproot_script_spend_signature_hash(
-                0,
-                &Prevouts::All(&[output]),
-                leaf_hash,
-                TapSighashType::Default,
-            )
-            .map_err(|error| format!("sighash computation: {error}"))?;
-        let message = Message::from_digest(sighash.to_byte_array());
+        let message = Self::message(&self.transaction, output, script)?;
         let signature = SECP256K1.sign_schnorr(&message, keypair);
         self.transaction.input[0].witness =
             Witness::from_slice(&[signature.as_ref().as_slice(), &witness[1], &witness[2]]);
@@ -469,13 +477,8 @@ mod build_reveal_tx_tests {
         );
     }
 
-    /// Regression: reveal transaction input MUST signal RBF (BIP-125).
-    ///
-    /// `Sequence::ENABLE_RBF_NO_LOCKTIME` (0xFFFFFFFD) satisfies the BIP-125
-    /// condition (`sequence < 0xFFFFFFFE`). If this test ever fails, a future
-    /// BDK/bitcoin-crate change silently disabled RBF in the reveal path.
     #[test]
-    fn reveal_tx_input_signals_rbf_bip125() {
+    fn reveal_tx_input_has_maximum_sequence() {
         use crate::domain::action::{Action, MultisigUpdate};
         use crate::domain::authority::Authority;
         use crate::infrastructure::action_codec;
@@ -510,13 +513,7 @@ mod build_reveal_tx_tests {
         let commit_tx = build_minimal_commit_tx(reveal.commit_address.script_pubkey());
         let reveal_tx = reveal.sign(&envelope_keypair, &commit_tx).unwrap();
 
-        for (i, input) in reveal_tx.input.iter().enumerate() {
-            assert!(
-                input.sequence.is_rbf(),
-                "reveal tx input[{i}] sequence 0x{:08X} does not signal RBF (BIP-125)",
-                input.sequence.to_consensus_u32()
-            );
-        }
+        assert_eq!(reveal_tx.input[0].sequence, Sequence::MAX);
     }
 }
 

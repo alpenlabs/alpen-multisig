@@ -22,9 +22,12 @@ use crate::domain::{
 
 use super::{ImportResult, OmittedSignature, OwnSend, PreparedCancel};
 
+pub(super) const CHECKING: &str = "The Admin Wallet and Electrum have yet to check previous sends.";
+
 pub(super) struct Held {
     pub bundle: Bundle,
     pub observation: Observation,
+    pub check_error: Option<String>,
     pub own_sends: Vec<OwnSend>,
     pub queued: bool,
 }
@@ -136,15 +139,16 @@ impl<'a> Refresh<'a> {
 
     /// Compare checked copies of the same bundle by signer, regardless of signature bytes.
     pub fn covers(&self, coordinator: &Bundle, held: &Bundle) -> bool {
-        held.created_at() <= coordinator.created_at() && self.covers_signers(coordinator, held)
+        held.created_at() <= coordinator.created_at() && self.covers_entries(coordinator, held)
     }
 
-    pub fn covers_signers(&self, coordinator: &Bundle, held: &Bundle) -> bool {
-        held.current_signatures(self.authority).all(|(key, _)| {
-            coordinator
-                .current_signatures(self.authority)
-                .any(|(other, _)| key == other)
-        })
+    pub fn covers_entries(&self, coordinator: &Bundle, held: &Bundle) -> bool {
+        held.sent_reveals().is_subset(coordinator.sent_reveals())
+            && held.current_signatures(self.authority).all(|(key, _)| {
+                coordinator
+                    .current_signatures(self.authority)
+                    .any(|(other, _)| key == other)
+            })
     }
 
     pub fn check_number(&self, number: u64) -> Result<(), String> {
@@ -200,12 +204,21 @@ impl LocalDatabase {
 
         if let Some(held) = self.held.get_mut(&id) {
             held.queued = queued;
+
+            // If the bundle is Approved, then another sender must not interrupt an approval.
+            if observation.status() != Status::Approved
+                && held.bundle.sent_reveals() != bundle.sent_reveals()
+            {
+                held.check_error = Some(CHECKING.into());
+            }
+
             held.bundle = bundle;
             held.observation = observation;
         } else {
             self.held.insert(
                 id.clone(),
                 Held {
+                    check_error: (!bundle.sent_reveals().is_empty()).then(|| CHECKING.into()),
                     bundle,
                     observation,
                     queued,
@@ -264,6 +277,7 @@ impl LocalDatabase {
             created_at_unix_seconds: read.now,
             seq_no: number,
             action_hex,
+            sent_reveals: vec![],
             signatures: vec![],
         };
         let bundle = read.signed(file, signature)?;

@@ -29,6 +29,7 @@ const PROPOSAL: Proposal = {
 	cancelProposal: null,
 	targetProposal: null,
 	target: null,
+	canSend: false,
 	ownSends: [],
 }
 

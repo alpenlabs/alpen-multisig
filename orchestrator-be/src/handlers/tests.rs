@@ -241,6 +241,7 @@ fn signed(action: MultisigAction, number: u64, secrets: &[&str]) -> BundleFile {
         created_at_unix_seconds: 1,
         seq_no: number,
         action_hex: hex::encode(action.as_ssz_bytes()),
+        sent_reveals: vec![],
         signatures,
     }
 }

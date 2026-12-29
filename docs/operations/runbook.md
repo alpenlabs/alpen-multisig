@@ -57,15 +57,21 @@ The wallet panel and commit funding use the connected wallet:
 
 ### Failed or uncertain ASM send
 
-**The app never retries a reveal automatically.** If the commit confirms without the reveal, the commit output may be lost.
-A second send can cost a second pair of fees.
+**Save the bundle after sending offline or if the coordinator did not confirm the reveal.**
+Anyone with the bundle can broadcast the reveal, even after expiry. Sending again can cost another set of fees.
 
-1. Save both raw transactions from **Send manually** before quitting the app. You can reopen the proposal or cancel in the sending app to find them.
-2. Check the commit and reveal with your Bitcoin node, especially if delivery was uncertain.
-3. For a delivery failure, submit the saved commit if missing.
-4. Submit the saved reveal if missing once the node knows the commit.
-5. Check the latest ASM state before considering a new send.
-6. Coordinate with other signers before sending a new pair at a higher fee. There is no fee bump for a pair.
+1. Reconnect the original Admin Wallet with the same passphrase.
+2. Load the latest bundle from the coordinator or a saved file before making other payments.
+3. Check Electrum connectivity if the app cannot determine delivery.
+4. Check the latest transaction results on the bundle. While Approved, the app retries missing transactions every 30 seconds.
+5. If the commit was refused or is gone, coordinate a new send with the other admins.
+6. If the commit is present and the reveal is waiting or missing, review **Raise fee** on the bundle.
+7. Confirm the replacement child on the device. A missing reveal travels with the child through Bitcoin Core.
+
+If the node refused the commit or package, then **Send manually** shows all three signed transactions.
+Check the node's reason before retrying. If the reveal fails for its fee, then submit the reveal and
+fee transaction together with `submitpackage` after the node accepts the commit.
+If approval lapses, then the app stops retries and raises. A stuck child's funds remain tied up until mining or eviction.
 
 ### Access
 

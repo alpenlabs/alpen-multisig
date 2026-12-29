@@ -1652,7 +1652,7 @@ impl PayoutAdminState {
         let wallet = wallet_service.wallet.lock().await;
         check_admin_wallet_matches_signer(&wallet, &identity.signer, deployment.network())?;
         release_stale_reservations(&mut state, &wallet_service);
-        let reserved = wallet_service.reserved_outpoints();
+        let reserved = wallet_service.reserved_outpoints(&wallet);
         let blocked = inputs_of_pending_block_payouts_txs(state.live_psbts(SystemTime::now()));
         let mut fees = HashMap::new();
         for coin in wallet.list_unspent().filter(|unspent| {
@@ -1946,7 +1946,7 @@ impl PayoutAdminState {
             // A fee coin that another pending block payouts transaction also spends is a notice,
             // not a refusal: Bitcoin confirms one of them. Only an Admin Wallet send blocks it.
             let reserved = reservations_blocking_fee_coins(
-                wallet_service.reserved_outpoints(),
+                wallet_service.reserved_outpoints(&wallet),
                 state.live_psbts(SystemTime::now()).filter(|other| {
                     state
                         .own_pending_txids

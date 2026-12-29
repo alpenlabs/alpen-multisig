@@ -1,5 +1,7 @@
 //! Two independent app databases and wallets, one regtest node and ASM worker per flow.
 mod asm_admin;
+#[path = "asm_admin/fee_raise.rs"]
+mod fee_raise;
 
 use std::{
     num::NonZeroU8,
@@ -66,11 +68,15 @@ impl App {
     }
 
     fn signature(&self, number: u64, action: &str) -> SignatureFile {
+        self.signature_at(number, action, 0)
+    }
+
+    fn signature_at(&self, number: u64, action: &str, index: u32) -> SignatureFile {
         let digest = signing::compute_sighash(number, action, NETWORK).unwrap();
         let signature = signing::sign_with_mnemonic_path(
             self.mnemonic,
             "",
-            &format!("{}/0", FAST_ENACTMENT.derivation_path_prefix),
+            &format!("{}/{index}", FAST_ENACTMENT.derivation_path_prefix),
             &digest.sighash_hex,
         )
         .unwrap();
@@ -132,6 +138,7 @@ static SESSION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Flow {
     harness: AsmTestHarness,
+    broadcasts: tokio::sync::mpsc::UnboundedReceiver<asm_admin::Broadcast>,
     config: Arc<RwLock<NodeConfig>>,
     proposer: App,
     cosigner: App,
@@ -149,22 +156,15 @@ impl Flow {
             .build()
             .await
             .unwrap();
-        let config = asm_admin::nodes(&harness).await;
+
+        Self::with_harness(harness, database).await
+    }
+
+    async fn with_harness(harness: AsmTestHarness, database: Option<&str>) -> Self {
+        let section = parse_admin_section(FAST_ENACTMENT.admin_section_json);
+        let (config, broadcasts) = asm_admin::nodes(&harness).await;
         let proposer = App::open(config.clone(), FAST_ENACTMENT.mnemonic).await;
         let cosigner = App::open(config.clone(), DEMO_COSIGN_MNEMONIC).await;
-        let wallet = proposer.wallet.current().unwrap();
-        let address = wallet.next_receive_address().await.unwrap().address;
-        let destination = address
-            .parse::<Address<_>>()
-            .unwrap()
-            .require_network(NETWORK)
-            .unwrap();
-        harness
-            .bitcoind
-            .client
-            .send_to_address(&destination, Amount::from_sat(100_000))
-            .unwrap();
-        harness.mine_block(None).await.unwrap();
         let keys = signing::list_mnemonic_addresses(FAST_ENACTMENT.mnemonic, "", 3).unwrap();
         let added = SignerId::from_pubkey_hex(&keys[2].public_key_hex).unwrap();
         let coordinator = match database {
@@ -172,27 +172,74 @@ impl Flow {
             None => None,
         };
 
-        Self {
+        let flow = Self {
             harness,
+            broadcasts,
             config,
             proposer,
             cosigner,
             coordinator,
             added,
             depth: strata_admin_confirmation_depth(&section).into(),
-        }
+        };
+        let deposit = flow.deposit(&flow.proposer, 100_000).await;
+        flow.mine_only(&[&deposit]).await;
+
+        flow
+    }
+
+    async fn deposit(&self, recipient: &App, sats: u64) -> String {
+        let wallet = recipient.wallet.current().unwrap();
+        let address = wallet.next_receive_address().await.unwrap().address;
+        let destination = address
+            .parse::<Address<_>>()
+            .unwrap()
+            .require_network(NETWORK)
+            .unwrap();
+
+        self.harness
+            .bitcoind
+            .client
+            .send_to_address(&destination, Amount::from_sat(sats))
+            .unwrap()
+            .0
+    }
+
+    async fn mine_only(&self, transactions: &[&str]) {
+        use bitcoind_async_client::traits::Wallet;
+        use serde_json::{json, Value};
+
+        let address = self.harness.client.get_new_address().await.unwrap();
+        let result: Value = self
+            .harness
+            .bitcoind
+            .client
+            .call("generateblock", &[json!(address), json!(transactions)])
+            .unwrap();
+        let hash = result["hash"].as_str().unwrap().parse().unwrap();
+        tokio::task::block_in_place(|| self.harness.asm_handle.submit_block(hash)).unwrap();
     }
 
     async fn propose(&self) -> String {
+        let number = self.proposer.state.next_seq_no(ROLE).await.unwrap();
+        assert_eq!(number, 1);
+
+        self.update(number, vec![self.added], vec![]).await
+    }
+
+    async fn update(
+        &self,
+        number: u64,
+        add_signers: Vec<SignerId>,
+        remove_signers: Vec<SignerId>,
+    ) -> String {
         let action = action_codec::encode_hex(&Action::MultisigUpdate(MultisigUpdate {
             role: ROLE,
-            add_signers: vec![self.added],
-            remove_signers: vec![],
+            add_signers,
+            remove_signers,
             new_threshold: NonZeroU8::new(2).unwrap(),
         }))
         .unwrap();
-        let number = self.proposer.state.next_seq_no(ROLE).await.unwrap();
-        assert_eq!(number, 1);
         let signature = self.proposer.signature(number, &action);
 
         self.proposer
@@ -208,7 +255,13 @@ impl Flow {
         assert_eq!(bundle(&first, id, Pending).signed_by.len(), 1);
 
         if server.is_none() {
-            assert!(self.cosigner.refresh(None).await.bundles.is_empty());
+            assert!(self
+                .cosigner
+                .refresh(None)
+                .await
+                .bundles
+                .iter()
+                .all(|held| held.bundle_id != id));
             self.proposer.exchange(&self.cosigner, id).await;
         }
 
@@ -261,7 +314,7 @@ impl Flow {
         let sent = self
             .proposer
             .state
-            .send(ROLE, preview.clone())
+            .send_with_coordinator(ROLE, preview.clone(), None)
             .await
             .unwrap();
         let [sender, other] = self.both().await;
@@ -282,6 +335,15 @@ impl Flow {
         };
         let commit = mined(&sent.commit_txid);
         let reveal = mined(&sent.reveal_txid);
+        let child = mined(sent.child_txid.as_ref().unwrap());
+        assert_eq!(child.vsize() as u64, preview.child_vbytes);
+        assert_eq!(self.mined_fee(child).await, preview.child_fee_sats);
+        let size = (commit.vsize() + reveal.vsize() + child.vsize()) as u64;
+        assert_eq!(preview.total_fee_sats, size * RATE / 1_000);
+        assert_eq!(
+            preview.total_fee_sats,
+            preview.pair.commit_fee_sats + preview.pair.reveal_fee_sats + preview.child_fee_sats
+        );
         assert!(!commit.is_explicitly_rbf());
         assert_eq!(reveal.input.len(), 1);
         let previous = reveal.input[0].previous_output;
@@ -297,14 +359,21 @@ impl Flow {
             pair.commit_address
         );
         assert_eq!(funded.value.to_sat(), pair.commit_amount_sats);
-        assert_eq!(pair.commit_amount_sats, 1_500 + pair.reveal_fee_sats);
+        assert_eq!(pair.commit_amount_sats, 330 + pair.reveal_fee_sats);
 
         for (transaction, size, fee) in [
             (commit, preview.commit_vbytes, pair.commit_fee_sats),
             (reveal, preview.reveal_vbytes, pair.reveal_fee_sats),
         ] {
             assert_eq!(size, transaction.vsize() as u64);
-            assert_eq!(fee, size * RATE / 1_000);
+            assert_eq!(
+                fee,
+                if transaction == commit {
+                    size * RATE / 1_000
+                } else {
+                    size
+                }
+            );
             assert_eq!(fee, self.mined_fee(transaction).await);
         }
     }
@@ -430,9 +499,16 @@ async fn propose_to_enacted(database: &str) {
     drop(flow.proposer);
     let restarted = App::open(flow.config, FAST_ENACTMENT.mnemonic).await;
     assert!(restarted.refresh(None).await.bundles.is_empty());
-    let recovered = restarted.refresh(flow.coordinator.as_ref()).await;
+    restarted.refresh(flow.coordinator.as_ref()).await;
+    restarted.state.rebroadcast().await;
+    let recovered = restarted.refresh(None).await;
     let finished = bundle(&recovered, &id, OutcomeUnknown);
-    assert!(finished.own_sends.is_empty());
+    assert_eq!(finished.own_sends.len(), 1);
+    assert!(matches!(
+        finished.own_sends[0].reveal,
+        desktop_app::application::asm_admin::Delivery::Mined { .. }
+    ));
+    assert!(!finished.own_sends[0].can_raise);
     assert_eq!(finished.signed_by.len(), 2);
 }
 

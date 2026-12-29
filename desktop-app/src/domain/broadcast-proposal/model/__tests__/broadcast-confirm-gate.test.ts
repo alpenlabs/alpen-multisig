@@ -40,6 +40,10 @@ assert.equal(gate({ previewCurrent: false }), true, 'waiting for a new fee previ
 assert.equal(gate({ canSign: false }), true, 'signing unavailable must block')
 assert.equal(gate({ targetQueued: false }), true, 'a cancel whose target left the ASM queue must block')
 assert.equal(gate({ adminWalletInfo: { balanceSats: 0 } }), true, 'an unfunded admin wallet cannot pay the commit')
+assert.equal(gate({ raising: true, adminWalletInfo: { balanceSats: 0 } }), false, 'a raise can use locked coins')
+assert.equal(gate({ raising: true, previewCurrent: false }), true)
+assert.equal(gate({ raising: true, canSign: false }), true)
+assert.equal(gate({ raising: true, isBroadcasting: true }), true)
 assert.equal(gate({ adminWalletInfo: null }), true, 'wallet info still loading must block')
 assert.equal(gate({ adminWalletInfo: undefined }), true, 'wallet info unavailable must block')
 
@@ -50,7 +54,13 @@ assert.ok(fundingSignerMismatch('trezor', 'none'))
 assert.ok(!fundingSignerMismatch('ledger', 'hardware'))
 assert.ok(!fundingSignerMismatch('mnemonic', 'mnemonic'))
 
-const rejected = { code: 'broadcast_failed', message: 'Reveal rejected', commitTxHex: '0200', revealTxHex: '0201' }
+const rejected = {
+	code: 'broadcast_failed',
+	message: 'Reveal rejected',
+	commitTxHex: '0200',
+	revealTxHex: '0201',
+	childTxHex: '0202',
+}
 assert.deepEqual(broadcastFailure(JSON.stringify(rejected)), rejected)
 assert.equal(broadcastFailure(JSON.stringify({ ...rejected, revealTxHex: '' })), null)
 assert.equal(broadcastFailure('Insufficient funds'), null)

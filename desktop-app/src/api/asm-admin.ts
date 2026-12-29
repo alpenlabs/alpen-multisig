@@ -4,7 +4,24 @@ import { broadcastFailureSchema } from './ipc-schemas'
 import { tauriCall } from './tauri-bridge'
 
 const sequenceNumber = z.string().refine((value) => /^\d+$/.test(value) && BigInt(value) <= 18446744073709551615n)
-const pair = z.object({ commitTxid: z.string(), revealTxid: z.string() })
+const delivery = z.discriminatedUnion('status', [
+	z.object({ status: z.literal('mined'), height: z.number() }),
+	z.object({ status: z.enum(['mempool', 'missing']) }),
+	z.object({ status: z.enum(['unknown', 'refused']), reason: z.string() }),
+])
+const ownSend = z.object({
+	commitTxid: z.string(),
+	revealTxid: z.string(),
+	childTxid: z.string().nullable(),
+	commit: delivery,
+	reveal: delivery,
+	child: delivery,
+	packageRefused: z.boolean(),
+	checkedAtUnixSeconds: z.number(),
+	canRaise: z.boolean(),
+	saveBundle: z.boolean(),
+	failure: broadcastFailureSchema.optional(),
+})
 const overview: z.ZodType<AsmOverview> = z.object({
 	asmHeight: z.number(),
 	signers: z.array(z.string()),
@@ -45,7 +62,9 @@ const overview: z.ZodType<AsmOverview> = z.object({
 			isCancelable: z.boolean(),
 			cancelBundleId: z.string().nullable(),
 			target: z.object({ updateId: z.number(), actionHex: z.string(), queued: z.boolean() }).nullable(),
-			ownSends: z.array(pair.extend({ failure: broadcastFailureSchema.optional() })),
+			canSend: z.boolean(),
+			sendUnavailable: z.string().optional(),
+			ownSends: z.array(ownSend),
 		}),
 	),
 })
@@ -79,8 +98,26 @@ const responses: { [Name in Command]: z.ZodType<AsmAdminCommands[Name]['output']
 		commitFeeSats: z.number(),
 		revealVbytes: z.number(),
 		revealFeeSats: z.number(),
+		childVbytes: z.number(),
+		childFeeSats: z.number(),
+		totalFeeSats: z.number(),
 	}),
-	asm_admin_send: pair,
+	asm_admin_send: ownSend,
+	asm_admin_prepare_raise_fee: z.object({
+		bundleId: z.string(),
+		revealTxid: z.string(),
+		previousChildTxid: z.string().nullable(),
+		feeRateSatPerKvb: z.number(),
+		previousFeeSats: z.number(),
+		minimumFeeSats: z.number(),
+		childFeeSats: z.number(),
+		childVbytes: z.number(),
+		inputCount: z.number(),
+		addsCoins: z.boolean(),
+		outputSats: z.number(),
+		commitMined: z.boolean(),
+	}),
+	asm_admin_raise_fee: ownSend,
 }
 
 export function asmAdmin<Name extends Command>(name: Name, input: AsmAdminCommands[Name]['input']) {

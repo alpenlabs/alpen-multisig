@@ -34,13 +34,6 @@ pub trait CommitFunding: Send + Sync {
     /// The signed commit is not, and will not be, on the network — never broadcast, or
     /// rejected by every source that answered: return its inputs to the spendable pool.
     fn release(&self, _commit_txid: bitcoin::Txid) {}
-
-    /// Keep the commit reserved until a wallet sync or the ordinary send checks settle it.
-    fn track_unsettled(&self, commit: &Transaction);
-
-    /// A transaction of the bundle was accepted by a broadcaster: record it in the wallet so its
-    /// inputs stay spent even if no sync ever sees it (#516).
-    async fn record_broadcast(&self, _tx: &bitcoin::Transaction) {}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -119,14 +112,6 @@ impl CommitFunding for AdminWalletCommitFunding {
     fn release(&self, commit_txid: bitcoin::Txid) {
         self.wallet_service.release_reservation(commit_txid);
     }
-
-    fn track_unsettled(&self, commit: &Transaction) {
-        self.wallet_service.track_unsettled(commit);
-    }
-
-    async fn record_broadcast(&self, transaction: &Transaction) {
-        self.wallet_service.record_broadcast(transaction).await;
-    }
 }
 
 /// Check the signed transactions before either can leave the app.
@@ -136,7 +121,13 @@ pub(crate) fn check_pair(
     reveal: &Transaction,
     rate: FeeRate,
 ) -> Result<(), String> {
-    if commit.input.is_empty() || commit.input.iter().any(|input| input.sequence.is_rbf()) {
+    if commit.input.is_empty()
+        || commit.input.iter().any(|input| {
+            input.sequence != bitcoin::Sequence::MAX
+                || input.witness.len() != 1
+                || input.witness[0].len() != 64
+        })
+    {
         return Err("Commit must have inputs without a replace signal".into());
     }
 
@@ -147,24 +138,28 @@ pub(crate) fn check_pair(
     let [input] = reveal.input.as_slice() else {
         return Err("Reveal must spend exactly one commit output".into());
     };
-    let outpoint = input.previous_output;
-    let funding = commit
-        .output
-        .get(outpoint.vout as usize)
-        .filter(|_| outpoint.txid == commit.compute_txid())
-        .ok_or("Reveal does not spend the commit")?;
-    let paid = reveal
-        .output
-        .iter()
-        .try_fold(funding.value.to_sat(), |remaining, output| {
-            remaining.checked_sub(output.value.to_sat())
-        });
-    let fee = rate.fee_sats(reveal.vsize() as u64)?;
+    let [funding, change] = commit.output.as_slice() else {
+        return Err("Missing commit change".into());
+    };
+    let [tag, returned] = reveal.output.as_slice() else {
+        return Err("Missing reveal output".into());
+    };
+    let size = reveal.vsize() as u64;
 
-    if paid != Some(fee) || funding.value.to_sat().checked_sub(fee) != Some(COMMIT_DUST_SATS) {
-        return Err(
-            "Reveal fee or commit amount does not match the signed transaction size".into(),
-        );
+    if [commit, reveal].iter().any(|transaction| {
+        transaction.version != bitcoin::transaction::Version::TWO
+            || transaction.lock_time != bitcoin::absolute::LockTime::ZERO
+    }) || input.sequence != bitcoin::Sequence::MAX
+        || input.previous_output != bitcoin::OutPoint::new(commit.compute_txid(), 0)
+        || input.witness.len() != 3
+        || input.witness[0].len() != 64
+        || !tag.script_pubkey.is_op_return()
+        || tag.value != bitcoin::Amount::ZERO
+        || returned.value.to_sat() != COMMIT_DUST_SATS
+        || funding.value.to_sat() != COMMIT_DUST_SATS + size
+        || change.value.to_sat() < super::asm_admin::child::initial_fee(rate, size)?
+    {
+        return Err("Invalid commit or reveal structure, change or fee".into());
     }
 
     Ok(())
@@ -176,7 +171,7 @@ pub(crate) async fn build_pair(
     keypair: &bitcoin::key::UntweakedKeypair,
     rate: FeeRate,
 ) -> Result<(Transaction, Transaction, u64), String> {
-    let amount = reveal.commit_amount(rate)?;
+    let amount = reveal.commit_amount()?;
     let (commit, paid) = funding
         .build_signed_commit(&reveal.commit_address, amount, rate)
         .await
@@ -211,8 +206,8 @@ mod tests {
 
         for (size, sat_per_kvb, coins) in [
             (128, 1_001, vec![100_000]),
-            (520, 2_530, vec![2_500, 2_000]),
-            (1_024, 10_000_000, vec![10_000_000]),
+            (520, 2_530, vec![1_500, 1_400]),
+            (1_024, 10_000_000, vec![12_000_000]),
         ] {
             let rate = FeeRate::new(sat_per_kvb, 1_000).unwrap();
             let mut wallet = load_admin_wallet(MNEMONIC, Network::Regtest).unwrap();
@@ -243,7 +238,7 @@ mod tests {
                 service.preview_change_script().await,
             )
             .unwrap();
-            let amount = preview.commit_amount(rate).unwrap();
+            let amount = preview.commit_amount().unwrap();
             let fee = service
                 .preview_commit_fee(&preview.commit_address, amount, rate)
                 .await
@@ -257,7 +252,9 @@ mod tests {
                 None,
             )
             .unwrap();
-            assert!(service.reserved_outpoints().is_empty());
+            assert!(service
+                .reserved_outpoints(&*service.wallet.lock().await)
+                .is_empty());
 
             let change = service
                 .reveal_change_address()
@@ -282,7 +279,9 @@ mod tests {
                 .build_and_sign_tx(address.clone(), amount, rate, fee + 1)
                 .await
                 .is_err());
-            assert!(service.reserved_outpoints().is_empty());
+            assert!(service
+                .reserved_outpoints(&*service.wallet.lock().await)
+                .is_empty());
 
             let (mut commit, paid) = service
                 .build_and_sign_tx(address.clone(), amount, rate, fee)
@@ -304,12 +303,9 @@ mod tests {
                 preview.commit_fee_sats,
                 (sat_per_kvb * commit.vsize() as u64).div_ceil(1_000)
             );
-            assert_eq!(
-                preview.reveal_fee_sats,
-                (sat_per_kvb * signed.vsize() as u64).div_ceil(1_000)
-            );
-            assert_eq!(preview.commit_amount_sats, 1_500 + preview.reveal_fee_sats);
-            assert_eq!(signed.output[1].value.to_sat(), 1_500);
+            assert_eq!(preview.reveal_fee_sats, signed.vsize() as u64);
+            assert_eq!(preview.commit_amount_sats, 330 + preview.reveal_fee_sats);
+            assert_eq!(signed.output[1].value.to_sat(), 330);
             assert_eq!(
                 commit.output[signed.input[0].previous_output.vout as usize].script_pubkey,
                 address.script_pubkey()

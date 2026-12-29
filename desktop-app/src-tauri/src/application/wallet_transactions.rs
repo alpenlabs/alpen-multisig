@@ -178,7 +178,8 @@ impl WalletService {
                 let txid = wtx.tx_node.txid.to_string();
                 let vsize_vbytes = tx.vsize() as u64;
                 let fee_sats = wallet.calculate_fee(tx).ok().map(|fee| fee.to_sat());
-                let is_rbf_signaling = tx.input.iter().any(|input| input.sequence.is_rbf());
+                let is_rbf_signaling = !self.pairs.contains(&wallet, tx)
+                    && tx.input.iter().any(|input| input.sequence.is_rbf());
                 Some(UnconfirmedTxDto {
                     txid,
                     sent_sats: sent.to_sat(),
@@ -286,13 +287,24 @@ impl WalletService {
         new_rate: FeeRate,
     ) -> Result<bdk_wallet::bitcoin::Psbt, BumpFeeError> {
         let mut wallet = self.wallet.lock().await;
+        if wallet
+            .tx_graph()
+            .get_tx(parsed_txid)
+            .is_some_and(|transaction| self.pairs.contains(&wallet, &transaction))
+        {
+            return Err(BumpFeeError::TxNotReplaceable {
+                txid: txid.to_string(),
+            });
+        }
+
+        let reserved = self.reserved_outpoints(&wallet);
         let mut builder = wallet
             .build_fee_bump(parsed_txid)
             .map_err(|e| map_build_fee_bump_error(e, txid))?;
         builder.fee_rate(new_rate.to_bdk());
         // Extra inputs the replacement may need must not be another in-flight tx's (#516);
         // the replaced tx's own inputs are manually selected, which overrides this.
-        builder.unspendable(self.reserved_outpoints());
+        builder.unspendable(reserved);
         let psbt = builder.finish().map_err(map_create_tx_error)?;
         // Reserved before the wallet lock is released for signing (#516).
         self.reserve_inputs(&psbt.unsigned_tx);
@@ -734,13 +746,13 @@ mod tests {
                     matches!(result, Err(BumpFeeError::BroadcastFailed { .. })),
                     "got: {result:?}"
                 );
-                assert!(svc.reserved_outpoints().is_empty());
+                assert!(svc.reserved_outpoints(&*svc.wallet.lock().await).is_empty());
             } else {
                 assert!(
                     matches!(result, Err(BumpFeeError::BroadcastUncertain { .. })),
                     "got: {result:?}"
                 );
-                assert!(!svc.reserved_outpoints().is_empty());
+                assert!(!svc.reserved_outpoints(&*svc.wallet.lock().await).is_empty());
             }
         }
     }
@@ -819,6 +831,33 @@ mod tests {
                 .any(|o| o.script_pubkey == external_script()),
             "replacement must keep paying the original recipient"
         );
+    }
+
+    #[tokio::test]
+    async fn bump_fee_adds_no_unconfirmed_coin() {
+        let mut wallet = funded_wallet();
+        let tx = insert_unconfirmed_spend(&mut wallet, true, 4_000_000_100);
+        receive_output(
+            &mut wallet,
+            Amount::from_sat(500_000),
+            ReceiveTo::Mempool(4_000_000_200),
+        );
+        let svc = signing_service(wallet);
+        // The fee exceeds the change, so only another coin could pay it.
+        let rate = FeeRate::new(1_000_000, 1_000).unwrap();
+        let electrum = Arc::new(MockBroadcaster::ok("Electrum"));
+        let result = svc
+            .bump_fee(
+                &tx.compute_txid().to_string(),
+                rate,
+                &mock_chain(std::slice::from_ref(&electrum)),
+            )
+            .await;
+        assert!(
+            matches!(result, Err(BumpFeeError::InsufficientFunds { .. })),
+            "got: {result:?}"
+        );
+        assert!(electrum.sent_single().is_empty());
     }
 
     #[tokio::test]

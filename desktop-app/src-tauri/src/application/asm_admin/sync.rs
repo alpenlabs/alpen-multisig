@@ -89,12 +89,12 @@ impl LocalDatabase {
 
         // Check the response against what was sent. Merge compares it with
         // what we hold now, including any signatures added during the upload.
-        let complete = read.covers_signers(&answer, sent);
+        let complete = read.covers_entries(&answer, sent);
         let id = self.merge(read, answer, false)?;
 
         if !complete {
             return Err(format!(
-                "The coordinator did not acknowledge all signers of {id}"
+                "The coordinator did not acknowledge all signers and reveals of {id}"
             ));
         }
 

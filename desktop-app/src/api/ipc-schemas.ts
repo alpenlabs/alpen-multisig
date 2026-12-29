@@ -5,6 +5,7 @@ export const broadcastFailureSchema = z.object({
 	message: z.string(),
 	commitTxHex: z.string().min(1),
 	revealTxHex: z.string().min(1),
+	childTxHex: z.string().min(1),
 })
 
 // signing.ts schemas
@@ -200,5 +201,4 @@ export const feeRatesSchema = z.object({
 	maxSatPerKvb: z.number(),
 	source: z.enum(['node', 'electrum', 'cached', 'fallback']),
 	estimatedAtMs: z.number(),
-	commitDustSats: z.number(),
 })

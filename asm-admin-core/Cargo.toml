@@ -18,12 +18,14 @@ strata-asm-proto-administration.workspace = true
 strata-asm-proto-bridge.workspace = true
 strata-asm-proto-checkpoint.workspace = true
 strata-asm-txs-admin.workspace = true
+strata-l1-txfmt.workspace = true
 strata-crypto.workspace = true
 strata-identifiers.workspace = true
 strata-predicate.workspace = true
 thiserror = "1"
 
 [dev-dependencies]
+strata-l1-envelope-fmt.workspace = true
 bitcoin-bosd.workspace = true
 strata-asm-bridge-types.workspace = true
 strata-asm-params.workspace = true
