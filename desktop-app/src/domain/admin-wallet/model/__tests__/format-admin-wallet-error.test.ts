@@ -110,4 +110,7 @@ assert.ok(/do not send again until it is confirmed or its coins are released/i.t
 assert.ok(!/transaction list/i.test(uncertain.body), 'an unsettled tx is not in the transaction list')
 assert.ok(uncertain.body.includes('operation timed out'), 'uncertain copy must carry the backend detail')
 
+const unconfirmed = formatAdminWalletError({ type: 'FundsUnconfirmed', message: 'x' })
+assert.ok(/waiting for confirmation/.test(unconfirmed.body), 'unconfirmed copy must say what the admin waits for')
+
 console.log('format-admin-wallet-error: all assertions passed.')

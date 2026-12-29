@@ -5,11 +5,13 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use axum::{routing::post, Json, Router};
 use bitcoin::consensus::encode::serialize_hex;
 use desktop_app::{
     application::tx_broadcaster::TxBroadcaster,
     infrastructure::electrum_broadcaster::ElectrumBroadcaster,
 };
+use tokio::net::TcpListener;
 
 fn unix_seconds() -> u64 {
     SystemTime::now()
@@ -400,12 +402,8 @@ async fn restarted_app_raises_through_a_full_mempool_without_the_old_child() {
     }
 }
 
-// Known bug: the app forgets the refused package when it has no older child. The spec says
-// that a refused package allows both Send and Raise fee. The suite runs ignored tests, so
-// should_panic keeps it green. Remove should_panic with the fix.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires bitcoind 30.2"]
-#[should_panic(expected = "a refused package must allow Send")]
 async fn refused_package_without_an_old_child_allows_send_and_raise() {
     let (flow, restarted, id, sent) = restart_with_a_full_mempool(false).await;
     let found = restarted.recover(&id).await;
@@ -423,11 +421,16 @@ async fn refused_package_without_an_old_child_allows_send_and_raise() {
     let view = restarted.refresh(None).await;
     let held = bundle(&view, &id, Approved);
     assert!(held.own_sends[0].can_raise);
-    let can_send = held.can_send;
+    assert!(held.can_send);
+    // The refusal survives the next check.
+    restarted.state.rebroadcast().await;
+    let view = restarted.refresh(None).await;
+    let held = bundle(&view, &id, Approved);
+    assert!(held.can_send);
+    assert!(held.own_sends[0].can_raise);
     // A higher rate still finishes the send.
     let raised = flow.raise(&restarted, &id, &found, 20_000, false, 2).await;
     flow.mine_send(&raised).await;
-    assert!(can_send, "a refused package must allow Send");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -514,46 +517,187 @@ async fn restarted_app_finds_no_send_without_the_bundle_saved_after_it() {
     assert_eq!(found.child_txid, sent.child_txid);
 }
 
-// Accepted shortcoming: without the bundle nothing locks the child's output, and the
-// minimum fee of a later raise leaves out the fee of the payment that nodes must drop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires bitcoind"]
-async fn raise_drops_a_payment_made_before_the_bundle_was_loaded() {
+async fn raise_keeps_a_payment_made_before_the_bundle_was_loaded() {
     let flow = Flow::start(None).await;
+    flow.deposit(&flow.proposer, 50_000).await;
+    flow.harness.mine_block(None).await.unwrap();
     let id = flow.approved().await;
     let sent = flow.proposer.send(&id, RATE).await;
     let old = sent.child_txid.as_ref().unwrap();
     let restarted = App::open(flow.config.clone(), FAST_ENACTMENT.mnemonic).await;
     restarted.wallet.current().unwrap().sync().await.unwrap();
+    // Without the bundle, nothing locks the child's output. It is unconfirmed, so no payment
+    // may spend it.
+    assert!(matches!(
+        flow.pay(&restarted, 60_000).await,
+        Err(SendError::FundsUnconfirmed)
+    ));
     let paid = flow.pay(&restarted, 10_000).await.unwrap();
-    let payment = flow.transaction(&paid).await;
-    assert_eq!(
-        payment.input[0].previous_output,
-        OutPoint::new(old.parse().unwrap(), 0)
-    );
-    flow.proposer.exchange(&restarted, &id).await;
-    let found = restarted.recover(&id).await;
-    let state = &restarted.state;
-    let preview = state
-        .prepare_raise_fee(ROLE, &id, &sent.reveal_txid, 1_000)
-        .await
-        .unwrap();
-    let previous_fee = flow.mined_fee(&flow.transaction(old).await).await;
-    assert_eq!(preview.minimum_fee_sats, previous_fee + 169);
-    let refused = state.raise_fee(ROLE, preview).await.unwrap();
-    assert!(json!(refused)["failure"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("insufficient fee"));
     let waiting = [&sent.commit_txid, &sent.reveal_txid, old, &paid];
     flow.assert_pool(&waiting.map(String::as_str));
+    flow.proposer.exchange(&restarted, &id).await;
+    let found = restarted.recover(&id).await;
     let raised = flow.raise(&restarted, &id, &found, 20_000, false, 2).await;
     let child = raised.child_txid.as_ref().unwrap();
-    flow.assert_pool(&[&sent.commit_txid, &sent.reveal_txid, child]);
+    flow.assert_pool(&[&sent.commit_txid, &sent.reveal_txid, child, &paid]);
     flow.mine_send(&raised).await;
-    // The admin repeats the payment.
     restarted.state.rebroadcast().await;
-    assert!(flow.pay(&restarted, 10_000).await.is_ok());
+    assert!(flow.pay(&restarted, 60_000).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bitcoind"]
+async fn commit_accepted_without_an_answer_keeps_its_coins_and_finishes() {
+    let mut flow = Flow::start(None).await;
+    let id = flow.approved().await;
+    let working = flow.config.read().unwrap().clone();
+    let electrum = working.custom_electrum_url.clone().unwrap();
+    let node = Router::new().route(
+        "/",
+        post(|| async {
+            Json(json!({"result":null, "error":{"code":-26, "message":"min relay fee not met"}}))
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, node).await.unwrap() });
+    let proxy = asm_admin::electrum::without_broadcast_answers(electrum).await;
+
+    {
+        let mut config = flow.config.write().unwrap();
+        config.custom_electrum_url = Some(proxy);
+        config.custom_btc_rpc_url = Some(format!("http://{address}"));
+    }
+
+    let sent = flow.proposer.send(&id, RATE).await;
+    assert!(matches!(sent.commit, Delivery::Refused { .. }), "{sent:?}");
+    flow.assert_pool(&[&sent.commit_txid]);
+    assert!(bundle(&flow.proposer.refresh(None).await, &id, Approved).can_send);
+    *flow.config.write().unwrap() = working;
+    flow.take_broadcasts();
+    assert!(flow.pay(&flow.proposer, 10_000).await.is_err());
+    assert!(flow.take_broadcasts().is_empty());
+
+    let found = flow.proposer.recover(&id).await;
+    assert_eq!(found.commit_txid, sent.commit_txid);
+    assert_eq!(found.child, Delivery::Mempool);
+    flow.mine_send(&sent).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bitcoind"]
+async fn refused_child_with_an_added_coin_never_cancels_a_payment() {
+    let flow = Flow::start(None).await;
+    let id = flow.approved().await;
+    let sent = flow.proposer.send(&id, 10_000).await;
+    let deposit = flow.deposit(&flow.proposer, 100_000).await;
+    flow.mine_only(&[&sent.commit_txid, &deposit]).await;
+    let raised = flow
+        .raise(&flow.proposer, &id, &sent, 300_000, true, 3)
+        .await;
+    let child = raised.child_txid.as_ref().unwrap();
+    let prioritise = |delta_sats: i64| {
+        flow.harness
+            .bitcoind
+            .client
+            .call::<Value>(
+                "prioritisetransaction",
+                &[json!(child), json!(0), json!(delta_sats)],
+            )
+            .unwrap();
+    };
+    let state = &flow.proposer.state;
+    flow.expire_mempool().await;
+    prioritise(-1_000_000);
+    state.rebroadcast().await;
+    flow.assert_pool(&[&sent.reveal_txid]);
+    assert_eq!(flow.proposer.balance().await, 0);
+
+    // The check that frees the coin also ends the retries of the child.
+    state.rebroadcast().await;
+    assert_eq!(flow.proposer.balance().await, 100_000);
+    let paid = flow.pay(&flow.proposer, 10_000).await.unwrap();
+    prioritise(1_000_000);
+    state.rebroadcast().await;
+    flow.assert_pool(&[&sent.reveal_txid, &paid]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bitcoind"]
+async fn refused_commit_never_cancels_a_payment_after_a_signer_change() {
+    let flow = Flow::start(None).await;
+    let id = flow.approved().await;
+    let sent = flow.proposer.send(&id, RATE).await;
+    let prioritise = |delta_sats: i64| {
+        flow.harness
+            .bitcoind
+            .client
+            .call::<Value>(
+                "prioritisetransaction",
+                &[json!(sent.commit_txid), json!(0), json!(delta_sats)],
+            )
+            .unwrap();
+    };
+    let state = &flow.proposer.state;
+    flow.expire_mempool().await;
+    prioritise(-1_000_000);
+
+    // The first check retries the commit. The second one frees its coin.
+    for balance in [0, 100_000] {
+        state.rebroadcast().await;
+        flow.assert_pool(&[]);
+        assert_eq!(flow.proposer.balance().await, balance);
+    }
+
+    let paid = flow.pay(&flow.proposer, 10_000).await.unwrap();
+    // The commit now outbids the payment.
+    prioritise(2_000_000);
+
+    for mnemonic in [DEMO_COSIGN_MNEMONIC, FAST_ENACTMENT.mnemonic] {
+        let keys = signing::list_mnemonic_addresses(mnemonic, "", 1).unwrap();
+        state.select_signer(&keys[0].public_key_hex).await.unwrap();
+    }
+
+    state.rebroadcast().await;
+    flow.assert_pool(&[&paid]);
+    let view = flow.proposer.refresh(None).await;
+    assert!(bundle(&view, &id, Approved).can_send);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bitcoind"]
+async fn refused_raise_locks_its_added_coin_until_the_next_check() {
+    let flow = Flow::start(None).await;
+    let id = flow.approved().await;
+    let sent = flow.proposer.send(&id, 10_000).await;
+    let old = sent.child_txid.as_ref().unwrap();
+    let deposit = flow.deposit(&flow.proposer, 100_000).await;
+    flow.mine_only(&[&sent.commit_txid, &deposit]).await;
+    flow.proposer.state.rebroadcast().await;
+    assert_eq!(flow.proposer.balance().await, 100_000);
+    flow.harness
+        .bitcoind
+        .client
+        .call::<Value>(
+            "prioritisetransaction",
+            &[json!(old), json!(0), json!(1_000_000)],
+        )
+        .unwrap();
+    let state = &flow.proposer.state;
+    let preview = state
+        .prepare_raise_fee(ROLE, &id, &sent.reveal_txid, 300_000)
+        .await
+        .unwrap();
+    assert_eq!(preview.input_count, 3);
+    let refused = state.raise_fee(ROLE, preview).await.unwrap();
+    assert!(json!(refused)["failure"]["message"].is_string());
+    assert_eq!(refused.child_txid.as_ref(), Some(old));
+    assert_eq!(flow.proposer.balance().await, 0);
+    state.rebroadcast().await;
+    assert_eq!(flow.proposer.balance().await, 100_000);
+    assert!(flow.pool().contains(old));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -675,7 +819,7 @@ async fn send_that_expires_while_waiting_is_left_alone_but_still_acts() {
     assert_eq!(app.balance().await, 0);
     assert!(matches!(
         flow.pay(&app, 10_000).await,
-        Err(SendError::InsufficientFunds { .. })
+        Err(SendError::FundsUnconfirmed)
     ));
     assert!(flow.take_broadcasts().is_empty());
     flow.assert_pool(&waiting);

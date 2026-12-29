@@ -73,6 +73,10 @@ pub struct OwnSend {
     pub(super) commit_tx: Arc<Transaction>,
     #[serde(skip)]
     pub(super) child_tx: Option<Arc<Transaction>>,
+    // If a commit or child was refused, then another source may still hold it.
+    // The next successful check builds a new record without these coins.
+    #[serde(skip)]
+    pub(super) unchecked_inputs: Vec<OutPoint>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -161,12 +165,24 @@ impl OwnSend {
             reveal_tx: Arc::new(reveal.clone()),
             commit_tx: commit,
             child_tx: child,
+            unchecked_inputs: vec![],
         }
     }
 
     // If approval lapses or the commit was refused, then no retry is allowed.
     pub(super) fn may_retry(&self, approved: bool) -> bool {
         approved && self.open() && !self.commit.refused()
+    }
+
+    fn child_adds_coins(&self) -> bool {
+        let parents = [self.commit_tx.compute_txid(), self.reveal_tx.compute_txid()];
+
+        self.child_tx.as_ref().is_some_and(|child| {
+            child
+                .input
+                .iter()
+                .any(|input| !parents.contains(&input.previous_output.txid))
+        })
     }
 
     fn open(&self) -> bool {
@@ -187,6 +203,15 @@ impl OwnSend {
         raising: bool,
     ) {
         self.broadcast(wallet, sources, raising).await;
+        self.unchecked_inputs = [
+            self.commit.refused().then_some(&self.commit_tx),
+            self.child_tx.as_ref().filter(|_| self.child.refused()),
+        ]
+        .into_iter()
+        .flatten()
+        .flat_map(|transaction| &transaction.input)
+        .map(|input| input.previous_output)
+        .collect();
         // If any part was refused or delivery is uncertain, then return the signed attempt.
         let reason = [&self.commit, &self.reveal, &self.child]
             .into_iter()
@@ -267,13 +292,15 @@ impl Held {
     }
 
     pub(super) fn needs_check(&self) -> bool {
-        // If approval has ended, then only an unchecked bundle or an open
-        // pair with an accepted commit needs another lookup.
+        // If approval has ended, then only an unchecked bundle, an open pair with an
+        // accepted commit or a refusal with locked coins needs another lookup.
         !self.bundle.sent_reveals().is_empty()
             && (self.observation.status() == Status::Approved
                 || self.check_error.is_some()
                 || self.own_sends.iter().any(|send| {
-                    send.open() && matches!(send.commit, Delivery::Mempool | Delivery::Mined { .. })
+                    !send.unchecked_inputs.is_empty()
+                        || send.open()
+                            && matches!(send.commit, Delivery::Mempool | Delivery::Mined { .. })
                 }))
     }
 
@@ -308,7 +335,9 @@ impl AsmAdminState {
         let held = database.held.get_mut(id).ok_or("Bundle not found")?;
 
         // If the signer changed during delivery, then discard the previous signer's result.
+        // Only the coins of a refusal stay locked until the next check.
         if held.own_send(&send.reveal_tx).is_none() {
+            self.wallet.pairs.keep_unchecked(&send);
             return Err("The signer changed".into());
         }
 
@@ -396,7 +425,9 @@ impl AsmAdminState {
                     .iter()
                     .find(|entry| entry.reveal_tx.as_ref() == reveal);
 
-                if let Some(mined) = last.filter(|send| !approved && !send.open()) {
+                if let Some(mined) = last
+                    .filter(|send| !approved && !send.open() && send.unchecked_inputs.is_empty())
+                {
                     found.push(mined.clone());
                     continue;
                 }
@@ -475,7 +506,10 @@ impl AsmAdminState {
 
                         if !send.package_refused {
                             send.reveal = send.commit.clone();
-                            send.child = send.commit.clone();
+
+                            if !send.child.refused() {
+                                send.child = send.commit.clone();
+                            }
                         }
                     }
                 }
@@ -515,6 +549,15 @@ async fn find(
     send.commit = Delivery::from_history(commit_id, &history);
     send.reveal = Delivery::from_history(reveal_id, &history);
 
+    // If the commit is gone and another transaction took its coins, then the send is over.
+    // A retry could cancel that transaction.
+    if send.commit == Delivery::Missing
+        && last.is_none_or(|last| !last.commit.refused())
+        && service.spent_elsewhere(&*service.wallet.lock().await, &send.commit_tx)
+    {
+        return Ok(None);
+    }
+
     if let Some(output) = reveal.output.get(1) {
         let history = script_history(url.into(), output.script_pubkey.clone()).await?;
         let wallet = service.wallet.lock().await;
@@ -526,7 +569,14 @@ async fn find(
             .iter()
             .find(|entry| children.contains(&entry.tx_hash))
             .and_then(|entry| graph.get_tx(entry.tx_hash))
-            .or_else(|| last.and_then(|send| send.child_tx.clone()))
+            .or_else(|| {
+                // If the commit or child was refused, then the child's added coins are free
+                // after this check. Forget the child, as a retry could cancel a payment.
+                last.filter(|send| {
+                    !((send.commit.refused() || send.child.refused()) && send.child_adds_coins())
+                })
+                .and_then(|send| send.child_tx.clone())
+            })
             .or_else(|| {
                 children
                     .iter()

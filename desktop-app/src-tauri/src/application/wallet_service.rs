@@ -656,6 +656,27 @@ impl WalletService {
         reserved.into_iter().collect()
     }
 
+    /// Whether another transaction of this wallet reserves or spends an input.
+    pub(crate) fn spent_elsewhere(
+        &self,
+        wallet: &bdk_wallet::Wallet,
+        transaction: &bitcoin::Transaction,
+    ) -> bool {
+        let id = transaction.compute_txid();
+        let reserved = self.reservations();
+
+        transaction.input.iter().any(|input| {
+            let coin = input.previous_output;
+
+            reserved.get(&coin).is_some_and(|other| *other != id)
+                || wallet
+                    .tx_graph()
+                    .outspends(coin)
+                    .iter()
+                    .any(|other| *other != id && wallet.get_tx(*other).is_some())
+        })
+    }
+
     /// Reserves the inputs of a freshly built PSBT. Call it while still holding the wallet
     /// lock the PSBT was built under, so no other build can select the same coins.
     pub(crate) fn reserve_inputs(&self, unsigned_tx: &bdk_wallet::bitcoin::Transaction) {

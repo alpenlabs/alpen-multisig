@@ -91,6 +91,7 @@ export type AdminWalletError =
 	| { type: 'WrongNetwork'; message: string }
 	| { type: 'InvalidAmount'; message: string }
 	| { type: 'AmountBelowDust'; message: string }
+	| { type: 'FundsUnconfirmed'; message: string }
 
 export function getAdminWalletInfo(): Promise<ApiResult<AdminWalletInfo>> {
 	return tauriCall<AdminWalletInfo>('get_admin_wallet_info', {})

@@ -267,7 +267,7 @@ Normative properties (each backed by a test in §7):
 1. **Change routing (§4.3.5.4):** BDK's `TxBuilder` sources the change script from the wallet's **internal keychain first-unused index** (lowest revealed-unused, else next index). The change output of a normal send MUST satisfy `wallet.is_mine(script)` with `KeychainKind::Internal` at the first unused index. **Implementation finding (P6.3):** BDK *reveals and `mark_used`s* the chosen internal index at the end of every `create_tx` — so a naive estimate would burn one gap-limit slot per debounced keystroke. Estimate builds therefore pass an **explicit peeked change script** (`peek_change_spk`: mirrors BDK's selection without revealing/marking, routed via `drain_to`); the real send passes none, letting BDK reveal+mark as intended. Repeated estimates MUST NOT advance the internal index (pinned by `estimate_is_side_effect_free`).
 2. **Drain builds have exactly one recipient output** and no wallet-owned output; the recipient value is `max_amount_sats`.
 3. **RBF:** inputs use the BDK default sequence (signals BIP-125). Do **not** call `set_exact_sequence`.
-4. **Coin selection:** BDK default (spendable = confirmed + unconfirmed wallet-owned). The "wallet balance" of the PRD formula is `BalanceDto.total_sats` — same convention as the broadcast funding gate (`admin_wallet_info` doc, `commands/admin_wallet.rs:131-138`).
+4. **Coin selection:** BDK default over confirmed coins only. A fee raise on an ASM send could cancel a payment that spends unconfirmed change. If unconfirmed coins would cover the amount, then the error is `FundsUnconfirmed`. The "wallet balance" of the PRD formula is `BalanceDto.total_sats` — same convention as the broadcast funding gate (`admin_wallet_info` doc, `commands/admin_wallet.rs:131-138`).
 5. **Estimate/send consistency:** `estimate_send` and `send_to_address` MUST share one private `build_send_psbt(&mut wallet, …)` helper so a successful estimate can only diverge from the send by mempool/UTXO drift, never by construction.
 
 **Error mapping** (`map_send_create_tx_error`, mirrors Phase 5's `map_create_tx_error`):
@@ -460,6 +460,7 @@ domain/admin-wallet/
 | `InvalidAddress` / validation `reason: 'invalid-address'` | `Destination must be a bitcoin address.` | §4.3.5.1 |
 | `WrongNetwork` / `reason: 'wrong-network'` | `Destination must be a {expectedNetwork} bitcoin address.` (e.g. *…a regtest bitcoin address.*) | §4.3.5.1 |
 | `InsufficientFunds` (estimate or send) | `Insufficient funds` | §4.3.5.2 |
+| `FundsUnconfirmed` (estimate or send) | `Your coins are waiting for confirmation. Try again once they are confirmed.` | — |
 | `AmountBelowDust` | `Amount is below the dust limit.` | — (consensus constraint, high-signal) |
 | `ReadOnly` | `Hardware wallet required to sign` | §3.2 / 3.8 pattern |
 | `SignerNotAllowedOnNetwork` | `This signer cannot send on {network}.` | §3.2 |
@@ -646,8 +647,8 @@ Stack: `scripts/bitcoind-asm-runner.sh` + electrs (R2.1 compose) + dev-mnemonic 
 | Estimate/send drift (UTXO changes between dry-run and Confirm) | Shared `build_send_psbt`; send re-runs coin selection at Confirm time; worst case is a typed `InsufficientFunds`/`BroadcastFailed` with the form retained |
 | Estimate advancing the internal keychain index | BDK `create_tx` reveals + `mark_used`s the change index per build — estimates route change to an explicitly peeked script (`peek_change_spk` + `drain_to`) instead; `estimate_is_side_effect_free` pins it, regression breaks CI |
 | Legacy base58 testnet addresses accepted on regtest | Upstream rust-bitcoin semantics; documented in §3.2 — mainnet unaffected |
-| `drain_wallet` with zero spendable UTXOs | BDK `CoinSelection` error → `InsufficientFunds`; Max button additionally hidden when `totalSats == 0` |
-| Spending unconfirmed change immediately after a send | Allowed by design (BDK default; matches broadcast funding-gate convention). The chain enforces ancestry; failures surface as `BroadcastFailed` |
+| `drain_wallet` with zero spendable UTXOs | BDK `CoinSelection` error → `InsufficientFunds`, or `FundsUnconfirmed` if coins are waiting; Max button additionally hidden when `totalSats == 0` |
+| Spending unconfirmed change immediately after a send | Not possible. The app returns `FundsUnconfirmed` until the change is confirmed |
 | Mnemonic signer on mainnet | Guard 2 (`SignerNotAllowedOnNetwork`, R1.1) — covered by existing signer-capability tests plus the §6.2 copy |
 | Send during an in-flight background sync | `wallet` Mutex serializes; `sync()` collapses concurrent calls (`sync_in_flight`) — no new locking introduced |
 | PRD copy drift | Byte-exact unit tests + architecture Rule 8 literal check |

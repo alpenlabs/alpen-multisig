@@ -157,7 +157,11 @@ The app broadcasts commit, reveal and child in order, through Electrum with Bitc
 If the commit is refused, then stop and offer Send. If the reveal is refused for its fee, then submit
 the reveal and child together to Bitcoin Core. A refused package allows both Send and Raise fee.
 If the node explicitly refuses the commit or the package, then show all three signed transactions for
-manual broadcast. An already known or mined transaction counts as accepted. If a check fails after
+manual broadcast. If a commit or child was refused, then its coins stay locked until a successful
+check no longer finds it, because another source may have accepted it without an answer. Send runs
+that check first. If the refused child added coins, then the same check forgets the child, so that no retry
+can cancel a payment. If another transaction of the wallet took the coins of a missing commit, then the
+send is over. An already known or mined transaction counts as accepted. If a check fails after
 the node refused a commit, then keep the refusal and never retry that commit automatically.
 
 ### Recovery and fee raises
@@ -165,7 +169,7 @@ the node refused a commit, then keep the refusal and never retry that commit aut
 Every 30 seconds the app syncs the Admin Wallet and looks for commits named by stored reveals that
 spend coins of this wallet. If a reveal names a commit, then verify the spend before treating it as
 this wallet's send. If the reveal is mined and the bundle is no longer Approved, then stop checking
-that pair. A preview checks only the selected bundle. If the wallet or Electrum is unavailable, then
+that pair once no coins of a refused commit or child wait for a successful check. A preview checks only the selected bundle. If the wallet or Electrum is unavailable, then
 the bundle explains why Send is unavailable.
 Electrum history for the commit address shows whether the reveal is mined
 (positive height), waiting (zero or negative height), or absent. A wallet transaction spending output
@@ -220,7 +224,7 @@ with the new child. A raise leaves the bundle unchanged.
 15. If a reveal enters a bundle, then check its action and number, merge by byte union and require it in sync acknowledgments. Never count its embedded signatures.
 16. If the app restarts, then recover sends only from loaded bundles, the synced wallet and Electrum. If Electrum fails, then infer no absence and disable Send.
 17. If the bundle is not Approved, then do not send, rebroadcast or raise. If the pair belongs to another wallet, then do not display, rebroadcast or raise it.
-18. If a loaded pair is open, then lock the commit change, reveal coin and child output. Keep evicted commit inputs locked until refusal while Approved. Release change if approval lapses and the child is gone.
+18. If a loaded pair is open, then lock the commit change, reveal coin and child output. Keep evicted commit inputs locked until refusal while Approved. If a commit or child was refused, then lock its inputs until a successful check no longer finds it. Never retry a refused child whose added coins are free. Release change if approval lapses and the child is gone.
 19. If a bundle is loaded, then refuse ordinary fee bumps for all three transactions. If raising, then replace only the child and add only confirmed inputs. If replacing a child, then pay at least the old fee plus 1 sat/vB of the replacement and strictly increase the child's own fee rate.
 20. If the commit is refused, then stop and preserve the refusal across failed checks. If fee policy rejects the reveal and a child is available, then package only the reveal and child.
 21. If the app treats a stored reveal as a wallet send, then its first input spends output zero of a commit funded by this wallet, its control block and inscription script match that output's Taproot address, and its Schnorr signature verifies (`own_commit`).
@@ -255,8 +259,11 @@ The checks are in `commit_plan`, `check_pair`, `Parents::plan`, `Child::sign`, `
 - If approval lapses with a stuck child, then its funds remain tied up until mining or eviction.
 - A child cannot rescue a refused commit. A second send may cost another set of fees if the old commit
   appears again. Losing both the bundle and the reveal after the commit is mined can lose the commit output.
-- After restart and before bundle recovery there are no locks. A payment spending a waiting child
-  can be evicted by a later raise and may need to be repeated. Load bundles before making payments.
+- After restart and before bundle recovery there are no locks. A payment can take the coins of a send
+  that dropped out of the mempool. Payments spend only confirmed coins, so a raise never evicts one.
+  A new send can still spend the output of a waiting child whose bundle is not loaded, and a later raise
+  can then evict that send. Load all sent bundles before using the Admin Wallet.
+  Change from a payment or a send cannot be paid out before it is mined.
 - Until the first sync ends, the app may omit other admins' proposals and suggest a sequence number that
   another pending proposal already uses.
 - With 15-second polling, changes from other admins can take 15 seconds to arrive even on a healthy

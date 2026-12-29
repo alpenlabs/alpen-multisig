@@ -834,6 +834,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bump_fee_adds_no_unconfirmed_coin() {
+        let mut wallet = funded_wallet();
+        let tx = insert_unconfirmed_spend(&mut wallet, true, 4_000_000_100);
+        receive_output(
+            &mut wallet,
+            Amount::from_sat(500_000),
+            ReceiveTo::Mempool(4_000_000_200),
+        );
+        let svc = signing_service(wallet);
+        // The fee exceeds the change, so only another coin could pay it.
+        let rate = FeeRate::new(1_000_000, 1_000).unwrap();
+        let electrum = Arc::new(MockBroadcaster::ok("Electrum"));
+        let result = svc
+            .bump_fee(
+                &tx.compute_txid().to_string(),
+                rate,
+                &mock_chain(std::slice::from_ref(&electrum)),
+            )
+            .await;
+        assert!(
+            matches!(result, Err(BumpFeeError::InsufficientFunds { .. })),
+            "got: {result:?}"
+        );
+        assert!(electrum.sent_single().is_empty());
+    }
+
+    #[tokio::test]
     async fn bump_fee_all_broadcasters_failing_returns_broadcast_failed() {
         let mut wallet = funded_wallet();
         let tx = insert_unconfirmed_spend(&mut wallet, true, 4_000_000_100);

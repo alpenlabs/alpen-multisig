@@ -182,7 +182,7 @@ async fn offline_replacements_before_and_after_commit_confirmation() {
     };
     assert!(matches!(
         wallet.send_to_address(&payment, rate, &[]).await,
-        Err(SendError::InsufficientFunds { .. })
+        Err(SendError::FundsUnconfirmed)
     ));
 
     for transaction in [

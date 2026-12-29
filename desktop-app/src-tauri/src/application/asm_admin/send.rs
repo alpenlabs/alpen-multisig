@@ -340,7 +340,7 @@ mod tests {
     use axum::{routing::post, Json, Router};
     use bdk_wallet::{
         chain::BlockId,
-        test_utils::{insert_checkpoint, receive_output_in_latest_block},
+        test_utils::{insert_anchor, insert_checkpoint, receive_output_in_latest_block},
     };
     use bitcoin::{hashes::Hash, Amount, BlockHash, Network};
     use bitcoin::{OutPoint, Psbt, Sequence, Transaction};
@@ -807,7 +807,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refused_commit_releases_inputs_and_stops_before_reveal() {
+    async fn refused_commit_locks_inputs_until_a_check_and_stops_before_reveal() {
         let (application, wallet, id) = setup(Arc::new(MnemonicPsbtSigner)).await;
         let node = Arc::new(MockBroadcaster::failing(
             "node",
@@ -835,7 +835,21 @@ mod tests {
         assert!(!sent.may_retry(true));
         assert!(!sent.save_bundle);
         assert!(application.overview(COUNCIL).await.unwrap().bundles[0].can_send);
-        assert_eq!(wallet.get_balance().await.unwrap().total_sats, 90_000);
+        let balance = async || wallet.get_balance().await.unwrap().total_sats;
+        assert_eq!(balance().await, 40_000);
+
+        // A failed check finds out nothing, so the coin stays locked.
+        application.config.write().unwrap().custom_electrum_url = Some("tcp://127.0.0.1:1".into());
+        application.rebroadcast().await;
+        assert_eq!(balance().await, 40_000);
+
+        let (url, _broadcasts) = electrum(&wallet).await;
+        application.config.write().unwrap().custom_electrum_url = Some(url);
+        application.rebroadcast().await;
+        assert_eq!(balance().await, 90_000);
+        let view = application.overview(COUNCIL).await.unwrap();
+        assert!(view.bundles[0].own_sends[0].commit.refused());
+        assert!(view.bundles[0].can_send);
     }
 
     #[tokio::test]
@@ -1054,15 +1068,92 @@ mod tests {
         let (application, wallet, id) = setup(Arc::new(MnemonicPsbtSigner)).await;
         let mut sources = Sources::new(&application.config().unwrap());
         sources.singles = vec![Arc::new(MockBroadcaster::ok("node"))];
-        let sent = submit(&application, &wallet, &id, &sources).await;
+        let mut sent = submit(&application, &wallet, &id, &sources).await;
+        sent.unchecked_inputs = vec![OutPoint::null()];
         application
             .select_signer(&file(1, &[2]).signatures[0].signer_pubkey)
             .await
             .unwrap();
         assert!(application.remember(COUNCIL, &id, sent).await.is_err());
+        // The coins of a late refusal still wait for a check.
+        assert!(wallet
+            .reserved_outpoints(&*wallet.wallet.lock().await)
+            .contains(&OutPoint::null()));
         assert!(application.overview(COUNCIL).await.unwrap().bundles[0]
             .own_sends
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn check_forgets_a_child_with_added_coins_after_a_refused_commit() {
+        for adds_coin in [false, true] {
+            let (application, wallet, id) = setup(Arc::new(MnemonicPsbtSigner)).await;
+            let mut sources = Sources::new(&application.config().unwrap());
+            sources.singles = vec![Arc::new(MockBroadcaster::failing("node", "refused"))];
+            let mut sent = submit(&application, &wallet, &id, &sources).await;
+            let mut child = sent.child_tx.as_deref().unwrap().clone();
+
+            if adds_coin {
+                child.input.push(sent.commit_tx.input[0].clone());
+            }
+
+            sent.child_tx = Some(Arc::new(child));
+            application.remember(COUNCIL, &id, sent).await.unwrap();
+            let (url, _broadcasts) = electrum(&wallet).await;
+            application.config.write().unwrap().custom_electrum_url = Some(url);
+            application.rebroadcast().await;
+            let view = application.overview(COUNCIL).await.unwrap();
+            let send = &view.bundles[0].own_sends[0];
+            assert!(send.commit.refused());
+            assert_eq!(send.child_tx.is_none(), adds_coin);
+        }
+    }
+
+    #[tokio::test]
+    async fn mined_reveal_keeps_the_coins_of_a_refused_child_until_a_check() {
+        let (application, wallet, id) = setup(Arc::new(MnemonicPsbtSigner)).await;
+        let mut sources = Sources::new(&application.config().unwrap());
+        sources.singles = vec![Arc::new(MockBroadcaster::ok("node"))];
+        let mut sent = submit(&application, &wallet, &id, &sources).await;
+        let reveal = sent.reveal_tx.compute_txid();
+        sent.unchecked_inputs = vec![OutPoint::null()];
+        application.remember(COUNCIL, &id, sent).await.unwrap();
+        let mut locked = wallet.wallet.lock().await;
+        let anchor = bdk_wallet::chain::ConfirmationBlockTime {
+            block_id: locked.latest_checkpoint().block_id(),
+            confirmation_time: 0,
+        };
+        insert_anchor(&mut locked, reveal, anchor);
+        assert!(locked.get_tx(reveal).unwrap().chain_position.is_confirmed());
+        assert!(wallet
+            .reserved_outpoints(&locked)
+            .contains(&OutPoint::null()));
+    }
+
+    #[tokio::test]
+    async fn check_after_a_signer_change_frees_the_coins_of_a_lost_commit() {
+        for broadcaster in [
+            MockBroadcaster::failing("node", "refused"),
+            MockBroadcaster::ambiguous("Electrum"),
+        ] {
+            let (application, wallet, id) = setup(Arc::new(MnemonicPsbtSigner)).await;
+            let mut sources = Sources::new(&application.config().unwrap());
+            sources.singles = vec![Arc::new(broadcaster)];
+            submit(&application, &wallet, &id, &sources).await;
+
+            for signer in [2, 1] {
+                application
+                    .select_signer(&file(1, &[signer]).signatures[0].signer_pubkey)
+                    .await
+                    .unwrap();
+            }
+
+            assert_eq!(wallet.get_balance().await.unwrap().total_sats, 40_000);
+            let (url, _broadcasts) = electrum(&wallet).await;
+            application.config.write().unwrap().custom_electrum_url = Some(url);
+            application.rebroadcast().await;
+            assert_eq!(wallet.get_balance().await.unwrap().total_sats, 90_000);
+        }
     }
 
     #[tokio::test]
@@ -1133,7 +1224,9 @@ mod tests {
         let (application, wallet, id) = setup(Arc::new(MnemonicPsbtSigner)).await;
         let mut sources = Sources::new(&application.config().unwrap());
         sources.singles = vec![Arc::new(MockBroadcaster::failing("node", "refused"))];
-        let refused = submit(&application, &wallet, &id, &sources).await;
+        let mut refused = submit(&application, &wallet, &id, &sources).await;
+        let coin = refused.commit_tx.input[0].previous_output;
+        let inputs = refused.unchecked_inputs.clone();
         let restarted = app(application.config().unwrap().strata_rpc_url(), 1).await;
         let mut expired = file(1, &[1, 2]);
         expired.sent_reveals = vec![bitcoin::consensus::encode::serialize_hex(
@@ -1144,8 +1237,10 @@ mod tests {
             .await
             .unwrap();
 
-        for own in [false, true] {
-            restarted
+        for (own, checked) in [(false, true), (true, false), (true, true)] {
+            refused.unchecked_inputs = if checked { vec![] } else { inputs.clone() };
+
+            let needs_check = restarted
                 .local(COUNCIL, |database, _| {
                     let held = database.held.get_mut(&id).unwrap();
                     held.check_error = None;
@@ -1154,11 +1249,22 @@ mod tests {
                         held.remember(refused.clone());
                     }
 
-                    Ok(())
+                    Ok(held.needs_check())
                 })
                 .await
                 .unwrap();
-            restarted.check_pairs(None).await.unwrap();
+            // The bundle has expired, but the coins of an unchecked refusal stay locked.
+            assert_eq!(needs_check, !checked);
+            let mut reserved = Default::default();
+            restarted
+                .wallet
+                .pairs
+                .reserve(&*wallet.wallet.lock().await, &mut reserved);
+            assert_eq!(reserved.contains(&coin), !checked);
+
+            if checked {
+                restarted.check_pairs(None).await.unwrap();
+            }
         }
     }
 

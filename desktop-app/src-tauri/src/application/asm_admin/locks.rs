@@ -15,7 +15,7 @@ use strata_l1_envelope_fmt::parse_signed_envelope_leaf;
 
 use crate::infrastructure::broadcast_tx::Reveal;
 
-use super::LocalDatabase;
+use super::{LocalDatabase, OwnSend};
 
 #[derive(Clone, Default)]
 pub(crate) struct PairLocks(Arc<RwLock<HashMap<Transaction, PairLock>>>);
@@ -27,6 +27,7 @@ struct PairLock {
     child: Option<Txid>,
     known: Option<Arc<Transaction>>,
     added: Vec<OutPoint>,
+    unchecked: Vec<OutPoint>,
 }
 
 // If a stored reveal identifies our commit, then it spends output zero with
@@ -90,6 +91,7 @@ impl PairLocks {
                     child: None,
                     known: None,
                     added: vec![],
+                    unchecked: vec![],
                 });
                 lock.approved = held.observation.status() == Status::Approved;
 
@@ -106,9 +108,22 @@ impl PairLocks {
                         .map(|input| input.previous_output)
                         .filter(|coin| coin.txid != id && coin.txid != lock.commit)
                         .collect();
+                    lock.unchecked = send.unchecked_inputs.clone();
                     lock.known = Some(send.commit_tx.clone());
+                } else if held.check_error.is_none() {
+                    // A successful check found no send of this wallet, so its coins are free.
+                    lock.refused = true;
+                    lock.unchecked.clear();
                 }
             }
+        }
+    }
+
+    pub(super) fn keep_unchecked(&self, send: &OwnSend) {
+        let mut locks = self.0.write().unwrap_or_else(|error| error.into_inner());
+
+        if let Some(lock) = locks.get_mut(send.reveal_tx.as_ref()) {
+            lock.unchecked = send.unchecked_inputs.clone();
         }
     }
 
@@ -135,6 +150,10 @@ impl PairLocks {
 
         for (transaction, pair) in locks.iter() {
             let reveal = transaction.compute_txid();
+
+            // If a commit or child was refused, then keep its inputs locked until a successful
+            // check no longer finds it, even if approval lapses or the reveal is mined.
+            reserved.extend(&pair.unchecked);
 
             if wallet
                 .get_tx(reveal)

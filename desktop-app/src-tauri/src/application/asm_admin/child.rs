@@ -425,10 +425,16 @@ impl AsmAdminState {
 
         // If the node refused this raise, then the previous child may still be live.
         // Report the refusal once, but do not store it as a failure of the previous child.
+        // If no previous child can be live, then a refused package makes the bundle offer Send too.
         let refusal = send.child.refused().then(|| send.failure.take()).flatten();
 
         if refusal.is_some() {
-            send = previous;
+            let replaces = previous.child_tx.is_some() && !previous.child.refused();
+            send = OwnSend {
+                package_refused: previous.package_refused || (send.package_refused && !replaces),
+                unchecked_inputs: send.unchecked_inputs,
+                ..previous
+            };
         }
 
         let result = self.remember(authority, id, send).await;

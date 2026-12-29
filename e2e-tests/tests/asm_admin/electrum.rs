@@ -93,7 +93,15 @@ pub async fn start(
 
 // Forward every request except the history of one script, and hang up on that one.
 pub async fn without_history(url: String, script: &Script) -> String {
-    let unanswered = script_hash(script);
+    hang_up(url, script_hash(script), false).await
+}
+
+// Forward every request, but hang up instead of answering a broadcast.
+pub async fn without_broadcast_answers(url: String) -> String {
+    hang_up(url, "blockchain.transaction.broadcast".into(), true).await
+}
+
+async fn hang_up(url: String, unanswered: String, delivers: bool) -> String {
     let upstream = url.trim_start_matches("tcp://").to_owned();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -109,12 +117,19 @@ pub async fn without_history(url: String, script: &Script) -> String {
                 let mut answers = BufReader::new(answers).lines();
 
                 while let Some(line) = lines.next_line().await? {
-                    if line.contains(&unanswered) {
+                    let hangs_up = line.contains(&unanswered);
+
+                    if hangs_up && !delivers {
                         break;
                     }
 
                     requests.write_all(format!("{line}\n").as_bytes()).await?;
                     let answer = answers.next_line().await?.unwrap();
+
+                    if hangs_up {
+                        break;
+                    }
+
                     writer.write_all(format!("{answer}\n").as_bytes()).await?;
                 }
 

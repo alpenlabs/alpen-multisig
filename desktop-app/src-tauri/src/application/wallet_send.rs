@@ -100,6 +100,9 @@ pub enum SendError {
     AmountBelowDust,
     #[error("insufficient funds: {message}")]
     InsufficientFunds { message: String },
+    /// Payments spend only confirmed coins. The unconfirmed ones would cover this payment.
+    #[error("your coins are waiting for confirmation")]
+    FundsUnconfirmed,
 
     // Fee (§4.3.5.3)
     #[error("invalid fee rate: {0}")]
@@ -131,6 +134,7 @@ pub fn send_error_code(e: &SendError) -> &'static str {
         SendError::InvalidAmount => "InvalidAmount",
         SendError::AmountBelowDust => "AmountBelowDust",
         SendError::InsufficientFunds { .. } => "InsufficientFunds",
+        SendError::FundsUnconfirmed => "FundsUnconfirmed",
         SendError::InvalidFeeRate(_) => "InvalidFeeRate",
         SendError::BuildFailed { .. } => "BuildFailed",
         SendError::SignFailed { .. } => "SignFailed",
@@ -264,6 +268,9 @@ fn peek_change_spk(wallet: &bdk_wallet::Wallet) -> bdk_wallet::bitcoin::ScriptBu
 /// send, where BDK reveals + marks the change index (it will genuinely be
 /// used once the tx broadcasts).
 ///
+/// If a coin is unconfirmed, then a payment never spends it: a fee raise on an ASM
+/// send that this session has not loaded yet could cancel the payment.
+///
 /// `reserved`: inputs of this session's in-flight transactions (#516) — never
 /// selected, and left out of a drain, so the estimate matches the send.
 fn build_send_psbt(
@@ -275,7 +282,8 @@ fn build_send_psbt(
     reserved: Vec<bdk_wallet::bitcoin::OutPoint>,
 ) -> Result<bdk_wallet::bitcoin::Psbt, SendError> {
     let mut builder = wallet.build_tx();
-    builder.unspendable(reserved);
+    builder.unspendable(reserved.clone());
+    builder.exclude_unconfirmed();
     if input.drain_wallet {
         builder.drain_wallet();
         builder.drain_to(dest.script_pubkey());
@@ -291,7 +299,42 @@ fn build_send_psbt(
         }
     }
     builder.fee_rate(rate.to_bdk());
-    builder.finish().map_err(map_send_create_tx_error)
+    let result = builder.finish();
+
+    result.map_err(|error| {
+        let error = map_send_create_tx_error(error);
+
+        match error {
+            SendError::InsufficientFunds { .. }
+                if covered_after_confirmation(wallet, input, &reserved) =>
+            {
+                SendError::FundsUnconfirmed
+            }
+            _ => error,
+        }
+    })
+}
+
+/// If the free confirmed coins cannot pay, then waiting helps only if the unconfirmed coins
+/// make up the difference. The fee is left out, so a payment just at the limit can still fail later.
+fn covered_after_confirmation(
+    wallet: &bdk_wallet::Wallet,
+    input: &SendInput,
+    reserved: &[bdk_wallet::bitcoin::OutPoint],
+) -> bool {
+    use bdk_wallet::bitcoin::Amount;
+
+    let (confirmed, unconfirmed): (Vec<_>, Vec<_>) = wallet
+        .list_unspent()
+        .partition(|coin| coin.chain_position.is_confirmed());
+    let free: Amount = confirmed
+        .iter()
+        .filter(|coin| !reserved.contains(&coin.outpoint))
+        .map(|coin| coin.txout.value)
+        .sum();
+    let waiting: Amount = unconfirmed.iter().map(|coin| coin.txout.value).sum();
+
+    waiting != Amount::ZERO && (input.drain_wallet || input.amount_sats < (free + waiting).to_sat())
 }
 
 /// Reads the fee, change, and destination amount out of a freshly built,
@@ -498,7 +541,9 @@ mod tests {
     use bdk_wallet::bitcoin::hashes::Hash;
     use bdk_wallet::bitcoin::{Amount, BlockHash, Network, Transaction};
     use bdk_wallet::chain::BlockId;
-    use bdk_wallet::test_utils::{insert_checkpoint, receive_output_in_latest_block};
+    use bdk_wallet::test_utils::{
+        insert_checkpoint, receive_output, receive_output_in_latest_block, ReceiveTo,
+    };
     use bdk_wallet::KeychainKind;
     use std::sync::RwLock as StdRwLock;
 
@@ -833,6 +878,69 @@ mod tests {
             matches!(result, Err(SendError::InsufficientFunds { .. })),
             "got: {result:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn payment_spends_only_confirmed_coins() {
+        let confirmed = signing_service(funded_wallet());
+        let mut wallet = funded_wallet();
+        receive_output(&mut wallet, Amount::from_sat(50_000), ReceiveTo::Mempool(1));
+        let svc = signing_service(wallet);
+        let rate = rate_5_sat_vb();
+        let input = estimate_input(10_000);
+        assert_eq!(
+            svc.estimate_send(&input, rate).await.unwrap(),
+            confirmed.estimate_send(&input, rate).await.unwrap()
+        );
+
+        assert!(matches!(
+            svc.estimate_send(&estimate_input(120_000), rate).await,
+            Err(SendError::FundsUnconfirmed)
+        ));
+        assert!(matches!(
+            svc.estimate_send(&estimate_input(200_000), rate).await,
+            Err(SendError::InsufficientFunds { .. })
+        ));
+
+        // The confirmed coin is reserved, so the unconfirmed one alone must cover the amount.
+        let coin = {
+            let wallet = svc.wallet.lock().await;
+            let mut coins = wallet.list_unspent();
+            coins
+                .find(|coin| coin.chain_position.is_confirmed())
+                .unwrap()
+                .outpoint
+        };
+        svc.reserve_inputs(&Transaction {
+            version: bdk_wallet::bitcoin::transaction::Version::TWO,
+            lock_time: bdk_wallet::bitcoin::absolute::LockTime::ZERO,
+            input: vec![bdk_wallet::bitcoin::TxIn {
+                previous_output: coin,
+                ..Default::default()
+            }],
+            output: vec![],
+        });
+        assert!(matches!(
+            svc.estimate_send(&estimate_input(40_000), rate).await,
+            Err(SendError::FundsUnconfirmed)
+        ));
+        assert!(matches!(
+            svc.estimate_send(&estimate_input(60_000), rate).await,
+            Err(SendError::InsufficientFunds { .. })
+        ));
+
+        let mut wallet = load_admin_wallet(TEST_MNEMONIC, Network::Regtest).unwrap();
+        receive_output(&mut wallet, Amount::from_sat(50_000), ReceiveTo::Mempool(1));
+        let everything = SendInput {
+            drain_wallet: true,
+            ..input
+        };
+        assert!(matches!(
+            signing_service(wallet)
+                .estimate_send(&everything, rate)
+                .await,
+            Err(SendError::FundsUnconfirmed)
+        ));
     }
 
     #[tokio::test]
@@ -1357,6 +1465,7 @@ mod tests {
                 },
                 "InsufficientFunds",
             ),
+            (SendError::FundsUnconfirmed, "FundsUnconfirmed"),
             (
                 SendError::InvalidFeeRate(FeeRateError::Zero),
                 "InvalidFeeRate",
