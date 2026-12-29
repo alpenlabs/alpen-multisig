@@ -5,9 +5,8 @@
 > Strata protocol. You run a few commands that build the app and start a private test network for
 > it to talk to.
 >
-> **What you'll do:** start a private throwaway test network on your computer, build the app
-> from the `asm-local-first` branch, and complete one full governance action — create a proposal,
-> sign it with two signers, send it, and see it enacted.
+> **What you'll do:** start a private throwaway test network on your computer, build the app,
+> and complete one full governance action — create a proposal, sign it with two signers, send it, and see it enacted.
 >
 > **Time:** ~30–60 min the first time (mostly your computer downloading and building), a few
 > minutes after that.
@@ -80,7 +79,7 @@ starts them all. First, download the scripts (the `asm` component comes along vi
 `--recurse-submodules`):
 
 ```bash
-git clone --branch asm-local-first --recurse-submodules https://github.com/alpenlabs/alpen-multisig.git
+git clone --recurse-submodules https://github.com/alpenlabs/alpen-multisig.git
 cd alpen-multisig
 ```
 
