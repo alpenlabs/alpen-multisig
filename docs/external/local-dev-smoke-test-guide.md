@@ -6,7 +6,8 @@
 > it to talk to.
 >
 > **What you'll do:** start a private throwaway test network on your computer, build the app,
-> and complete one full governance action — create a proposal, sign it with two signers, send it, and see it enacted.
+> and complete one full governance action — create a proposal, sign it with two signers, send it,
+> and see it enacted.
 >
 > **Time:** ~30–60 min the first time (mostly your computer downloading and building), a few
 > minutes after that.
@@ -223,13 +224,13 @@ from the orchestrator, as on a second computer.
    **You should see:** the proposal from Step 2 within about 15 seconds.
 4. On the proposal, click **Sign**, then click **Sign with Software Wallet**.
 
-**You should see:** the **Quorum reached** dialog offers **Broadcast now** and **Later**. Choose
+**You should see:** the **Quorum reached** dialog offers **Send** and **Later**. Choose
 **Later** to return to the proposals screen, where the proposal now has a **Send** button.
 
 ### Step 4 — Send it
 
 Sending needs a tiny amount of test coins for fees. Fund the wallet first: with an empty wallet,
-the **Send proposal** screen shows **Insufficient funds** and no **Confirm & Send** button.
+the **Send proposal** screen shows **Insufficient funds** and no **Send** button.
 
 > **Prefer buttons over the terminal?** Open **`faucet-ui/index.html`** (double‑click it, or
 > open the file in your browser) for a small page with **Send BTC** and **Mine** buttons —
@@ -249,22 +250,19 @@ the **Send proposal** screen shows **Insufficient funds** and no **Confirm & Sen
    Expected: it prints `TXID:`, `Block:`, and `Done.`
 4. Back in the panel, click **Refresh**. Wait until the balance is no longer 0, then close the panel.
 5. On the proposal, click **Send**. The **Send proposal** screen opens.
-6. Click **Confirm & Send**. No device prompt appears, because you sign with a seed phrase.
+6. On that screen, click **Send**. No device prompt appears, because you sign with a seed phrase.
 
 **You should see:** a **Sent** box with a **Commit TXID** and a **Reveal TXID**.
 
 ### Step 5 — Mine until it is enacted
 
-> **⚠️ Two rules for this step**
->
-> - Do **not** click **Send** again. The button stays on the proposal until you mine a block.
-> - Keep the app open and mine exactly as described. If the app misses the block that enacts the
->   proposal, it shows **Outcome unknown** instead of **Enacted**.
+> **⚠️ Keep the app open and mine exactly as described.** If the app misses the block that enacts
+> the proposal, it shows **Outcome unknown** instead of **Enacted**.
 
 The network takes 30 blocks to enact this proposal. After each command, the app needs up to 15
 seconds to update.
 
-1. In the app, click **Back to proposals**.
+1. In the app, click **Back to bundle**, then click **Proposals** at the top of the page.
 2. In the second terminal, mine the block that confirms the proposal:
 
    ```bash
@@ -319,7 +317,7 @@ data and starts the services again.
 | **Strata Administrator** never turns **Available** at login | The network needs a block: `./scripts/local-stack.sh --mine 1`, then retry the login. |
 | Wallet balance stays **0** after funding | `--fund` already mines a block. Click **Refresh** in the Admin Wallet panel and wait for the balance. |
 | **Send proposal** shows **Insufficient funds** | The connected signer's wallet is empty. Fund it as in [Step 4](#step-4--send-it). Each signer has their own wallet. |
-| **Confirm & Send** stays disabled | Click **Refresh** in the Admin Wallet panel and wait for it to finish. |
+| **Send** on the **Send proposal** screen stays disabled | Click **Refresh** in the Admin Wallet panel and wait for it to finish. |
 | The proposal does not change after sending | Mine a block with `./scripts/local-stack.sh --mine 1` and wait 15 seconds. Do not send it again. |
 | The proposal shows **Outcome unknown** | The app was closed, or several blocks were mined at once around activation. The proposal may still be enacted. To repeat the test, quit the app, run `./scripts/local-stack.sh --clean` and start at [section 5](#5-run-the-smoke-test). |
 | Signer 2 does not see the proposal | The app was closed before it uploaded the proposal. Create it again as Signer 1 and wait one minute before you quit. |
