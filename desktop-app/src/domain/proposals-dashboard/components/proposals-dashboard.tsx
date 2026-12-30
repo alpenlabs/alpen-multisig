@@ -17,13 +17,7 @@ import { ActivationCountdown } from '@/domain/cancel-proposal/components/activat
 import { deriveProposalActions } from '@/domain/proposal-detail/model/derive-proposal-actions'
 import { inferProposalTypeLabel } from '@/lib/proposal-type-label'
 import { changedNothingActionIds } from '@/lib/safe-harbor-redundancy'
-import {
-	PROPOSAL_STATUS_STYLE,
-	proposalDisplayStatus,
-	outcomeExplanation,
-	showsActivationCountdown,
-	type DisplayStatus,
-} from '@/lib/proposal-status'
+import { proposalStatusStyle, outcomeExplanation, showsActivationCountdown } from '@/lib/proposal-status'
 
 const PAGE_SIZE = 10
 
@@ -280,7 +274,7 @@ function PendingTab({
 	)
 }
 
-function PastTab({
+export function PastTab({
 	proposals,
 	totalProposals,
 	page,
@@ -497,7 +491,7 @@ function ProposalCard({
 						)}
 					</p>
 				</div>
-				<StatusBadge status={proposalDisplayStatus(proposal)} />
+				<StatusBadge proposal={proposal} />
 			</div>
 
 			<div className="mt-4">
@@ -610,7 +604,7 @@ function ProposalCard({
 				</div>
 			) : explanation ? (
 				<div className="mt-4 border-t border-[#eceff3] pt-3">
-					<p className="m-0 text-body font-medium text-[#111827]">{PROPOSAL_STATUS_STYLE[proposal.status].label}</p>
+					<p className="m-0 text-body font-medium text-[#111827]">{proposalStatusStyle(proposal).label}</p>
 					<p className="m-0 mt-1 text-label text-[#6b7280]">{explanation}</p>
 				</div>
 			) : hasQuorum ? (
@@ -634,8 +628,8 @@ function ProposalCard({
 	)
 }
 
-function StatusBadge({ status }: { status: DisplayStatus }) {
-	const s = PROPOSAL_STATUS_STYLE[status]
+function StatusBadge({ proposal }: { proposal: Proposal }) {
+	const s = proposalStatusStyle(proposal)
 	return (
 		<span
 			className="inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-0.75 text-mono-sm font-medium whitespace-nowrap"

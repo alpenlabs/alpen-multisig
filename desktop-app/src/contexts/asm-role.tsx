@@ -104,6 +104,15 @@ function RoleView({
 		if (!pending.current) void refresh()
 	}, [refresh, pathname])
 
+	// Nothing waits for this pass. The next read of the list starts a new one.
+	useEffect(() => {
+		if (!overview) return
+
+		void asmAdmin('asm_admin_look_up_outcomes', { authority }).then((result) => {
+			if (active.current && result.ok && result.data) void readLocal()
+		})
+	}, [authority, overview, readLocal])
+
 	useEffect(() => {
 		const timer = setInterval(() => {
 			if (pending.current) return

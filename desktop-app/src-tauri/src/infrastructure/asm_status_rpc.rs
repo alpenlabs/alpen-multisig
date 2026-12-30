@@ -146,7 +146,7 @@ pub async fn fetch_state(rpc_url: &str) -> Result<AsmState, String> {
         .map_err(|error| error.to_string())
 }
 
-async fn rpc_call(rpc_url: &str, method: &str, params: Value) -> Result<Value, String> {
+pub(crate) async fn rpc_call(rpc_url: &str, method: &str, params: Value) -> Result<Value, String> {
     let client = super::rpc_timeout::rpc_client();
     let payload = json!({
         "jsonrpc": "2.0",

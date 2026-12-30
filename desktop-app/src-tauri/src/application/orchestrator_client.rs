@@ -2,7 +2,7 @@
 //!
 //! Concrete HTTP implementation lives in `crate::infrastructure::orchestrator_client`.
 
-use asm_admin_core::bundle::BundleFile;
+use asm_admin_core::{bundle::BundleFile, wire::OutcomesResponse};
 use serde::{Deserialize, Serialize};
 
 /// Errors from orchestrator communication.
@@ -69,4 +69,7 @@ pub trait OrchestratorClient: Send + Sync {
         &self,
         file: &BundleFile,
     ) -> Result<Box<serde_json::value::RawValue>, OrchestratorError>;
+
+    /// Empty if the coordinator is older and finds no outcomes.
+    async fn outcomes(&self) -> Result<OutcomesResponse, OrchestratorError>;
 }

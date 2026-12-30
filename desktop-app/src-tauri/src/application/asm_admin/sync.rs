@@ -195,7 +195,7 @@ impl AsmAdminState {
                 }) => Err(message),
                 Err(error) => {
                     if sync.failure(error) {
-                        break;
+                        return Ok(());
                     }
 
                     continue;
@@ -232,6 +232,24 @@ impl AsmAdminState {
                 Ok(())
             })
             .await?;
+        }
+
+        // Bundles come first. If this call fails, then the app keeps the outcomes it has.
+        match client.outcomes().await {
+            Ok(outcomes) => {
+                let mut store = self.store.lock().await;
+
+                if store.signer != Some(signer) {
+                    return Err(WALLET_CHANGED.into());
+                }
+
+                if let Some(database) = store.roles.get_mut(&authority) {
+                    for (id, held) in &mut database.held {
+                        held.unverified = outcomes.get(id).copied();
+                    }
+                }
+            }
+            Err(error) => tracing::debug!(%error, "cannot read the coordinator's outcomes"),
         }
 
         Ok(())

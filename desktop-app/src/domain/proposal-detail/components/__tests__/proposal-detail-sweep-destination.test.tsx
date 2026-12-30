@@ -19,6 +19,8 @@ const PROPOSAL: Proposal = {
 	title: 'Proposal #1 - Safe Harbor address update',
 	signedBy: [],
 	status: 'pending',
+	unverified: false,
+	finalIn: null,
 	threshold: 2,
 	createdAtUnixSeconds: 1,
 	expiresAtUnixSeconds: 604801,

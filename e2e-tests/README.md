@@ -5,25 +5,31 @@ The first build needs access to the Alpen git dependencies.
 
 ## ASM admin flows
 
-[The three flows](tests/e2e_asm_admin.rs) each start a fresh regtest node and an ASM worker.
+[The four flows](tests/e2e_asm_admin.rs) each start a fresh regtest node and an ASM worker.
 They run the Rust app in process with two independent wallets and databases. The native session
 is process-wide, so each app signs in with its own mnemonic before an online refresh.
-A local RPC endpoint serves the worker's latest anchor. A small [Electrum adapter](tests/asm_admin/electrum.rs)
+A local RPC endpoint serves the worker's latest and old states. A second one answers without old states. A small [Electrum adapter](tests/asm_admin/electrum.rs)
 reads confirmed history from Bitcoin Core and submits transactions to the same node.
 Every deposit and pair is mined before the next wallet sync.
 
 - **Propose to Enacted** checks both apps from Pending through Approved and Awaiting enactment
-  to Enacted. After restart the sender starts empty, downloads the bundle and shows Outcome unknown
-  with no send history.
+  to Enacted. After restart the sender starts empty and downloads the bundle. It shows Outcome unknown
+  if the ASM node has no old states and Enacted if the node keeps them.
 - **Cancel** sends a separate co-signed cancel before activation. Both apps show Canceled for
   the update and Enacted for the cancel. The ASM signer set stays unchanged past activation.
+  A restarted app finds both outcomes in old ASM states.
+- **Outcomes from the coordinator** enacts one update and cancels another while a coordinator looks up the outcomes.
+  A restarted app whose ASM node has no old states shows Outcome unknown without the coordinator. With it the app
+  shows Enacted and Canceled as "unverified", until its own ASM node has the old states.
+  Both sources show the same number of blocks until an outcome is final.
+  The coordinator pauses 30 seconds between two passes, so this flow waits for the next one.
 - **Offline** exchanges exported bundle text in both directions. The coordinator starts only after
   enactment. On sign-in the app uploads the complete bundle.
 
 Each send checks the mined pair against the preview and returned TXIDs, including both fees and
 the commit's replace signal. The [fixture](src/fixtures/signer_update_enacted.rs) gives signer
 updates a five-block wait. Both apps refresh after every block. An observer that misses a block
-at activation must show Outcome unknown.
+at activation must show Outcome unknown until it looks up old ASM states.
 
 The flows are ignored by default because they launch the separately built coordinator binary.
 Build and run with in-memory storage from the workspace root.

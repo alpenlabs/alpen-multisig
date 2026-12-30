@@ -3,9 +3,13 @@ import { ApprovalsList } from '@/components/approvals-list'
 import { CheckCircleEmeraldIcon } from '@/assets/icons'
 import type { AsmBundle, AsmStatus as ProposalStatus } from '@/types/asm-admin'
 import { deriveProposalActions } from '@/domain/proposal-detail/model/derive-proposal-actions'
-import { outcomeExplanation } from '@/lib/proposal-status'
 import { deviceCopy } from '@/lib/device-copy'
-import { isTerminalProposalStatus } from '@/lib/proposal-status'
+import {
+	isTerminalProposalStatus,
+	isVerifiedEnacted,
+	outcomeExplanation,
+	proposalStatusStyle,
+} from '@/lib/proposal-status'
 import { truncatePubkey } from '@/lib/pubkey'
 import type { WalletVendor } from '@/wallet/types'
 
@@ -109,10 +113,12 @@ export function CancelDetailsCard({
 					{/* Outcome of a finished cancel, or the actions of a live one */}
 					{isTerminal ? (
 						<p className="m-0 inline-flex items-center gap-1.5 text-body-sm font-medium text-[#374151]">
-							{cancelProposal.status === 'enacted' && (
+							{isVerifiedEnacted(cancelProposal) && (
 								<CheckCircleEmeraldIcon width={14} height={14} className="block shrink-0" />
 							)}
-							{CANCEL_OUTCOME_COPY[cancelProposal.status] ?? `Cancellation ${cancelProposal.status}`}{' '}
+							{cancelProposal.unverified || cancelProposal.finalIn !== null
+								? `Cancellation ${proposalStatusStyle(cancelProposal).label.toLowerCase()}.`
+								: (CANCEL_OUTCOME_COPY[cancelProposal.status] ?? `Cancellation ${cancelProposal.status}`)}{' '}
 							{outcomeExplanation(cancelProposal, false)}
 						</p>
 					) : (

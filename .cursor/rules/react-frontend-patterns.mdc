@@ -50,6 +50,7 @@ alwaysApply: false
 - Always show signer-visible quorum progress (`collected / required`) for pending actions
 - Exchange complete ASM bundles and report omitted signers on import
 - If a screen shows the status of an ASM bundle, then use the [local app result](../../docs/specs/asm-admin-local-database.md#status-of-a-bundle).
+- If a screen names the status of an ASM bundle, then take the label from `proposalStatusStyle`. It says "unverified" if the outcome came from the coordinator, and in how many blocks an outcome is final.
 - Surface expiry windows and countdowns where the spec requires time-bounded actions
 
 ## Security and UX Constraints

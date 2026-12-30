@@ -33,6 +33,8 @@ use crate::{
     },
 };
 
+mod old_states;
+
 const NETWORK: Network = Network::Regtest;
 const COUNCIL: Authority = Authority::SecurityCouncil;
 const ROLE: Role = Role::StrataSecurityCouncil;

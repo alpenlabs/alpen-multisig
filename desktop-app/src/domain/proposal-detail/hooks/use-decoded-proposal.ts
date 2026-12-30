@@ -8,6 +8,7 @@ import {
 	type SafeHarborChange,
 	type SafeHarborDestination,
 } from '@/domain/safe-harbor-change/model/build-safe-harbor-change'
+import { isVerifiedEnacted } from '@/lib/proposal-status'
 import { multisigUpdateTargetAuthority } from '@/lib/multisig-update-target'
 import {
 	buildSignerSetChange,
@@ -70,13 +71,13 @@ function buildTableOrNull(
 		addKeys: action.addKeys,
 		removeKeys: action.removeKeys,
 		newThreshold: action.newThreshold,
-		isEnacted: proposal.status === 'enacted',
+		isEnacted: isVerifiedEnacted(proposal),
 	})
 }
 
 export function useDecodedProposal(proposal: Proposal | null): DecodedProposalData {
 	const { overview } = useAsm()
-	const proposalKey = proposal === null ? null : `${proposal.bundleId}:${proposal.status}`
+	const proposalKey = proposal === null ? null : `${proposal.bundleId}:${proposal.status}:${proposal.unverified}`
 	const [decodedData, setDecodedData] = useState<KeyedDecodedProposalData>({
 		...NOTHING_DECODED,
 		proposalKey: null,
@@ -127,7 +128,7 @@ export function useDecodedProposal(proposal: Proposal | null): DecodedProposalDa
 								? { address: harborRes.data.address, addressHex: harborRes.data.addressHex }
 								: null,
 							proposed,
-							isEnacted: proposal.status === 'enacted',
+							isEnacted: isVerifiedEnacted(proposal),
 						}),
 					})
 				})
@@ -154,7 +155,7 @@ export function useDecodedProposal(proposal: Proposal | null): DecodedProposalDa
 		}
 		// Re-run when proposal identity or status changes
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [proposal?.bundleId, proposal?.status])
+	}, [proposal?.bundleId, proposal?.status, proposal?.unverified])
 
 	// Effects run after paint. Keying the state makes the render immediately following a proposal
 	// change return an empty loading view instead of exposing the previous proposal's signer data.

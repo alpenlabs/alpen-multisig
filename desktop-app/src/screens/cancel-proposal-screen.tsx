@@ -14,7 +14,12 @@ import { DisconnectButton } from '@/components/disconnect-button'
 import { ScreenShell } from '@/screens/screen-shell'
 import { authorityLabelForRole } from '@/lib/authority-label'
 import { deviceCopy } from '@/lib/device-copy'
-import { showsActivationCountdown } from '@/lib/proposal-status'
+import {
+	isVerifiedEnacted,
+	outcomeExplanation,
+	proposalStatusStyle,
+	showsActivationCountdown,
+} from '@/lib/proposal-status'
 import { useWalletPanelData } from '@/domain/admin-wallet/hooks/use-wallet-panel-data'
 import { WalletSessionControl } from '@/domain/admin-wallet/components/wallet-session-control'
 import { useSessionAdminId } from '@/domain/admin-wallet/hooks/use-session-admin-id'
@@ -84,11 +89,19 @@ export function CancelProposalScreen() {
 					)}
 
 					{/* Target already enacted — cancellation no longer possible */}
-					{proposal?.status === 'enacted' && (
+					{proposal && isVerifiedEnacted(proposal) && (
 						<div className="rounded-xl border border-danger-border bg-danger-surface px-4 py-3">
 							<p className="m-0 text-body font-medium text-danger-deep">
 								This proposal has already been enacted. Cancellation is no longer possible.
 							</p>
+						</div>
+					)}
+					{proposal?.unverified && (
+						<div className="rounded-xl border border-[#e5e7eb] bg-white px-4 py-3">
+							<p className="m-0 text-body font-medium text-[#374151]">
+								Status of the proposal being cancelled: {proposalStatusStyle(proposal).label}
+							</p>
+							<p className="m-0 mt-1 text-label text-[#6b7280]">{outcomeExplanation(proposal, false)}</p>
 						</div>
 					)}
 

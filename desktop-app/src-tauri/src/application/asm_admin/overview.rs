@@ -30,6 +30,10 @@ pub struct BundleView {
     pub action_type: &'static str,
     pub title: String,
     pub status: Status,
+    /// The status is an outcome from the coordinator. Every screen must say so.
+    pub unverified: bool,
+    /// How many more blocks make the outcome final. `None` if it is final or there is no outcome.
+    pub final_in: Option<u32>,
     pub signed_by: Vec<String>,
     pub threshold: u8,
     pub created_at_unix_seconds: u64,
@@ -83,6 +87,7 @@ impl LocalDatabase {
 
         for (id, held) in &self.held {
             let bundle = &held.bundle;
+            let (status, outcome, unverified) = held.shown();
             let update = held.observation.update();
             let cancel = update
                 .and_then(|entry| matching_cancel(bundle, entry.update_id, self.candidates()));
@@ -106,7 +111,11 @@ impl LocalDatabase {
                 action_hex: hex::encode(bundle.action().as_ssz_bytes()),
                 action_type,
                 title,
-                status: held.observation.status(),
+                status,
+                unverified,
+                final_in: outcome
+                    .map(|outcome| outcome.final_in(read.state.height))
+                    .filter(|blocks| 0 < *blocks),
                 signed_by: bundle
                     .current_signatures(read.authority)
                     .map(|(key, _)| key.to_string())

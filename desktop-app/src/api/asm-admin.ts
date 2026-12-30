@@ -53,6 +53,8 @@ const overview: z.ZodType<AsmOverview> = z.object({
 				'superseded',
 				'outcome_unknown',
 			]),
+			unverified: z.boolean(),
+			finalIn: z.number().nullable(),
 			signedBy: z.array(z.string()),
 			threshold: z.number(),
 			createdAtUnixSeconds: z.number(),
@@ -79,6 +81,7 @@ type Command = keyof AsmAdminCommands
 const responses: { [Name in Command]: z.ZodType<AsmAdminCommands[Name]['output']> } = {
 	asm_admin_overview: overview,
 	asm_admin_sync: sync,
+	asm_admin_look_up_outcomes: z.boolean(),
 	asm_admin_next_seq_no: sequenceNumber,
 	asm_admin_create: z.string(),
 	asm_admin_sign: z.string(),
