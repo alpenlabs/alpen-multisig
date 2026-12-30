@@ -21,6 +21,7 @@ use crate::{
     },
 };
 
+mod lookup;
 mod visibility;
 
 const NETWORK: Network = Network::Regtest;
