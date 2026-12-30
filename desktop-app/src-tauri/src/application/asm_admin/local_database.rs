@@ -24,6 +24,9 @@ use super::{ImportResult, OmittedSignature, OwnSend, PreparedCancel};
 
 pub(super) const CHECKING: &str = "The Admin Wallet and Electrum have yet to check previous sends.";
 
+const ALREADY_QUEUED: &str =
+    "The same change is already queued. Wait until it takes effect or cancel it first.";
+
 pub(super) struct Held {
     pub bundle: Bundle,
     pub observation: Observation,
@@ -388,5 +391,21 @@ impl LocalDatabase {
         }
 
         Ok(read.current_file(&held.bundle))
+    }
+
+    /// If a send is new, then the same change must not be queued. Retries and fee
+    /// raises of an existing send need only [`Self::approved`].
+    pub fn sendable(&self, read: &Refresh<'_>, id: &str) -> Result<BundleFile, String> {
+        let file = self.approved(read, id)?;
+
+        if read
+            .state
+            .queued(self.get(id)?.bundle.action(), None)
+            .is_some()
+        {
+            return Err(ALREADY_QUEUED.into());
+        }
+
+        Ok(file)
     }
 }

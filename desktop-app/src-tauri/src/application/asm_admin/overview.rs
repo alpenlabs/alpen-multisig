@@ -98,6 +98,8 @@ impl LocalDatabase {
             };
             let (action_type, title) = describe(bundle);
             let approved = held.check_error.is_none() && self.approved(read, id).is_ok();
+            let can_send = approved && held.can_send(read.state.height);
+            let refusal = self.sendable(read, id).err().filter(|_| can_send);
 
             bundles.push(BundleView {
                 bundle_id: id.clone(),
@@ -119,11 +121,12 @@ impl LocalDatabase {
                 is_cancelable: self.cancel_action(read, held).is_ok(),
                 cancel_bundle_id: cancel.map(|bundle| bundle.id().to_string()),
                 target,
-                can_send: approved && held.can_send(read.state.height),
+                can_send: can_send && refusal.is_none(),
                 send_unavailable: held
                     .check_error
                     .clone()
-                    .filter(|_| held.observation.status() == Status::Approved),
+                    .filter(|_| held.observation.status() == Status::Approved)
+                    .or(refusal),
                 own_sends: held
                     .own_sends
                     .iter()

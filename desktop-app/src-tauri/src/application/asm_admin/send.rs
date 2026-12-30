@@ -90,7 +90,7 @@ impl AsmAdminState {
     ) -> Result<Plan, String> {
         let (file, signers) = self
             .local(authority, |database, read| {
-                let approved = database.approved(read, id)?;
+                let approved = database.sendable(read, id)?;
 
                 if !database.get(id)?.can_send(read.state.height) {
                     return Err("Check the existing send before sending again".into());
@@ -250,7 +250,7 @@ impl AsmAdminState {
         let mut send = OwnSend::new(Arc::new(commit), &reveal, Some(Arc::new(signed)));
         let file = self
             .local(authority, |database, read| {
-                database.approved(read, id)?;
+                database.sendable(read, id)?;
 
                 if !self
                     .wallet
@@ -331,7 +331,9 @@ mod tests {
     use crate::application::{asm_admin::Delivery, psbt_signer::PsbtSigner};
     use crate::{
         application::{
-            asm_admin::tests::{app, during_download, file, genesis, serve, LOCAL_LIMIT},
+            asm_admin::tests::{
+                app, during_download, file, genesis, queued, serve, serve_asm, LOCAL_LIMIT,
+            },
             psbt_signer::MnemonicPsbtSigner,
             tx_broadcaster::tests::MockBroadcaster,
         },
@@ -804,6 +806,88 @@ mod tests {
                 .await
                 .unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn a_new_send_waits_until_the_same_change_leaves_the_queue() {
+        let signer = Arc::new(RejectSignature {
+            outputs: 1,
+            reject: false.into(),
+            asked: 0.into(),
+        });
+        let (application, wallet, id) = setup(signer.clone()).await;
+        let empty = application.config().unwrap().custom_strata_rpc_url;
+        let occupied = Some(serve_asm(queued()).await);
+        let node = Arc::new(MockBroadcaster::ok("node"));
+        let mut sources = Sources::new(&application.config().unwrap());
+        sources.singles = vec![node.clone()];
+        let bundle = application.export_bundle(COUNCIL, &id).await.unwrap();
+        let preview = plan(&application, &wallet, &id, false)
+            .await
+            .unwrap()
+            .preview;
+        let send = plan(&application, &wallet, &id, true).await.unwrap();
+
+        // The change enters the queue after the preview. Only the check after both
+        // device approvals can see it.
+        application.config.write().unwrap().custom_strata_rpc_url = occupied;
+        let error = application
+            .submit(COUNCIL, preview, send, &sources, None)
+            .await
+            .unwrap_err();
+        assert!(error.contains("already queued"), "{error}");
+        assert_eq!(signer.asked.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert!(node.sent_single().is_empty());
+        assert_eq!(
+            application.export_bundle(COUNCIL, &id).await.unwrap(),
+            bundle
+        );
+        assert_eq!(wallet.get_balance().await.unwrap().reserved_sats, 0);
+
+        for sending in [false, true] {
+            let error = plan(&application, &wallet, &id, sending)
+                .await
+                .err()
+                .unwrap();
+            assert!(error.contains("already queued"), "{error}");
+        }
+
+        let view = application.overview(COUNCIL).await.unwrap();
+        assert!(!view.bundles[0].can_send);
+        assert_eq!(view.bundles[0].send_unavailable, Some(error));
+
+        application.config.write().unwrap().custom_strata_rpc_url = empty;
+        let view = application.overview(COUNCIL).await.unwrap();
+        assert!(view.bundles[0].can_send);
+        assert_eq!(view.bundles[0].send_unavailable, None);
+        submit(&application, &wallet, &id, &sources).await;
+        assert!(!node.sent_single().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_existing_send_can_raise_its_fee_while_the_same_change_is_queued() {
+        let (application, wallet, id) = setup(Arc::new(MnemonicPsbtSigner)).await;
+        let mut sources = Sources::new(&application.config().unwrap());
+        sources.singles = vec![Arc::new(MockBroadcaster::ok("node"))];
+        let sent = submit(&application, &wallet, &id, &sources).await;
+        let (url, _broadcasts) = electrum(&wallet).await;
+        let occupied = serve_asm(queued()).await;
+        {
+            let mut config = application.config.write().unwrap();
+            config.custom_electrum_url = Some(url);
+            config.custom_strata_rpc_url = Some(occupied);
+        }
+
+        let view = application.overview(COUNCIL).await.unwrap();
+        assert!(view.bundles[0].own_sends[0].can_raise);
+        assert_eq!(view.bundles[0].send_unavailable, None);
+        let preview = application
+            .prepare_raise_fee(COUNCIL, &id, &sent.reveal_txid, 110_000)
+            .await
+            .unwrap();
+        let raised = application.raise_fee(COUNCIL, preview).await.unwrap();
+        assert_ne!(raised.child_txid, sent.child_txid);
+        assert_eq!(raised.child, Delivery::Mempool);
     }
 
     #[tokio::test]

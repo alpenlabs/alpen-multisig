@@ -133,8 +133,11 @@ It computes no ASM status and receives no send reports. One database serves one 
 
 ## Send and fees
 
-Any current signer can send an Approved bundle. The app checks the number, quorum, cancel target and
-confirmed preview. The preview shows the sum of all three fees. Every transaction is version 2 with
+Any current signer can send an Approved bundle. The app checks the number, quorum, cancel target,
+queue and confirmed preview. If the latest ASM state already has the identical change in its queue, then
+the app refuses a new send of an update and explains why on the bundle. It checks before the preview and
+again after the device approvals. Creating and signing stay allowed, as do retries and fee raises of an
+existing send. The preview shows the sum of all three fees. Every transaction is version 2 with
 lock time zero. Taproot default signatures cover all inputs and outputs. Fees round up to whole sats.
 
 1. The device signs the commit. The first output pays 330 sats plus the reveal's virtual size in sats
@@ -220,7 +223,7 @@ with the new child. A raise leaves the bundle unchanged.
 11. If the app builds a send, then use version 2, lock time zero, default Taproot signatures and fixed output order. Only the child signals replacement.
 12. If the app funds a commit, then pay the chosen rate, fund a 1 sat/vB reveal returning 330 sats and leave enough change for the child to pay the combined rate.
 13. If the app signs the reveal, then forget the random temporary key immediately. Never derive it from a seed, log it or persist it.
-14. If either device signature fails, then store and broadcast nothing. If both succeed, then save the reveal first and wait at most five seconds for online upload.
+14. If either device signature fails, then store and broadcast nothing. If both succeed and the send is still allowed, then save the reveal first and wait at most five seconds for online upload.
 15. If a reveal enters a bundle, then check its action and number, merge by byte union and require it in sync acknowledgments. Never count its embedded signatures.
 16. If the app restarts, then recover sends only from loaded bundles, the synced wallet and Electrum. If Electrum fails, then infer no absence and disable Send.
 17. If the bundle is not Approved, then do not send, rebroadcast or raise. If the pair belongs to another wallet, then do not display, rebroadcast or raise it.
@@ -228,6 +231,7 @@ with the new child. A raise leaves the bundle unchanged.
 19. If a bundle is loaded, then refuse ordinary fee bumps for all three transactions. If raising, then replace only the child and add only confirmed inputs. If replacing a child, then pay at least the old fee plus 1 sat/vB of the replacement and strictly increase the child's own fee rate.
 20. If the commit is refused, then stop and preserve the refusal across failed checks. If fee policy rejects the reveal and a child is available, then package only the reveal and child.
 21. If the app treats a stored reveal as a wallet send, then its first input spends output zero of a commit funded by this wallet, its control block and inscription script match that output's Taproot address, and its Schnorr signature verifies (`own_commit`).
+22. If the latest ASM state has the identical change in its queue, then refuse a new send of an update. Never block signing, retries or fee raises for this reason (`LocalDatabase::sendable`).
 
 The checks are in `commit_plan`, `check_pair`, `Parents::plan`, `Child::sign`, `AsmAdminState::submit`,
 `Bundle::add_reveal`, `Refresh::covers_entries`, `check_pairs`, `PairLocks`, `build_rbf_psbt` and `OwnSend::deliver`.
@@ -241,8 +245,12 @@ The checks are in `commit_plan`, `check_pair`, `Parents::plan`, `Child::sign`, `
 - An unreadable queued change can show Enacted even if the ASM failed to apply it. An immediate change can be
   impossible to establish. Superseded cannot distinguish a competing action from an ASM refusal or prove fees
   were spent. The queue identifies neither the sender nor the transaction.
-- Identical actions can follow the same queue entry, even for an unsent bundle. Two cancels can both show
-  Enacted. Two changes to the same value activating together can leave the first Superseded.
+- A queue entry does not name its sequence number, so identical actions can follow the same queue entry.
+  An unsent bundle whose number was used up can show the status of the queued one. If two identical
+  updates are both sent before the first is in a block, or one is sent with another tool, then both can
+  be queued and the app shows both with the first entry. Sending A, then B, then A again has to wait until
+  the first A took effect or was canceled. Two cancels can both show Enacted. Two changes to the same
+  value activating together can leave the first Superseded.
   A reorganization that replaces a queue ID while the number stays used cannot reopen the old bundle.
 - A signer rotation can return Approved to Pending. The coordinator retains previously accepted signatures.
   An app ignores departed keys for counts and uploads and skips them on import, so copies can differ.

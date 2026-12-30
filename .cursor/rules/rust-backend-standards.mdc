@@ -34,7 +34,7 @@ alwaysApply: false
 11. If the app builds a send, then use version 2, lock time zero, default Taproot signatures and fixed output order. Only the child signals replacement.
 12. If the app funds a commit, then pay the chosen rate, fund a 1 sat/vB reveal returning 330 sats and leave enough change for the child to pay the combined rate.
 13. If the app signs the reveal, then forget the random temporary key immediately. Never derive it from a seed, log it or persist it.
-14. If either device signature fails, then store and broadcast nothing. If both succeed, then save the reveal first and wait at most five seconds for online upload.
+14. If either device signature fails, then store and broadcast nothing. If both succeed and the send is still allowed, then save the reveal first and wait at most five seconds for online upload.
 15. If a reveal enters a bundle, then check its action and number, merge by byte union and require it in sync acknowledgments. Never count its embedded signatures.
 16. If the app restarts, then recover sends only from loaded bundles, the synced wallet and Electrum. If Electrum fails, then infer no absence and disable Send.
 17. If the bundle is not Approved, then do not send, rebroadcast or raise. If the pair belongs to another wallet, then do not display, rebroadcast or raise it.
@@ -42,6 +42,7 @@ alwaysApply: false
 19. If a bundle is loaded, then refuse ordinary fee bumps for all three transactions. If raising, then replace only the child and add only confirmed inputs. If replacing a child, then pay at least the old fee plus 1 sat/vB of the replacement and strictly increase the child's own fee rate.
 20. If the commit is refused, then stop and preserve the refusal across failed checks. If fee policy rejects the reveal and a child is available, then package only the reveal and child.
 21. If the app treats a stored reveal as a wallet send, then its first input spends output zero of a commit funded by this wallet, its control block and inscription script match that output's Taproot address, and its Schnorr signature verifies (`own_commit`).
+22. If the latest ASM state has the identical change in its queue, then refuse a new send of an update. Never block signing, retries or fee raises for this reason.
 
 ## Payout admin local database
 

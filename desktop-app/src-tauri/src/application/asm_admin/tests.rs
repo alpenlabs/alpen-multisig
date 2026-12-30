@@ -76,6 +76,28 @@ pub(super) fn genesis() -> AnchorState {
     council([1, 2])
 }
 
+/// The queue holds the action of [`file`] as update 7.
+pub(super) fn queued() -> AnchorState {
+    use strata_asm_common::{SectionState, SectionStateExt, Subprotocol};
+    use strata_asm_proto_administration::AdministrationSubprotocol;
+
+    let mut anchor = genesis();
+    let mut admin = asm_admin_core::state::decode_admin(&anchor).unwrap();
+    admin.enqueue(QueuedUpdate::new(
+        7,
+        UpdateAction::Defcon3(Defcon3Update),
+        110,
+    ));
+    let section = anchor
+        .sections
+        .iter_mut()
+        .find(|section| section.id == AdministrationSubprotocol::ID)
+        .unwrap();
+    *section = SectionState::from_state::<AdministrationSubprotocol>(&admin).unwrap();
+
+    anchor
+}
+
 fn council(seeds: [u8; 2]) -> AnchorState {
     let template = include_str!("../../../../../scripts/asm-params.example.json").replace(
         "REPLACE_WITH_64_HEX_CHARS_FROM_getblockhash_101",
@@ -381,7 +403,7 @@ fn cancel_is_bound_to_the_observed_entry_and_only_one_active_cancel_can_be_creat
         .contains("no longer queued"));
 }
 
-async fn serve_asm(anchor: AnchorState) -> String {
+pub(super) async fn serve_asm(anchor: AnchorState) -> String {
     serve(Router::new().route(
         "/",
         post(move || async move { Json(json!({"result":{"cur_state":anchor}})) }),
@@ -847,23 +869,7 @@ async fn signer_selection_does_not_wait_for_an_asm_read() {
 
 #[tokio::test]
 async fn local_work_does_not_wait_for_a_download() {
-    use strata_asm_common::{SectionState, SectionStateExt, Subprotocol};
-    use strata_asm_proto_administration::AdministrationSubprotocol;
-
-    let mut anchor = genesis();
-    let mut admin = asm_admin_core::state::decode_admin(&anchor).unwrap();
-    admin.enqueue(QueuedUpdate::new(
-        7,
-        UpdateAction::Defcon3(Defcon3Update),
-        110,
-    ));
-    let section = anchor
-        .sections
-        .iter_mut()
-        .find(|section| section.id == AdministrationSubprotocol::ID)
-        .unwrap();
-    *section = SectionState::from_state::<AdministrationSubprotocol>(&admin).unwrap();
-    let application = council_app(anchor).await;
+    let application = council_app(queued()).await;
     let target = application
         .import_bundle(COUNCIL, &file(0, &[1, 2]).to_json())
         .await
