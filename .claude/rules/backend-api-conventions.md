@@ -8,7 +8,7 @@ paths:
 
 ## Architecture Boundaries
 
-- Limit ASM coordination to sign-in, storage and sync. Never compute status, lock sends or record transaction IDs.
+- Limit ASM coordination to sign-in, storage, sync and outcomes of past bundles. Never compute another status, lock sends or record transaction IDs.
 - Do not re-implement or override canonical protocol validity rules enforced by the ASM/SPS-65 logic
 - Allow only hygiene checks server-side (malformed input, duplicate signatures, structural consistency)
 - Keep handlers thin and place domain logic in dedicated modules/services

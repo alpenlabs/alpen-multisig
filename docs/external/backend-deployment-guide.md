@@ -30,7 +30,7 @@ The Rust toolchain is pinned in [`rust-toolchain.toml`](../../rust-toolchain.tom
 
 ### Orchestrator
 
-> Outdated: since the payout admin local database, the coordinator uses `PAYOUT_ELECTRUM_URL` only to check bundle inputs and confirmations; it no longer broadcasts block payouts transactions. See [the payout admin local database spec](../specs/payout-admin-local-database.md).
+> Outdated: since the payout admin local database, the coordinator uses `PAYOUT_ELECTRUM_URL` only to check bundle inputs and confirmations and to look up the outcomes of past ASM bundles; it no longer broadcasts block payouts transactions. See [the payout admin local database spec](../specs/payout-admin-local-database.md).
 
 | Variable | Required | Mainnet value |
 |----------|----------|---------------|
@@ -48,7 +48,7 @@ The Rust toolchain is pinned in [`rust-toolchain.toml`](../../rust-toolchain.tom
 | `AUTH_SESSION_TTL_MS` | No | `86400000` |
 | `PAYOUT_SIGNERS_PATH` | For Admin Block Payout | Path to the deployment's `signers.toml`. At startup the orchestrator then loads the payout configuration from the ASM; after 5 failed attempts it exits. |
 | `PAYOUT_ADMIN_PUBLIC_URL` | For Admin Block Payout | Public coordinator URL whose origin is used for Admin Block Payout sign-in |
-| `PAYOUT_ELECTRUM_URL` | For Admin Block Payout with a remote Electrum server | `ssl://<electrum-host>:50002`, used to monitor and broadcast block payouts transactions |
+| `PAYOUT_ELECTRUM_URL` | Yes | `ssl://<electrum-host>:50002`, used to look up outcomes of past ASM bundles and to check block payouts transactions |
 | `RUST_LOG` | No | `info` |
 
 What each variable is for:
@@ -74,6 +74,7 @@ Example `.env` for mainnet:
 ORCHESTRATOR_PROFILE=production
 DATABASE_URL=postgres://<user>:<pass>@<db-host>:5432/<db>?sslmode=require
 STRATA_ADMIN_STATE_RPC_URL=https://<asm-rpc-host>
+PAYOUT_ELECTRUM_URL=ssl://<electrum-host>:50002
 BITCOIN_NETWORK=bitcoin
 BITCOIN_RPC_URL=https://<bitcoin-rpc-host>
 BITCOIN_RPC_USER=<rpc-user>

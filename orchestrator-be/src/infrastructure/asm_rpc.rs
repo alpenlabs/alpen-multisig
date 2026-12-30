@@ -26,7 +26,7 @@ pub(crate) async fn fetch_authorities(rpc_url: &str) -> Result<Authorities, Stri
     Ok(authorities(&admin))
 }
 
-async fn rpc_call(rpc_url: &str, method: &str, params: Value) -> Result<Value, String> {
+pub(crate) async fn rpc_call(rpc_url: &str, method: &str, params: Value) -> Result<Value, String> {
     let client = http_client::shared();
     let payload = json!({
         "jsonrpc": "2.0",

@@ -257,7 +257,9 @@ the **Send proposal** screen shows **Insufficient funds** and no **Send** button
 ### Step 5 — Mine until it is enacted
 
 > **⚠️ Keep the app open and mine exactly as described.** If the app misses the block that enacts
-> the proposal, it shows **Outcome unknown** instead of **Enacted**.
+> the proposal, it first shows **Outcome unknown** and then reads old states from the ASM node to
+> find the outcome. **Enacted, unverified** means that the outcome came from the coordinator
+> instead.
 
 The network takes 30 blocks to enact this proposal. After each command, the app needs up to 15
 seconds to update.
@@ -319,7 +321,8 @@ data and starts the services again.
 | **Send proposal** shows **Insufficient funds** | The connected signer's wallet is empty. Fund it as in [Step 4](#step-4--send-it). Each signer has their own wallet. |
 | **Send** on the **Send proposal** screen stays disabled | Click **Refresh** in the Admin Wallet panel and wait for it to finish. |
 | The proposal does not change after sending | Mine a block with `./scripts/local-stack.sh --mine 1` and wait 15 seconds. Do not send it again. |
-| The proposal shows **Outcome unknown** | The app was closed, or several blocks were mined at once around activation. The proposal may still be enacted. To repeat the test, quit the app, run `./scripts/local-stack.sh --clean` and start at [section 5](#5-run-the-smoke-test). |
+| The proposal shows **Outcome unknown** | The app was closed, or several blocks were mined at once around activation. The app looks up the outcome in the ASM node. Wait 15 seconds. If the status stays, check the **asm** and **electrs** services with `./scripts/local-stack.sh --status`. To repeat the test, quit the app, run `./scripts/local-stack.sh --clean` and start at [section 5](#5-run-the-smoke-test). |
+| The proposal shows **Enacted, unverified** | The app could not read old states from the ASM node and used the outcome from the coordinator. Check the **asm** and **electrs** services with `./scripts/local-stack.sh --status`. If their calls failed, the app tries again every 15 seconds and removes **unverified** once they answer. |
 | Signer 2 does not see the proposal | The app was closed before it uploaded the proposal. Create it again as Signer 1 and wait one minute before you quit. |
 | App can't reach the network | Before sign-in, open **Node connection** with the header gear, select **Local node**, make sure **Orchestrator URL** is empty, and save. Re‑check the stack with `./scripts/local-stack.sh --status`. |
 | Ledger: **"The Bitcoin app is open, but this network … needs the Bitcoin Test app"** | Local runs on a test network, so a Ledger must use the **Bitcoin Test** app (2.1.0 or later), not the Bitcoin app. Install it from Ledger Live after enabling **Settings → Experimental features → Developer mode**, open it on the device, and connect again. The Bitcoin app is for mainnet only. |
