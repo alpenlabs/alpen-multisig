@@ -3,6 +3,7 @@ export type HarborActivationCandidate = {
 	bundleId: string
 	actionType: ActionType
 	status: ProposalStatus
+	unverified: boolean
 	activationHeight: number | null
 	seqNo: string
 }
@@ -10,6 +11,7 @@ export type HarborActivationCandidate = {
 /** Both levers set the same flag; only the delay differs. */
 const HARBOR_ACTIVATING_ACTIONS: readonly ActionType[] = ['defcon_1', 'defcon_3']
 
+// This note has no "unverified" mark, so leave out every outcome from the coordinator.
 // Compare only observed heights. Break a tie by the full decimal sequence number.
 export function changedNothingActionIds(proposals: readonly HarborActivationCandidate[]): ReadonlySet<string> {
 	const activations = proposals
@@ -17,6 +19,7 @@ export function changedNothingActionIds(proposals: readonly HarborActivationCand
 			(proposal): proposal is HarborActivationCandidate & { activationHeight: number } =>
 				HARBOR_ACTIVATING_ACTIONS.includes(proposal.actionType) &&
 				proposal.status === 'enacted' &&
+				!proposal.unverified &&
 				proposal.activationHeight !== null,
 		)
 		.sort(
@@ -40,12 +43,19 @@ export function changedNothingActionIds(proposals: readonly HarborActivationCand
  * action, with the harbor raised afterwards, reads as swallowed. The attribution is then wrong and
  * the advice still right — a replacement really would be discarded — a trade accepted on purpose.
  *
+ * An outcome from the coordinator is no basis for this answer.
+ *
  * The action type is load-bearing and not a formality: every other action is applied whatever the
  * harbor is doing, and a superseded Defcon really did lose its sequence number to something else.
  */
 export function harborFrozeDestination(
-	proposal: { actionType: ActionType; status: ProposalStatus },
+	proposal: { actionType: ActionType; status: ProposalStatus; unverified: boolean },
 	harborActivated: boolean,
 ): boolean {
-	return harborActivated && proposal.status === 'superseded' && proposal.actionType === 'safe_harbor_address_update'
+	return (
+		harborActivated &&
+		!proposal.unverified &&
+		proposal.status === 'superseded' &&
+		proposal.actionType === 'safe_harbor_address_update'
+	)
 }

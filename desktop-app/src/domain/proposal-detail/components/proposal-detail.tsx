@@ -11,12 +11,7 @@ import type { DecodedProposalData } from '@/domain/proposal-detail/hooks/use-dec
 import { deriveProposalActions } from '@/domain/proposal-detail/model/derive-proposal-actions'
 import { authorityDisplayName } from '@/lib/authority-label'
 import { inferProposalTypeLabel } from '@/lib/proposal-type-label'
-import {
-	PROPOSAL_STATUS_STYLE,
-	proposalDisplayStatus,
-	outcomeExplanation,
-	type DisplayStatus,
-} from '@/lib/proposal-status'
+import { proposalStatusStyle, outcomeExplanation } from '@/lib/proposal-status'
 
 type Props = {
 	proposal: Proposal
@@ -30,8 +25,8 @@ function SectionLabel({ children }: { children: string }) {
 	return <p className="mb-2 text-mono-sm font-semibold uppercase tracking-wider text-[#9ca3af]">{children}</p>
 }
 
-function StatusBadge({ status }: { status: DisplayStatus }) {
-	const s = PROPOSAL_STATUS_STYLE[status]
+function StatusBadge({ proposal }: { proposal: Proposal }) {
+	const s = proposalStatusStyle(proposal)
 	return (
 		<span
 			className="inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-0.75 text-mono-sm font-medium whitespace-nowrap"
@@ -51,7 +46,6 @@ export function ProposalDetail({ proposal, signerPubkey, decodedData, onSign, on
 
 	const { isTerminal, hasQuorum, alreadySigned, canSign, canBroadcast } = deriveProposalActions(proposal, signerPubkey)
 	const explanation = outcomeExplanation(proposal, decodedData.safeHarborActivated)
-	const displayStatus = proposalDisplayStatus(proposal)
 
 	const destinationSection = sweepDestinationSection(decodedData)
 	const title = proposal.title
@@ -68,7 +62,7 @@ export function ProposalDetail({ proposal, signerPubkey, decodedData, onSign, on
 								#{proposal.seqNo} · {authorityDisplayName(proposal.authority)} · {inferProposalTypeLabel(proposal)}
 							</p>
 						</div>
-						<StatusBadge status={displayStatus} />
+						<StatusBadge proposal={proposal} />
 					</div>
 
 					{/* Signatures progress */}
@@ -135,7 +129,7 @@ export function ProposalDetail({ proposal, signerPubkey, decodedData, onSign, on
 				allSigners={decodedData.allSigners}
 				signerPubkey={signerPubkey}
 				requiredSignatures={requiredSignatures}
-				isPending={displayStatus === 'pending' && !hasQuorum}
+				isPending={proposal.status === 'pending' && !hasQuorum}
 			/>
 
 			<OwnSends proposal={proposal} />

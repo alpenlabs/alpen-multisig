@@ -10,7 +10,12 @@ import { Breadcrumbs } from '@/components/breadcrumbs'
 import { DisconnectButton } from '@/components/disconnect-button'
 import { ScreenShell } from '@/screens/screen-shell'
 import { authorityLabelForRole } from '@/lib/authority-label'
-import { PROPOSAL_STATUS_STYLE, isTerminalProposalStatus, showsActivationCountdown } from '@/lib/proposal-status'
+import {
+	outcomeExplanation,
+	proposalStatusStyle,
+	isTerminalProposalStatus,
+	showsActivationCountdown,
+} from '@/lib/proposal-status'
 import { useWalletPanelData } from '@/domain/admin-wallet/hooks/use-wallet-panel-data'
 import { WalletSessionControl } from '@/domain/admin-wallet/components/wallet-session-control'
 import { useSessionAdminId } from '@/domain/admin-wallet/hooks/use-session-admin-id'
@@ -116,13 +121,21 @@ export function ProposalDetailScreen() {
 
 							{/* Cancel banner — copy follows the cancel's status; the link always opens it */}
 							{proposal.cancelProposal !== null && (
-								<div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-accent-border bg-highlight-surface px-4 py-3">
-									<p className="m-0 text-body-sm text-emphasis-soft">
+								<div
+									className={[
+										'mt-4 flex items-center justify-between gap-3 rounded-xl border px-4 py-3',
+										proposal.cancelProposal.unverified
+											? 'border-[#e5e7eb] bg-white text-[#6b7280]'
+											: 'border-accent-border bg-highlight-surface text-emphasis-soft',
+									].join(' ')}
+								>
+									<p className="m-0 text-body-sm">
 										{isTerminalProposalStatus(proposal.cancelProposal.status) ? (
 											<>
-												Cancellation {PROPOSAL_STATUS_STYLE[proposal.cancelProposal.status].label.toLowerCase()} —{' '}
+												Cancellation {proposalStatusStyle(proposal.cancelProposal).label.toLowerCase()} —{' '}
 												{proposal.cancelProposal.signedBy.length} / {proposal.cancelProposal.threshold} cancel
-												signatures collected.
+												signatures collected.{' '}
+												{proposal.cancelProposal.unverified && outcomeExplanation(proposal.cancelProposal, false)}
 											</>
 										) : (
 											<>

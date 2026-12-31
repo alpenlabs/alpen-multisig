@@ -57,7 +57,7 @@ cd desktop-app && npm run tauri dev   # Full desktop app (Rust + React)
 **Cargo workspace** with six members
 
 - **`orchestrator-be`** — Axum coordinator. Role-scoped sign-in and bundle storage in Postgres or memory.
-- **`asm-admin-core`** — Shared ASM bundle checks and merge rules. Only the app uses the [status rules](docs/specs/asm-admin-local-database.md#status-of-a-bundle).
+- **`asm-admin-core`** — Shared ASM bundle checks and merge rules. The coordinator uses the [status rules](docs/specs/asm-admin-local-database.md#status-of-a-bundle) only for outcomes of past bundles.
 - **`payout-admin-core`** — Shared block payout checks and bundle rules.
 - **`regtest-dev-api`** — Local regtest services.
 - **`desktop-app/src-tauri`** — Tauri 2 shell. Keeps ASM bundles in memory, reads the ASM and broadcasts from the Admin Wallet.
@@ -74,7 +74,7 @@ Alpen/Strata crates are not on crates.io — consumed as git dependencies. Share
 ## Key Conventions
 
 - **Protocol alignment**: SPS-50, SPS-51, SPS-65 are source of truth
-- **ASM coordinator** — Sign in, store and sync bundles by role. The app checks every bundle, computes status and sends. Only the ASM decides protocol validity.
+- **ASM coordinator** — Sign in, store and sync bundles by role. The coordinator also looks up how past bundles ended. The app checks every bundle, computes status and sends. Only the ASM decides protocol validity.
 - **Signer safety**: Explicit confirmation steps, authority context, high-signal errors
 - **Offline ASM work** — Exchange complete bundles. Skip sign-in and sync.
 - **Error handling**: `anyhow::Result` for binaries, `thiserror` for libraries

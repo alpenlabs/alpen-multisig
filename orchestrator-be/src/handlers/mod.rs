@@ -1,5 +1,5 @@
 use crate::{asm_admin, state::AppState};
-use asm_admin_core::wire::BUNDLES;
+use asm_admin_core::wire::{BUNDLES, OUTCOMES};
 use axum::{
     routing::{get, post},
     Json, Router,
@@ -28,5 +28,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/auth/verify", post(auth::auth_verify))
         .route("/api/v1/auth/logout", post(auth::auth_logout))
         .route(BUNDLES, get(asm_admin::list).post(asm_admin::receive))
+        .route(OUTCOMES, get(asm_admin::outcomes))
         .with_state(state)
 }

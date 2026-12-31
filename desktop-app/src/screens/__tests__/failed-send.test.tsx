@@ -44,6 +44,8 @@ for (const cancel of [false, true]) {
 		threshold: 1,
 		signedBy: ['02aa'],
 		status: 'approved',
+		unverified: false,
+		finalIn: null,
 		createdAtUnixSeconds: 1,
 		expiresAtUnixSeconds: 604801,
 		activationHeight: null,

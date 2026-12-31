@@ -57,8 +57,10 @@ or extra fields invalidate the file. The file carries no ID, role, threshold, st
 ## Status of a bundle
 
 Each refresh uses a single read of the latest ASM state, the local clock and the previous successful observation of each bundle.
-An ASM read failure leaves observations unchanged. Status uses neither Bitcoin lookups nor old ASM states,
-even on a node that keeps them. A number is used if it is at or below the role's last used number, including gaps.
+An ASM read failure leaves observations unchanged. Status uses no Bitcoin transactions. If a bundle is over and its
+outcome is not final, then the app reads [old ASM states](#old-states-and-final-outcomes). A status marked
+"unverified" comes from the coordinator. Every other status comes only from the app's own ASM node.
+A number is used if it is at or below the role's last used number, including gaps.
 
 1. **Unused.** At seven days from creation the bundle is Expired. Until then it is Approved if current
    signatures meet the current threshold and Pending otherwise. Sending changes none of these rules.
@@ -71,8 +73,9 @@ even on a node that keeps them. A number is used if it is at or below the role's
    - A previously queued update is Enacted unless the effect is readable and absent, which gives Superseded.
    - An update with a waiting time that went straight from unused to over is Superseded.
    - An immediate action is Enacted if its effect is visible, Superseded if absent and Outcome unknown if unreadable.
-4. Every outcome, including Outcome unknown, stays while the bundle is over. Only the remembered queue entry
-   can reopen it while the number stays used. If a reorganization makes the number unused, the rule starts over.
+4. An outcome stays while the bundle is over. Only old ASM states can replace Outcome unknown or an outcome
+   that is not final. Only the remembered queue entry can reopen a bundle while the number stays used.
+   If a reorganization makes the number unused, the rule starts over.
 
 The app checks the affected signers and threshold, active operators, sequencer key, active or pending OL
 verification key, safe harbor address or activation, as appropriate. A frozen address can give Superseded.
@@ -81,6 +84,46 @@ ASM and EE verification keys and any effect already visible before the change ar
 A cancel is immediate. Its effect is visible only if the exact target disappeared before activation.
 If the target stayed queued or reached activation, the cancel had no effect. If the previous observation
 lacked the target, the effect is unreadable.
+
+### Old states and final outcomes
+
+Enacted, Canceled and Superseded are outcomes. The block that decided an outcome is its first confirmation. An
+outcome is final once a lookup has seen it with 6 confirmations. Until then the screens add for example
+"final in 3 blocks", because a reorganization can still change it. The ASM follows every new block at once.
+
+A restarted app has no previous observation, so a bundle that is already over starts with Outcome unknown.
+After each read of the list the app looks up every bundle that is over and has no final outcome, online and offline,
+once per newest ASM block. The app and the coordinator use the same code (`lookup::look_up_all`), each with its own nodes.
+
+1. The Electrum server names the block of a height. The ASM node returns the state of that block
+   (`strata_asm_getAnchorState`). If Electrum and the ASM have different newest blocks before or after the lookups,
+   then the pass has no results.
+2. If the newest state says that the number is unused or that the update is queued, then no old state is read.
+3. A search by halving finds the first block in which the role's last used number reaches the bundle's number.
+   That takes about 20 heights per bundle for 100,000 blocks, with two calls each.
+4. The old states count only if the search found the states of two adjacent blocks, with the number unused in the
+   first and used in the second. Without them a later identical action could pass for this one.
+5. The rules above are applied to these two states, the two states around the activation of a queued update, the
+   states of the last blocks one by one and the newest state. If none of them is
+   missing, then the block of an outcome that is not final is exact.
+
+If a missing or undecodable state leaves the outcome open, then the app keeps the status it shows. If the states are
+there and show no outcome, then the status becomes Outcome unknown. If a call fails or returns the state of another block,
+then the app tries again after the next read of the list. If the signer or the node configuration changes during a
+lookup, then the app discards the results. Old states are kept only until the pass ends.
+
+### Outcomes from the coordinator
+
+The coordinator looks up outcomes with its own ASM node and [saves them](#coordinator-and-sync). A signed-in app reads
+them at the end of each sync. If its own ASM node leaves the outcome unknown, then the app shows the coordinator's.
+This also covers an Electrum server that does not answer, as in "Trusted endpoint" mode as long as there is no public one.
+
+- Every screen that shows such an outcome says so, for example "Enacted, unverified, final in 3 blocks", in neutral
+  colors and with a sentence that names the coordinator as the source. The app cannot detect a false outcome.
+- The app keeps this outcome beside its own observation, which stays Outcome unknown. Sending, canceling, signing,
+  uploads and the next number read only the own observation. The app counts the blocks with its own newest ASM state.
+- The comparison of current and proposed values on the screens treats a proposal as enacted only if that is verified.
+- If the call fails, then the app keeps the outcomes it has. An older coordinator answers 404 and has none.
 
 ## Create, sign and cancel
 
@@ -97,13 +140,21 @@ lacked the target, the effect is unreadable.
 ## Coordinator and sync
 
 The coordinator is untrusted. It checks ASM membership at sign-in and checks signatures on upload.
-It computes no ASM status and receives no send reports. One database serves one network.
+It receives no send reports. The only status it computes is an outcome, which an app marks
+["unverified"](#outcomes-from-the-coordinator). One database serves one network.
 
 - Authenticated `GET /api/v1/asm-admin/bundles` returns every stored bundle of the session role.
   `POST` takes one JSON bundle and returns the merged copy. Another role's bundle gives 404.
-  Storage holds only ID, role and file text in memory or Postgres. There is no cleanup or per-role quota.
+  Storage holds only ID, role, file text and outcome in memory or Postgres. There is no cleanup or per-role quota.
+- Every 30 seconds the coordinator reads the newest state of its own ASM node. Once per newest block it
+  [looks up](#old-states-and-final-outcomes) every bundle without a final outcome and replaces or clears the saved one.
+  So a reorganization of fewer than 6 blocks corrects itself. A final outcome is never looked up again.
+  - If a call fails, then the coordinator keeps the saved outcome and tries again in 30 seconds.
+  - If the ASM node is still below the block of a saved outcome, then the coordinator keeps the outcome.
+- Authenticated `GET /api/v1/asm-admin/outcomes` returns the outcomes of the session role by bundle ID, each with
+  `status`, `height` and `isFinal`.
 - If a coordinator request is running, then local work does not wait for it. The app shows local bundles
-  as soon as the ASM answers. ASM reads run one at a time. Signer selection can proceed during a
+  as soon as the ASM answers. Reads of the newest state run one at a time and never wait for a lookup. Signer selection can proceed during a
   network request. If the signer changes, then discard late results for the previous signer. Electrum
   checks run separately with a 30-second timeout.
 - Online, the app syncs in the background when a role opens, on navigation, after local changes and every
@@ -204,13 +255,16 @@ with the new child. A raise leaves the bundle unchanged.
    signature union (`Bundle::id`, `Bundle::merge`, `Bundle::insert`).
 3. If a signature is admitted, then it verifies for the message and key and the key belongs to the action's
    current signing role (`check_incoming`, `verify`).
-4. If the app reports a status, then it comes from the bundle, ASM, local clock and this run's observations
-   (`LocalDatabase::refresh`, `LocalDatabase::merge`, `status::observe`).
-5. If the outcome is Enacted, Canceled or Superseded, then the app observed the change at heights at most
-   one block apart or saw the update leave early (`Observation::outcome`, `visibility::change`).
+4. If the app reports a status, then the app computed it from the bundle, ASM states, the local clock and this run's
+   observations. The ASM states can include old ones. An "unverified" outcome is the only exception
+   (`LocalDatabase::refresh`, `LocalDatabase::merge`, `status::observe`, `lookup::look_up`).
+5. If the outcome is Enacted, Canceled or Superseded, then the app has two ASM states at most
+   one block apart around the change or a state in which the update left early. If the outcome is "unverified", then
+   the coordinator had them (`Observation::outcome`, `visibility::change`).
 6. If the app exports a bundle, then it writes only the file fields (`AsmAdminState::export_bundle`, `Bundle::to_file`).
-7. If data comes from the coordinator, then the app keeps only independently checked and merged bundles
-   (`LocalDatabase::download`, `LocalDatabase::reply`, `Refresh::check`, `LocalDatabase::merge`).
+7. If data comes from the coordinator, then the app keeps only independently checked and merged bundles and, apart
+   from them, "unverified" outcomes
+   (`LocalDatabase::download`, `LocalDatabase::reply`, `Refresh::check`, `LocalDatabase::merge`, `AsmAdminState::synchronize`).
 8. If the app holds a bundle of the signed-in role and network, then it queues it for upload until covered
    or finally refused (`AsmAdminState::signed_in`, `LocalDatabase::merge`, `AsmAdminState::synchronize`, `Refresh::covers`).
 9. If two uploads overlap, then storage keeps both sets of admitted signers
@@ -228,6 +282,21 @@ with the new child. A raise leaves the bundle unchanged.
 19. If a bundle is loaded, then refuse ordinary fee bumps for all three transactions. If raising, then replace only the child and add only confirmed inputs. If replacing a child, then pay at least the old fee plus 1 sat/vB of the replacement and strictly increase the child's own fee rate.
 20. If the commit is refused, then stop and preserve the refusal across failed checks. If fee policy rejects the reveal and a child is available, then package only the reveal and child.
 21. If the app treats a stored reveal as a wallet send, then its first input spends output zero of a commit funded by this wallet, its control block and inscription script match that output's Taproot address, and its Schnorr signature verifies (`own_commit`).
+22. If a status is shown without "unverified", then every ASM state behind it came from the app's own ASM node
+    (`AsmAdminState::look_up_outcomes`, `Held::shown`).
+23. If an outcome comes from the coordinator, then every screen that shows it says "unverified"
+    (`Held::shown`, `proposalStatusStyle`).
+24. If the app's own ASM node gives an outcome, then the app shows it and not the coordinator's (`Held::shown`).
+25. If the newest ASM state says that a number is unused or an update is queued, then no old state changes that
+    (`lookup::look_up`, `LocalDatabase::take_outcomes`).
+26. If a status is "unverified", then it enables no action. Sending, canceling, the next number and uploads ignore it
+    (`Held::observation`).
+27. If Electrum and the ASM have different blocks at the newest ASM height, then a lookup has no results
+    (`lookup::check_chain`).
+28. If a call fails, then try again later. A failed call is not the same as a deleted state (`lookup::fetch_state_at`).
+29. If a lookup is slow or hangs, then local work and the bundle list do not wait for it (`AsmAdminState::look_up_outcomes`).
+30. If an outcome is final, then a lookup saw it with 6 confirmations. If it is not, then the app and the coordinator
+    look it up again after each new block (`Observation::looked_up`, `Observation::needs_lookup`, `OutcomeJob::save_outcomes`).
 
 The checks are in `commit_plan`, `check_pair`, `Parents::plan`, `Child::sign`, `AsmAdminState::submit`,
 `Bundle::add_reveal`, `Refresh::covers_entries`, `check_pairs`, `PairLocks`, `build_rbf_psbt` and `OwnSend::deliver`.
@@ -235,15 +304,38 @@ The checks are in `commit_plan`, `check_pair`, `Parents::plan`, `Child::sign`, `
 ## Accepted shortcomings
 
 - If the ASM is unreachable when a role opens, the app lists no bundles, so none can be exported until the ASM answers.
-- Most Past bundles first seen after sign-in, restart or late import have Outcome unknown. Two blocks between refreshes
-  can obscure the outcome even while the app runs. Another app may have seen the change. Record outcomes separately
-  and check current ASM values where readable. A lagging or dishonest ASM node can give stale or false results.
+- A bundle first seen after it is over keeps Outcome unknown if the ASM node deleted the states around the change
+  or Electrum does not answer, and the coordinator has no outcome either. The same holds if two blocks
+  pass between refreshes. Another app may have seen the change.
+  Record outcomes separately and check current ASM values where readable.
+- An "unverified" status rests on trust in the coordinator. A dishonest one can show any outcome for a used number,
+  or none.
+- The coordinator has no outcome for a bundle that it never accepted, or that arrived after its ASM node had deleted
+  the old states. A memory-only coordinator loses its outcomes on restart and looks them up again.
+- A reorganization of 6 or more blocks can leave a wrong final outcome, in the app until a restart and on the
+  coordinator permanently. If the app's lookups fail, then it notices that a bundle is open or queued again,
+  but not a change from one outcome to another. The number of blocks until final can then also be too high.
+- The countdown uses heights only. If a reorganization comes together with the last confirmation, then the old outcome
+  is shown without a countdown until the next lookup, usually for a few seconds.
+- A lagging or dishonest ASM node can give stale or false results. The lookup also trusts Electrum to name the blocks of
+  one chain. If the ASM node kept states of replaced blocks, then a dishonest Electrum server can mix them in.
+- If one block holds two admin transactions of a role, then the outcome of either can be wrong.
+- If the ASM node answers with an error for one old state each time, then that lookup is repeated after every read.
 - An unreadable queued change can show Enacted even if the ASM failed to apply it. An immediate change can be
   impossible to establish. Superseded cannot distinguish a competing action from an ASM refusal or prove fees
   were spent. The queue identifies neither the sender nor the transaction.
-- Identical actions can follow the same queue entry, even for an unsent bundle. Two cancels can both show
-  Enacted. Two changes to the same value activating together can leave the first Superseded.
-  A reorganization that replaces a queue ID while the number stays used cannot reopen the old bundle.
+- Identical proposals can get the wrong status. Two updates are identical if they make the same change with different
+  sequence numbers. The ASM gives each its own queue ID, but the queue entry does not store the sequence number. The
+  app and the coordinator therefore search the queue for the change and take the first match. If identical updates are
+  in the queue at the same time, then they can all follow the same entry.
+  - Example: number 7 has queue ID 3 and number 8 has queue ID 4. After a cancel of ID 3, both show Canceled, but
+    ID 4 still takes effect. A restarted app finds ID 4 as long as it is queued, and can then cancel it.
+  - The coordinator saves the wrong outcome, and never corrects it once it is final.
+  - The same happens to an update that the ASM never accepted, if its number is used and an identical one is queued.
+  - Before activation, check the queue of the ASM for a second entry with the same change. Each entry needs its own
+    cancel.
+- Two cancels of the same update can both show Enacted. Two changes to the same value activating together can leave the
+  first Superseded. A reorganization that replaces a queue ID while the number stays used cannot reopen the old bundle.
 - A signer rotation can return Approved to Pending. The coordinator retains previously accepted signatures.
   An app ignores departed keys for counts and uploads and skips them on import, so copies can differ.
 - Creation time is unsigned. Merging a later time can extend expiry and clocks can disagree. Expiry stops
@@ -283,6 +375,7 @@ The checks are in `commit_plan`, `check_pair`, `Parents::plan`, `Child::sign`, `
   A late confirmation can change Expired when the ASM processes the reveal.
 - §5.4 limits Past to enacted, canceled and expired updates. Past also includes Superseded and Outcome unknown.
   Expired and canceled bundles survive restart only through sync or saved files. A file cannot restore the outcome.
+  Old ASM states and the coordinator can.
 - Backend PRD §3 requires the coordinator to run the ASM and enforce current membership. The coordinator
   reads the ASM via RPC. A removed signer can still list and upload bundles with an existing token
   until logout or expiry. New signatures require current membership.

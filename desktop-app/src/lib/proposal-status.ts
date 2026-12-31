@@ -1,8 +1,8 @@
 import type { AsmStatus, AsmBundle } from '@/types/asm-admin'
 import { harborFrozeDestination } from './safe-harbor-redundancy'
-export type DisplayStatus = AsmStatus | 'quorum_reached'
+type DisplayStatus = AsmStatus | 'quorum_reached'
 
-export type StatusStyle = {
+type StatusStyle = {
 	bg: string
 	text: string
 	border: string
@@ -10,7 +10,7 @@ export type StatusStyle = {
 	label: string
 }
 
-export const PROPOSAL_STATUS_STYLE: Record<DisplayStatus, StatusStyle> = {
+const PROPOSAL_STATUS_STYLE: Record<DisplayStatus, StatusStyle> = {
 	pending: {
 		bg: 'var(--color-highlight-surface)',
 		text: 'var(--color-emphasis)',
@@ -42,8 +42,29 @@ export const PROPOSAL_STATUS_STYLE: Record<DisplayStatus, StatusStyle> = {
 	superseded: { bg: '#f9fafb', text: '#6b7280', border: '#e5e7eb', dot: '#6b7280', label: 'Superseded' },
 }
 
-export function proposalDisplayStatus({ status, actionType }: Pick<AsmBundle, 'status' | 'actionType'>): DisplayStatus {
-	return status === 'approved' && actionType === 'defcon_1' ? 'quorum_reached' : status
+/**
+ * The label and colors of a status. Every screen that names a status takes them from here.
+ *
+ * If an outcome comes from the coordinator, then the label says "unverified" and the colors are
+ * neutral. If an outcome is not final yet, then the label says in how many blocks it is.
+ */
+export function proposalStatusStyle({
+	status,
+	actionType,
+	unverified,
+	finalIn,
+}: Pick<AsmBundle, 'status' | 'actionType' | 'unverified' | 'finalIn'>): StatusStyle {
+	const style = PROPOSAL_STATUS_STYLE[status === 'approved' && actionType === 'defcon_1' ? 'quorum_reached' : status]
+
+	const label = [
+		style.label,
+		unverified && 'unverified',
+		finalIn !== null && `final in ${finalIn} ${finalIn === 1 ? 'block' : 'blocks'}`,
+	]
+		.filter(Boolean)
+		.join(', ')
+
+	return { ...(unverified ? PROPOSAL_STATUS_STYLE.outcome_unknown : style), label }
 }
 
 export function showsActivationCountdown(proposal: Pick<AsmBundle, 'status' | 'activationHeight'>) {
@@ -54,7 +75,24 @@ export function isTerminalProposalStatus(status: AsmStatus) {
 	return status !== 'pending' && status !== 'approved' && status !== 'awaiting_enactment'
 }
 
-export function outcomeExplanation(proposal: Pick<AsmBundle, 'status' | 'actionType'>, harborActive: boolean) {
+/** Conclusions beyond the label, such as what the current ASM values mean, need a verified outcome. */
+export function isVerifiedEnacted(proposal: Pick<AsmBundle, 'status' | 'unverified'>) {
+	return proposal.status === 'enacted' && !proposal.unverified
+}
+
+const UNVERIFIED_EXPLANATION =
+	'This outcome comes from the coordinator. The app could not check it with old states of your ASM node.'
+
+export function outcomeExplanation(
+	proposal: Pick<AsmBundle, 'status' | 'actionType' | 'unverified'>,
+	harborActive: boolean,
+) {
+	const reason = outcomeReason(proposal, harborActive)
+
+	return proposal.unverified ? [UNVERIFIED_EXPLANATION, reason].filter(Boolean).join(' ') : reason
+}
+
+function outcomeReason(proposal: Pick<AsmBundle, 'status' | 'actionType' | 'unverified'>, harborActive: boolean) {
 	if (proposal.status === 'outcome_unknown')
 		return 'The app was not open when the update left the ASM queue, or could not read its effect.'
 	if (harborFrozeDestination(proposal, harborActive))

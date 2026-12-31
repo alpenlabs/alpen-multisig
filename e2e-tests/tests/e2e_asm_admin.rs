@@ -6,6 +6,7 @@ mod fee_raise;
 use std::{
     num::NonZeroU8,
     sync::{Arc, RwLock},
+    time::Duration,
 };
 
 use alpen_multisig_e2e_tests::{
@@ -425,6 +426,22 @@ impl Flow {
         (id, activation)
     }
 
+    async fn cancel_update(&self, update: &str) -> String {
+        let proposer = &self.proposer;
+        let prepared = proposer.state.prepare_cancel(ROLE, update).await.unwrap();
+        let number = prepared.seq_no.parse().unwrap();
+        let signature = proposer.signature(number, &prepared.action_hex);
+        let cancel = proposer
+            .state
+            .cancel(ROLE, update, number, prepared.action_hex, signature)
+            .await
+            .unwrap();
+        self.approve(&cancel).await;
+        self.send_and_mine(&cancel).await;
+
+        cancel
+    }
+
     fn check_signers(&self, sequence: u64, enacted: bool) {
         let (_, anchor) = self.harness.get_latest_asm_state().unwrap().unwrap();
         let admin = decode_administration_subproto(&anchor).unwrap();
@@ -476,6 +493,8 @@ impl Flow {
         let missed = observer.refresh(None).await;
         assert_eq!(missed.asm_height, activation);
         bundle(&missed, &id, OutcomeUnknown);
+        assert!(observer.state.look_up_outcomes(ROLE).await.unwrap());
+        bundle(&observer.refresh(None).await, &id, Enacted);
         self.check_signers(1, true);
 
         id
@@ -493,16 +512,35 @@ fn bundle<'a>(view: &'a Overview, id: &str, status: Status) -> &'a BundleView {
     found
 }
 
+/// The coordinator can be faster than the app's first lookup.
+fn check_no_own_outcome(view: &Overview, id: &str) {
+    let found = view.bundles.iter().find(|bundle| bundle.bundle_id == id);
+    let found = found.unwrap_or_else(|| panic!("missing {id} in {view:?}"));
+    assert!(
+        found.unverified || found.status == OutcomeUnknown,
+        "{view:?}"
+    );
+}
+
 async fn propose_to_enacted(database: &str) {
     let flow = Flow::start(Some(database)).await;
     let id = flow.enact().await;
+    let complete_node = flow.config.read().unwrap().custom_strata_rpc_url.clone();
+    let node_without_old_states = asm_admin::asm_node(&flow.harness, false).await;
+    flow.config.write().unwrap().custom_strata_rpc_url = Some(node_without_old_states);
     drop(flow.proposer);
-    let restarted = App::open(flow.config, FAST_ENACTMENT.mnemonic).await;
+    let restarted = App::open(flow.config.clone(), FAST_ENACTMENT.mnemonic).await;
     assert!(restarted.refresh(None).await.bundles.is_empty());
     restarted.refresh(flow.coordinator.as_ref()).await;
     restarted.state.rebroadcast().await;
+    assert!(!restarted.state.look_up_outcomes(ROLE).await.unwrap());
+    check_no_own_outcome(&restarted.refresh(None).await, &id);
+
+    flow.config.write().unwrap().custom_strata_rpc_url = complete_node;
+    assert!(restarted.state.look_up_outcomes(ROLE).await.unwrap());
     let recovered = restarted.refresh(None).await;
-    let finished = bundle(&recovered, &id, OutcomeUnknown);
+    let finished = bundle(&recovered, &id, Enacted);
+    assert!(!finished.unverified);
     assert_eq!(finished.own_sends.len(), 1);
     assert!(matches!(
         finished.own_sends[0].reveal,
@@ -515,18 +553,7 @@ async fn propose_to_enacted(database: &str) {
 async fn cancel(database: &str) {
     let flow = Flow::start(Some(database)).await;
     let (update, activation) = flow.queue_update().await;
-    let proposer = &flow.proposer;
-    let prepared = proposer.state.prepare_cancel(ROLE, &update).await.unwrap();
-    let number = prepared.seq_no.parse().unwrap();
-    assert_eq!(number, 2);
-    let signature = proposer.signature(number, &prepared.action_hex);
-    let cancel = proposer
-        .state
-        .cancel(ROLE, &update, number, prepared.action_hex, signature)
-        .await
-        .unwrap();
-    flow.approve(&cancel).await;
-    flow.send_and_mine(&cancel).await;
+    let cancel = flow.cancel_update(&update).await;
     assert!(flow.harness.get_processed_height().unwrap() < u64::from(activation));
 
     loop {
@@ -549,6 +576,80 @@ async fn cancel(database: &str) {
     }
 
     flow.check_signers(2, false);
+
+    let restarted = App::open(flow.config.clone(), FAST_ENACTMENT.mnemonic).await;
+    let view = restarted.refresh(flow.coordinator.as_ref()).await;
+
+    for id in [&update, &cancel] {
+        check_no_own_outcome(&view, id);
+    }
+
+    assert!(restarted.state.look_up_outcomes(ROLE).await.unwrap());
+    let view = restarted.refresh(None).await;
+    let original = bundle(&view, &update, Canceled);
+    assert_eq!(original.cancel_bundle_id.as_ref(), Some(&cancel));
+    assert!(!original.unverified && !bundle(&view, &cancel, Enacted).unverified);
+}
+
+/// The app saw nothing and its own ASM node has no old states.
+async fn outcomes_from_the_coordinator(database: &str) {
+    let flow = Flow::start(Some(database)).await;
+    let enacted = flow.enact().await;
+    let canceled = flow.update(2, vec![], vec![flow.added]).await;
+    flow.approve(&canceled).await;
+    flow.send_and_mine(&canceled).await;
+    let cancel = flow.cancel_update(&canceled).await;
+    let coordinator = flow.coordinator.as_ref().unwrap();
+
+    let complete_node = flow.config.read().unwrap().custom_strata_rpc_url.clone();
+    let node_without_old_states = asm_admin::asm_node(&flow.harness, false).await;
+    flow.config.write().unwrap().custom_strata_rpc_url = Some(node_without_old_states);
+    let restarted = App::open(flow.config.clone(), FAST_ENACTMENT.mnemonic).await;
+    let expected = [
+        (&enacted, Enacted),
+        (&canceled, Canceled),
+        (&cancel, Enacted),
+    ];
+
+    // The coordinator pauses 30 seconds between two passes.
+    let claimed = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let view = restarted.refresh(Some(coordinator)).await;
+            assert!(!restarted.state.look_up_outcomes(ROLE).await.unwrap());
+
+            // The two newer outcomes are from the newest block.
+            if view.bundles.iter().filter(|shown| shown.unverified).count() == expected.len() {
+                return view;
+            }
+
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("the coordinator finds every outcome");
+
+    for (id, status) in expected {
+        let shown = bundle(&claimed, id, status);
+        assert!(!shown.can_send && !shown.is_cancelable);
+        assert_eq!(shown.final_in == Some(5), id != &enacted);
+    }
+
+    // The app's own ASM node has the old states after all.
+    flow.config.write().unwrap().custom_strata_rpc_url = complete_node;
+    assert!(restarted.state.look_up_outcomes(ROLE).await.unwrap());
+    let checked = restarted.refresh(None).await;
+
+    for (id, status) in expected {
+        let shown = bundle(&checked, id, status);
+        assert!(!shown.unverified);
+        assert_eq!(shown.final_in, bundle(&claimed, id, status).final_in);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bitcoind and the coordinator binary"]
+async fn memory_outcomes_from_the_coordinator() {
+    outcomes_from_the_coordinator("").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -627,4 +728,10 @@ async fn postgres_cancel(pool: sqlx::PgPool) {
 #[ignore = "requires bitcoind, the coordinator binary and DATABASE_URL"]
 async fn postgres_offline_then_sign_in(pool: sqlx::PgPool) {
     postgres(pool, offline_then_sign_in).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires bitcoind, the coordinator binary and DATABASE_URL"]
+async fn postgres_outcomes_from_the_coordinator(pool: sqlx::PgPool) {
+    postgres(pool, outcomes_from_the_coordinator).await;
 }

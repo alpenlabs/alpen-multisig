@@ -38,7 +38,7 @@ impl Electrum {
 impl Electrum {
     /// Runs `operation` on the connection, connecting first if needed. A failed operation drops
     /// the connection, so the next call connects again.
-    async fn with_client<T: Send + 'static>(
+    pub(crate) async fn with_client<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&Client) -> Result<T> + Send + 'static,
     ) -> Result<T> {

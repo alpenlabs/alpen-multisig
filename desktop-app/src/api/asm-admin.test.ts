@@ -14,6 +14,8 @@ const bundle: AsmBundle = {
 	actionHex: '0100',
 	title: 'Council rotation',
 	status: 'awaiting_enactment',
+	unverified: false,
+	finalIn: null,
 	signedBy: ['02aa'],
 	threshold: 1,
 	createdAtUnixSeconds: 1,
@@ -83,8 +85,10 @@ Object.assign(globalThis, {
 
 assert.deepEqual(await asmAdmin('asm_admin_overview', scope), { ok: true, data: view })
 assert.deepEqual(args, scope)
-response = { ...view, bundles: [{ ...bundle, status: 'new_status' }] }
-assert.equal((await asmAdmin('asm_admin_overview', scope)).ok, false)
+for (const invalid of [{ status: 'new_status' }, { unverified: undefined }, { finalIn: undefined }]) {
+	response = { ...view, bundles: [{ ...bundle, ...invalid }] }
+	assert.equal((await asmAdmin('asm_admin_overview', scope)).ok, false)
+}
 
 response = sync
 const online = { authority, baseUrl: 'http://localhost:3000' } as const
@@ -92,6 +96,10 @@ assert.deepEqual(await asmAdmin('asm_admin_sync', online), { ok: true, data: syn
 assert.deepEqual(args, online)
 response = view
 assert.equal((await asmAdmin('asm_admin_sync', online)).ok, false)
+
+response = true
+assert.deepEqual(await asmAdmin('asm_admin_look_up_outcomes', { authority }), { ok: true, data: true })
+assert.deepEqual(args, { authority })
 
 for (const invalid of ['-1', '1.1', '1e9', '', '18446744073709551616', Number(maxSequence)]) {
 	response = invalid

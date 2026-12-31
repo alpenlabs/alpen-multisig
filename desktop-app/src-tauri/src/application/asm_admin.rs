@@ -3,6 +3,7 @@
 pub(super) mod child;
 mod local_database;
 pub(super) mod locks;
+mod old_states;
 mod overview;
 mod pairs;
 mod send;
@@ -71,6 +72,7 @@ pub struct AsmAdminState {
     reads: Mutex<()>,
     sync: Mutex<()>,
     delivery: Mutex<()>,
+    lookup: Mutex<()>,
 }
 
 impl AsmAdminState {
@@ -84,6 +86,7 @@ impl AsmAdminState {
             reads: Mutex::default(),
             sync: Mutex::default(),
             delivery: Mutex::default(),
+            lookup: Mutex::default(),
         }
     }
 

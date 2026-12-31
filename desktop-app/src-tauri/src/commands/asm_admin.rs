@@ -29,6 +29,16 @@ pub async fn asm_admin_sync(
 }
 
 #[tauri::command]
+pub async fn asm_admin_look_up_outcomes(
+    app: State<'_, AsmAdminState>,
+    authority: Authority,
+) -> Result<bool, String> {
+    app.look_up_outcomes(authority)
+        .await
+        .inspect_err(|error| tracing::debug!(%error, "outcome lookup failed"))
+}
+
+#[tauri::command]
 pub async fn asm_admin_next_seq_no(
     app: State<'_, AsmAdminState>,
     authority: Authority,

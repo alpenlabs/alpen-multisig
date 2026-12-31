@@ -11,6 +11,7 @@ refuses to start. Recreate that database. Use one Postgres database per network.
 
 The coordinator signs admins in and stores and syncs [ASM bundles](../specs/asm-admin-local-database.md).
 The app checks each bundle and computes its status locally. The coordinator has no ASM send records.
+It also [looks up outcomes](#outcomes-of-past-asm-bundles) of past bundles.
 
 ## Health
 
@@ -26,6 +27,7 @@ The app checks each bundle and computes its status locally. The coordinator has 
 | `ORCHESTRATOR_PROFILE=production` | Prod | Makes `DATABASE_URL` mandatory; without it a missing database silently falls back to memory |
 | `DATABASE_URL` | Prod | Postgres for durable bundles |
 | `STRATA_ADMIN_STATE_RPC_URL` | Yes | ASM runner JSON-RPC. Default `http://127.0.0.1:8080`. `mock://` URLs require a test build or the `dev-mocks` feature. |
+| `PAYOUT_ELECTRUM_URL` | Yes | Electrum server of the same network, for the outcomes of past ASM bundles and for block payouts. Default `tcp://127.0.0.1:50001`. Remote example: `ssl://<electrum-host>:50002`. |
 | `BITCOIN_NETWORK` | Yes | `bitcoin` on mainnet. Default `regtest`. Part of the governance signing message. Signatures made for another network fail verification. |
 | `SERVER_HOST` | Prod | Default `127.0.0.1` (local only); set `0.0.0.0` behind a proxy |
 | `SERVER_PORT` | No | Default `3000` |
@@ -35,6 +37,23 @@ The app checks each bundle and computes its status locally. The coordinator has 
 
 The coordinator ignores `BITCOIN_RPC_URL`, `BITCOIN_RPC_USER`, `BITCOIN_RPC_PASS` and `PROPOSAL_EXPIRY_DAYS`.
 The desktop handles Bitcoin broadcast and the seven-day expiry.
+
+## Outcomes of past ASM bundles
+
+After each new block the coordinator looks up how past bundles ended and saves the outcome with the bundle. An app uses it
+only if its own ASM node gives no outcome. It then shows for example "Enacted, unverified", because the status rests on
+trust in this coordinator. This runs on every coordinator, also without block payouts.
+
+- **Needs.** The ASM node at `STRATA_ADMIN_STATE_RPC_URL` with its old states and the Electrum server at
+  `PAYOUT_ELECTRUM_URL`, both on the same Bitcoin chain. Without the old states or Electrum, sign-in and bundles
+  still work, but no outcome is found. Without the ASM node, sign-in and uploads fail too.
+- **Deleting old ASM states.** Keep them until every past bundle has a final outcome. Afterward the coordinator needs
+  them only for bundles that arrive late. Without `DATABASE_URL` the outcomes are lost on restart and looked up again.
+- **Reorganizations.** The coordinator corrects outcomes until they have 6 confirmations. After a deeper
+  reorganization, clear them and restart: `UPDATE asm_admin_bundles SET outcome = NULL;`
+- **Failures.** The log shows `cannot look up ASM outcomes; trying again` once per cause, and
+  `looking up ASM outcomes works again` afterward. If the message says that Electrum and the ASM have different blocks,
+  then one of the two is behind or on another chain. A short delay after a new block is normal.
 
 ## Desktop signing and broadcast
 

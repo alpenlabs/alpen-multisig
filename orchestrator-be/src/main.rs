@@ -44,8 +44,15 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("DATABASE_URL not set — using in-memory storage (data will not persist)");
         None
     };
+    let database = asm_admin::database::Database::new(pool.clone());
+    tokio::spawn(asm_admin::outcomes::run(
+        config.strata_admin_state_rpc_url.clone(),
+        config.payout_electrum_url.clone(),
+        database.clone(),
+        config.bitcoin_network,
+    ));
     let state = state::AppState::new(
-        asm_admin::database::Database::new(pool.clone()),
+        database,
         config.strata_admin_state_rpc_url.clone(),
         config.auth_challenge_ttl_ms,
         config.auth_session_ttl_ms,

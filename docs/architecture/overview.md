@@ -77,11 +77,14 @@ Each ASM role has its own signer set, threshold and sequence number. The Strata 
 
 For [ASM admin bundles](../specs/asm-admin-local-database.md), the coordinator provides role-scoped
 sign-in, storage and sync. It reads the ASM for signer lists. Only the ASM decides protocol validity.
+It also looks up how past bundles ended, with its own ASM node and Electrum.
 
 - `GET /api/v1/health` and `GET /api/v1/ready` respond without checking dependencies.
 - `POST /api/v1/auth/challenge`, `/verify` and `/logout` under the same auth prefix manage bearer sessions.
 - `GET /api/v1/asm-admin/bundles` lists the session role's bundles. `POST` checks and merges one bundle.
-- `asm-admin-core` supplies file and signature checks to both parties. The app alone uses the status rules.
+- `GET /api/v1/asm-admin/outcomes` returns how the session role's past bundles ended. The app shows it only if its own
+  ASM node gives no outcome, and marks the status "unverified".
+- `asm-admin-core` supplies file and signature checks to both parties. The coordinator uses the status rules only to look up outcomes.
 - [Payout admin](../specs/payout-admin-local-database.md) has separate routes and storage.
 
 ### 2. Desktop App (`desktop-app`)
@@ -159,8 +162,8 @@ Wallet Connect → Address Select → Authority Select → Dashboard
 
 Workspace member crate, using the root `rust-toolchain.toml` (nightly).
 
-**`e2e_asm_admin`** — Three ASM flows with two apps, a regtest node and an ASM worker: propose to Enacted,
-cancel, and offline exchange. Each runs with the coordinator in memory and on Postgres. See the
+**`e2e_asm_admin`** — Four ASM flows with two apps, a regtest node and an ASM worker: propose to Enacted,
+cancel, offline exchange and outcomes from the coordinator. Each runs with the coordinator in memory and on Postgres. See the
 [test README](../../e2e-tests/README.md).
 
 ## Protocol Integration Points

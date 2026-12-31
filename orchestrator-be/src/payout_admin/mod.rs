@@ -9,7 +9,7 @@
 //! false-claim report and does not show Pending or Past. The apps read those facts from Bitcoin
 //! themselves.
 mod auth;
-mod blockchain;
+pub(crate) mod blockchain;
 mod database;
 mod handlers;
 #[cfg(test)]

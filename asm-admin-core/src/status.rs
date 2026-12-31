@@ -1,6 +1,6 @@
 //! Keep one Observation per held bundle, in memory only.
 use bitcoin::{hashes::sha256, Network};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use strata_asm_admin_types::Role;
 use strata_asm_txs_admin::actions::MultisigAction;
 
@@ -10,7 +10,7 @@ use crate::{
     visibility::{change, Change},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Pending,
@@ -27,7 +27,33 @@ use Status::*;
 
 impl Status {
     fn is_over(self) -> bool {
-        matches!(self, Enacted | Canceled | Superseded | OutcomeUnknown)
+        self.is_outcome() || self == OutcomeUnknown
+    }
+
+    pub fn is_outcome(self) -> bool {
+        matches!(self, Enacted | Canceled | Superseded)
+    }
+}
+
+/// An outcome with this many confirmations is final. The block of the outcome is the first one.
+pub const FINAL_CONFIRMATIONS: u32 = 6;
+
+/// Enacted, Canceled or Superseded, and the height of the block that decided it. If the outcome is
+/// final, then the block can be an earlier one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Outcome {
+    pub status: Status,
+    pub height: u32,
+    /// A lookup saw the outcome with enough confirmations, so nobody looks it up again. The height
+    /// alone does not show this: a reorganization can come together with the last confirmations.
+    pub is_final: bool,
+}
+
+impl Outcome {
+    /// How many more blocks give the outcome enough confirmations.
+    pub fn final_in(self, newest_height: u32) -> u32 {
+        (FINAL_CONFIRMATIONS - 1).saturating_sub(newest_height.saturating_sub(self.height))
     }
 }
 
@@ -47,6 +73,9 @@ pub struct Observation {
     update: Option<ObservedUpdate>,
     visible: bool,
     target_activation: Option<u32>,
+    /// The first height at which the bundle was seen as over.
+    over_since: Option<u32>,
+    is_final: bool,
 }
 
 impl Observation {
@@ -58,7 +87,35 @@ impl Observation {
         self.update
     }
 
-    fn outcome(&self, bundle: &Bundle, state: &AsmState) -> Result<Status, StateError> {
+    pub fn is_over(&self) -> bool {
+        self.status.is_over()
+    }
+
+    pub fn outcome(&self) -> Option<Outcome> {
+        let status = Some(self.status).filter(|status| status.is_outcome())?;
+
+        Some(Outcome {
+            status,
+            height: self.over_since?,
+            is_final: self.is_final,
+        })
+    }
+
+    /// Whether old states can still change what this shows about a bundle that is over.
+    pub fn needs_lookup(&self) -> bool {
+        self.is_over() && !self.is_final
+    }
+
+    /// Only for the result of a lookup, which follows a single chain.
+    pub(crate) fn looked_up(mut self) -> Self {
+        self.is_final = self
+            .outcome()
+            .is_some_and(|outcome| outcome.final_in(self.height) == 0);
+
+        self
+    }
+
+    fn status_after(&self, bundle: &Bundle, state: &AsmState) -> Result<Status, StateError> {
         if self.status.is_over() {
             return Ok(self.status);
         }
@@ -123,7 +180,7 @@ pub fn observe(
     } else if queued.is_some() {
         AwaitingEnactment
     } else if let Some(seen) = previous {
-        seen.outcome(bundle, state)?
+        seen.status_after(bundle, state)?
     } else {
         OutcomeUnknown
     };
@@ -138,6 +195,11 @@ pub fn observe(
             })
             .or(remembered)
     };
+    let over_since = status.is_over().then(|| {
+        previous
+            .and_then(|seen| seen.over_since)
+            .unwrap_or(state.height)
+    });
     let target_activation = match bundle.action() {
         MultisigAction::Cancel(cancel) => state
             .queued_target(cancel)
@@ -155,6 +217,8 @@ pub fn observe(
         update,
         visible,
         target_activation,
+        over_since,
+        is_final: status.is_over() && previous.is_some_and(|seen| seen.is_final),
     })
 }
 

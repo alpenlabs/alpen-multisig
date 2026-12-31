@@ -4,7 +4,10 @@ use crate::application::orchestrator_client::{
     CompleteOrchestratorAuthRequest, OrchestratorAuthChallenge, OrchestratorAuthSession,
     OrchestratorClient, OrchestratorError, StartOrchestratorAuthRequest,
 };
-use asm_admin_core::{bundle::BundleFile, wire::BUNDLES};
+use asm_admin_core::{
+    bundle::BundleFile,
+    wire::{OutcomesResponse, BUNDLES, OUTCOMES},
+};
 use serde_json::value::RawValue;
 
 pub struct HttpOrchestratorClient {
@@ -123,6 +126,15 @@ impl OrchestratorClient for HttpOrchestratorClient {
             )?,
         )
         .await
+    }
+
+    async fn outcomes(&self) -> Result<OutcomesResponse, OrchestratorError> {
+        let request = self.client.get(format!("{}{OUTCOMES}", self.origin));
+
+        match self.send_and_parse(self.with_auth_headers(request)?).await {
+            Err(OrchestratorError::Backend { status: 404, .. }) => Ok(OutcomesResponse::new()),
+            answer => answer,
+        }
     }
 }
 

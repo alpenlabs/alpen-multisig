@@ -71,7 +71,7 @@ console.log('ApprovalsList: single implementation shared by both screens OK')
 // proposal stays `pending` until the desktop's PATCH to `approved` lands, and the dashboard already calls
 // that state "Quorum reached", so the list must agree with it.
 assert.ok(
-	detailSource.includes("isPending={displayStatus === 'pending' && !hasQuorum}"),
+	detailSource.includes("isPending={proposal.status === 'pending' && !hasQuorum}"),
 	'the proposal screen must key the label off the proposal status and quorum (#540)',
 )
 assert.ok(

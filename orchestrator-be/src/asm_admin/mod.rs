@@ -1,10 +1,13 @@
 pub(crate) mod database;
+pub(crate) mod outcomes;
+#[cfg(test)]
+mod tests;
 
 use std::time::SystemTime;
 
 use asm_admin_core::{
     bundle::{check_incoming, BundleError},
-    wire::{ListResponse, UploadRequest, UploadResponse},
+    wire::{ListResponse, OutcomesResponse, UploadRequest, UploadResponse},
 };
 use axum::{
     extract::{rejection::StringRejection, State},
@@ -26,6 +29,15 @@ pub(crate) async fn list(
     let role = authority_to_role(session.authority).map_err(|_| AppError::NotFound)?;
 
     Ok(Json(state.database.list(role).await?))
+}
+
+pub(crate) async fn outcomes(
+    session: AuthenticatedSession,
+    State(state): State<AppState>,
+) -> Result<Json<OutcomesResponse>> {
+    let role = authority_to_role(session.authority).map_err(|_| AppError::NotFound)?;
+
+    Ok(Json(state.database.outcomes(role).await?))
 }
 
 pub(crate) async fn receive(

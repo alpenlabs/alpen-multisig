@@ -26,10 +26,10 @@ paths:
 1. If a bundle is imported or uploaded, then check the exact fields including `sentReveals`, type, version and receiver network.
 2. If the network, number and action bytes match, then merge by signer and keep the later creation time.
 3. If a signature is admitted, then it verifies for the message and key and the key is a current signer of the action's role.
-4. If the app reports a status, then derive it locally from the bundle, one ASM state, the clock and this run's observations.
-5. If the outcome is Enacted, Canceled or Superseded, then observe the transition at most one block apart or see the update leave early.
+4. If the app reports a status, then derive it locally from the bundle, one ASM state, the clock and this run's observations, which can include old ASM states. An "unverified" outcome is the only exception.
+5. If the outcome is Enacted, Canceled or Superseded, then have two ASM states at most one block apart around the change or a state in which the update left early. If the outcome is "unverified", then the coordinator had them.
 6. If the app exports a bundle, then include exactly the bundle fields.
-7. If data comes from the coordinator, then store only independently checked and merged bundles.
+7. If data comes from the coordinator, then store only independently checked and merged bundles and, apart from them, "unverified" outcomes.
 8. If the app holds a bundle for the signed-in role and network, then queue it for upload until covered or finally refused.
 9. If uploads overlap, then keep the admitted signers of both under one lock.
 10. If an upload is valid for the session, then accept it regardless of order.
@@ -44,6 +44,15 @@ paths:
 19. If a bundle is loaded, then refuse ordinary fee bumps for all three transactions. If raising, then replace only the child and add only confirmed inputs. If replacing a child, then pay at least the old fee plus 1 sat/vB of the replacement and strictly increase the child's own fee rate.
 20. If the commit is refused, then stop and preserve the refusal across failed checks. If fee policy rejects the reveal and a child is available, then package only the reveal and child.
 21. If the app treats a stored reveal as a wallet send, then its first input spends output zero of a commit funded by this wallet, its control block and inscription script match that output's Taproot address, and its Schnorr signature verifies (`own_commit`).
+22. If a status is shown without "unverified", then every ASM state behind it came from the app's own ASM node.
+23. If an outcome comes from the coordinator, then every screen that shows it says "unverified" (`Held::shown`, `proposalStatusStyle`).
+24. If the app's own ASM node gives an outcome, then the app shows it and not the coordinator's.
+25. If the newest ASM state says that a number is unused or an update is queued, then no old state changes that.
+26. If a status is "unverified", then it enables no action. Sending, canceling, the next number and uploads ignore the coordinator's outcomes.
+27. If Electrum and the ASM have different blocks at the newest ASM height, then a lookup has no results.
+28. If a call for an old state fails, then try again later. A failed call is not the same as a deleted state.
+29. If a lookup is slow or hangs, then local work and the bundle list do not wait for it.
+30. If an outcome is final, then a lookup saw it with 6 confirmations. If it is not, then look it up again after each new block (`Observation::looked_up`, `Observation::needs_lookup`).
 
 ## Payout admin local database
 

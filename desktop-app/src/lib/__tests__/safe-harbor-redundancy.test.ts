@@ -10,6 +10,7 @@ function proposal(overrides: Partial<HarborActivationCandidate> = {}): HarborAct
 		bundleId: 'a',
 		actionType: 'defcon_1',
 		status: 'enacted',
+		unverified: false,
 		activationHeight: 100,
 		seqNo: '1',
 		...overrides,
@@ -46,6 +47,19 @@ function proposal(overrides: Partial<HarborActivationCandidate> = {}): HarborAct
 	assert.ok(!redundant.has('a'), 'the earliest activation height is the one that turned the harbor on')
 	assert.ok(!redundant.has('b'), 'a proposal that never enacted changed nothing to report')
 }
+
+// ── An outcome from the coordinator decides nothing here ────────────────────────────────────
+assert.deepEqual(
+	[
+		...changedNothingActionIds([
+			proposal({ bundleId: 'claimed', seqNo: '1', activationHeight: 90, unverified: true }),
+			proposal({ bundleId: 'first', seqNo: '2', activationHeight: 100 }),
+			proposal({ bundleId: 'second', seqNo: '3', activationHeight: 110 }),
+			proposal({ bundleId: 'late claim', seqNo: '4', activationHeight: 120, unverified: true }),
+		]),
+	],
+	['second'],
+)
 
 // ── Another action type shares no state with the safe harbor ───────────────
 // Heights are non-null on purpose: with nulls this would pass for the wrong reason.
@@ -113,16 +127,17 @@ assert.equal(changedNothingActionIds([proposal({ bundleId: 'solo', seqNo: '7' })
 // The action type is the tripwire: a superseded Defcon really did lose its sequence number to
 // something else, and telling its signer the harbor froze a destination would be nonsense.
 
-const rotation = { actionType: 'safe_harbor_address_update', status: 'superseded' } as const
+const rotation = { actionType: 'safe_harbor_address_update', status: 'superseded', unverified: false } as const
 assert.equal(harborFrozeDestination(rotation, true), true)
+assert.equal(harborFrozeDestination({ ...rotation, unverified: true }, true), false, 'the coordinator is no proof')
 assert.equal(harborFrozeDestination(rotation, false), false, 'with the harbor down it lost a race')
 assert.equal(
-	harborFrozeDestination({ actionType: 'defcon_1', status: 'superseded' }, true),
+	harborFrozeDestination({ ...rotation, actionType: 'defcon_1' }, true),
 	false,
 	'a Defcon is applied whatever the harbor is doing',
 )
 assert.equal(
-	harborFrozeDestination({ actionType: 'safe_harbor_address_update', status: 'enacted' }, true),
+	harborFrozeDestination({ ...rotation, status: 'enacted' }, true),
 	false,
 	'an enacted rotation installed its destination — the harbor cannot have been up',
 )

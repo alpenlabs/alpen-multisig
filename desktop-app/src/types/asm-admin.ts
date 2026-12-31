@@ -63,6 +63,10 @@ export type AsmBundle = {
 	actionType: AsmActionType
 	title: string
 	status: AsmStatus
+	/** The outcome comes from the coordinator. Show the status only with `proposalStatusStyle`, which says so. */
+	unverified: boolean
+	/** How many more blocks make the outcome final. Null if it is final or there is no outcome. */
+	finalIn: number | null
 	signedBy: string[]
 	threshold: number
 	createdAtUnixSeconds: number
@@ -144,6 +148,8 @@ type Command<Input, Output> = { input: Input; output: Output; error: string }
 export type AsmAdminCommands = {
 	asm_admin_overview: Command<Scope, AsmOverview>
 	asm_admin_sync: Command<Scope & { baseUrl: string }, AsmSync>
+	/** Look up outcomes in old states of the app's own ASM node. Returns whether an outcome changed. */
+	asm_admin_look_up_outcomes: Command<Scope, boolean>
 	asm_admin_next_seq_no: Command<Scope, AsmSequenceNumber>
 	asm_admin_create: Command<SignedAction, string>
 	asm_admin_sign: Command<SelectedBundle & Signature, string>

@@ -13,8 +13,18 @@
 ## Trust boundaries
 
 For [ASM bundles](../specs/asm-admin-local-database.md), the app trusts its ASM node for signer lists and state.
-The coordinator is untrusted. It computes no status and can withhold or lose bundles. The app checks every
+The coordinator is untrusted. It can withhold or lose bundles. The app checks every
 incoming file and computes the status of each bundle locally. The unsigned timestamp can extend expiry.
+
+If the app's own ASM node gives no outcome for a past bundle, then the app shows the outcome that the coordinator
+found and marks it "unverified". Such a status rests on trust in the coordinator.
+
+- **What a dishonest coordinator can show:** a false Enacted, Canceled or Superseded for a bundle whose sequence
+  number is used, always marked "unverified". It can also give no outcome, so that the bundle keeps Outcome unknown.
+- **What it cannot do:** show an outcome without the mark, replace an outcome of the app's own ASM node, change a
+  status that the newest ASM state decides, or enable signing, sending, canceling or another sequence number.
+- **What signers should do:** before they rely on an "unverified" outcome, check the current values in the ASM or
+  ask an admin whose app shows the outcome without the mark.
 
 The configured ASM endpoint is trusted for the N/N key history used to verify false-claim reports.
 Each signer checks a version 2 report against their own Electrum server during review and again before signing.
