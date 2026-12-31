@@ -47,7 +47,7 @@ const cancel: AsmBundle = {
 	actionHex: '0001',
 	title: 'Cancel',
 	status: 'pending',
-	target: { updateId: 0, actionHex: bundle.actionHex, queued: true },
+	target: { title: bundle.title, updateId: 0, actionHex: bundle.actionHex, queued: true },
 	updateIdInQueue: null,
 	activationHeight: null,
 	cancelBundleId: null,

@@ -6,7 +6,7 @@ import { asmAdmin } from '@/api/asm-admin'
 import { computeSighash } from '@/api/signing'
 import { assertWalletPubkeyBinding } from '@/domain/sign-proposal/wallet-binding'
 import { deriveProposalActions } from '@/domain/proposal-detail/model/derive-proposal-actions'
-import { EmbeddedTarget } from '@/domain/cancel-proposal/components/cancel-target-summary'
+import { UpdateDetails } from '@/domain/cancel-proposal/components/cancel-target-summary'
 import { ShieldAccentIcon } from '@/assets/icons'
 import { authorityDisplayName, authorityLabelForRole } from '@/lib/authority-label'
 import { deviceCopy } from '@/lib/device-copy'
@@ -138,7 +138,8 @@ export function CancelProposalSignScreen() {
 	}
 
 	if (wallet === null) return <Navigate to="/" replace />
-	if (!actionId || (overview && !cancel && !update?.isCancelable)) return <Navigate to="/proposals" replace />
+	if (!actionId || (overview && !isSigning && !cancel && !update?.isCancelable))
+		return <Navigate to="/proposals" replace />
 
 	const flowTitle = flow === 'initiate' ? 'Initiate cancel' : 'Sign cancel'
 	const flowSubtitle =
@@ -214,19 +215,16 @@ export function CancelProposalSignScreen() {
 					<div className="mt-5 space-y-4">
 						{/* Target proposal context */}
 						<div className="rounded-xl border border-[#e5e7eb] bg-white px-6 py-5 shadow-sm">
-							<p className="m-0 text-mono-sm font-semibold uppercase tracking-wider text-[#9ca3af]">Target proposal</p>
+							<p className="m-0 text-mono-sm font-semibold uppercase tracking-wider text-[#9ca3af]">Update to cancel</p>
 							<p className="m-0 mt-1 text-body-sm font-medium text-[#111827]">
-								{proposal
-									? 'Proposal #' + proposal.seqNo
-									: (unknown?.title ?? 'Queue update ID ' + cancel?.target?.updateId)}{' '}
-								· {authorityDisplayName(authority)}
+								{proposal ? 'Proposal #' + proposal.seqNo : embedded?.title} · {authorityDisplayName(authority)}
 							</p>
 							<p className="m-0 mt-0.5 text-label text-[#6b7280]">
 								This cancel action will remove the queued update from the activation queue.
 							</p>
+							{!proposal && embedded && <UpdateDetails {...embedded} />}
 						</div>
 
-						{!proposal && embedded && <EmbeddedTarget {...embedded} />}
 						{/* What the device will render for this signature. Shown only while there is something
 						    to sign, and next to the button, because the comparison happens with the device
 						    already prompting. The hint carries its own card, so it needs no wrapper. */}

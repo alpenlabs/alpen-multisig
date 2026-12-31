@@ -63,6 +63,7 @@ pub struct BundleView {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Target {
+    pub title: &'static str,
     pub update_id: u32,
     pub action_hex: String,
     pub queued: bool,
@@ -132,6 +133,7 @@ impl LocalDatabase {
                 }
                 MultisigAction::Cancel(cancel) => {
                     let target = Target {
+                        title: describe(cancel.update()).1,
                         update_id: *cancel.target_id(),
                         action_hex: update_hex(cancel.update()),
                         queued: read.state.queued_target(cancel).is_some(),

@@ -50,7 +50,7 @@ const cancel: AsmBundle = {
 	updateIdInQueue: null,
 	isCancelable: false,
 	cancelBundleId: null,
-	target: { updateId: update.updateId, actionHex: update.actionHex, queued: true },
+	target: { title: update.title, updateId: update.updateId, actionHex: update.actionHex, queued: true },
 	canSend: false,
 	ownSends: [],
 }
@@ -107,4 +107,5 @@ assert.match(initiate, /Defcon 3/)
 const approve = render('/proposals/cancel-bundle/cancel/sign', [cancel], linked)
 assert.match(approve, /Sign cancel/)
 assert.match(approve, /Defcon 3/)
-assert.doesNotMatch(approve, /Proposal #/)
+assert.doesNotMatch(approve, /Proposal #|Queue update ID/)
+assert.doesNotMatch(initiate, /Queue update ID|#7/)

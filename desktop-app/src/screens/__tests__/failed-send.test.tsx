@@ -50,7 +50,7 @@ for (const cancel of [false, true]) {
 		updateIdInQueue: null,
 		isCancelable: false,
 		cancelBundleId: null,
-		target: cancel ? { updateId: 1, actionHex: '010a', queued: true } : null,
+		target: cancel ? { title: 'Defcon 3', updateId: 1, actionHex: '010a', queued: true } : null,
 		canSend: false,
 		ownSends: [
 			{

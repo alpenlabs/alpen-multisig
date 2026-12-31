@@ -73,7 +73,9 @@ const overview: z.ZodType<AsmOverview> = z.object({
 			updateIdInQueue: z.number().nullable(),
 			isCancelable: z.boolean(),
 			cancelBundleId: z.string().nullable(),
-			target: z.object({ updateId: z.number(), actionHex: z.string(), queued: z.boolean() }).nullable(),
+			target: z
+				.object({ title: z.string(), updateId: z.number(), actionHex: z.string(), queued: z.boolean() })
+				.nullable(),
 			canSend: z.boolean(),
 			sendUnavailable: z.string().optional(),
 			ownSends: z.array(ownSend),

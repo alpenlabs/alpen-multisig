@@ -75,7 +75,7 @@ export type AsmBundle = {
 	/** Rust selects the matching cancel to display, including after activation. */
 	cancelBundleId: string | null
 	/** Only a cancel has a target. It can arrive without the original bundle. */
-	target: { updateId: number; actionHex: string; queued: boolean } | null
+	target: (CancelTarget & { title: string; queued: boolean }) | null
 	canSend: boolean
 	sendUnavailable?: string
 	ownSends: AsmOwnSend[]
