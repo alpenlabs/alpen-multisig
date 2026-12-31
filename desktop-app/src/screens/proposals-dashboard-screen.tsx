@@ -84,6 +84,13 @@ export function ProposalsDashboardScreen() {
 					) : null
 				}
 				signerPubkey={signerPubkey}
+				unknownUpdates={(overview?.unknownUpdates ?? []).map((update) => ({
+					...update,
+					cancelProposal: proposals.find((proposal) => proposal.bundleId === update.cancelBundleId) ?? null,
+				}))}
+				onCancelUpdate={({ updateId, actionHex }) =>
+					navigate('/proposals/queued/cancel', { state: { updateId, actionHex } })
+				}
 				quorumReached={quorumReached}
 				pending={pending}
 				executedOrCanceled={executedOrCanceled}

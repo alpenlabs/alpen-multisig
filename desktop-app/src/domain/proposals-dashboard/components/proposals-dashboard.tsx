@@ -2,6 +2,8 @@ import { ProposalBundleActions } from '@/domain/proposal-detail/components/propo
 import { useState, type ReactNode } from 'react'
 import { Paginator } from '@/components/paginator'
 import { PendingExpiryCountdown } from '@/components/pending-expiry-countdown'
+import type { AsmBundle, UnknownUpdate } from '@/types/asm-admin'
+import { UpdateDetails } from '@/domain/cancel-proposal/components/cancel-target-summary'
 import type { Proposal } from '@/hooks/use-asm'
 import {
 	AlertTriangleIcon,
@@ -29,7 +31,12 @@ const PAGE_SIZE = 10
 
 type Tab = 'pending' | 'past'
 
-type Props = {
+type Queued = {
+	unknownUpdates: (UnknownUpdate & { cancelProposal: AsmBundle | null })[]
+	onCancelUpdate: (update: UnknownUpdate) => void
+}
+
+type Props = Queued & {
 	authorityLabel: string
 	/** Rendered above the header, inside the same column. Nothing is reserved when it is absent. */
 	notice?: ReactNode
@@ -56,6 +63,8 @@ type Props = {
 }
 
 export function ProposalsDashboard({
+	unknownUpdates,
+	onCancelUpdate,
 	authorityLabel,
 	notice,
 	errorNotice,
@@ -78,7 +87,7 @@ export function ProposalsDashboard({
 	const [activeTab, setActiveTab] = useState<Tab>('pending')
 	const [pastPage, setPastPage] = useState(1)
 
-	const activeProposals = [...quorumReached, ...pending]
+	const activeCount = quorumReached.length + pending.length + unknownUpdates.length
 	const pastProposals = [...executedOrCanceled, ...expiredOrSkipped]
 	// Over every past proposal, never the current page: which proposal activated the harbor is a
 	// fact about the whole history.
@@ -154,14 +163,14 @@ export function ProposalsDashboard({
 								onClick={() => handleTabChange(tab)}
 							>
 								{tab === 'pending' ? 'In progress' : 'Past'}
-								{tab === 'pending' && activeProposals.length > 0 && (
+								{tab === 'pending' && 0 < activeCount && (
 									<span
 										className={[
 											'ml-1.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold',
 											activeTab === 'pending' ? 'bg-[#0a0a0a] text-white' : 'bg-[#e5e7eb] text-[#6b7280]',
 										].join(' ')}
 									>
-										{activeProposals.length}
+										{activeCount}
 									</span>
 								)}
 								{tab === 'past' && pastProposals.length > 0 && (
@@ -181,6 +190,8 @@ export function ProposalsDashboard({
 					{/* Tab content */}
 					{activeTab === 'pending' ? (
 						<PendingTab
+							unknownUpdates={unknownUpdates}
+							onCancelUpdate={onCancelUpdate}
 							quorumReached={quorumReached}
 							pending={pending}
 							signerPubkey={signerPubkey}
@@ -213,7 +224,23 @@ export function ProposalsDashboard({
 	)
 }
 
+function CancelSignatures({ cancel }: { cancel: AsmBundle }) {
+	return (
+		<div className="mt-3 flex items-center gap-2 rounded-lg border border-accent-border bg-highlight-surface px-3 py-2">
+			<AlertTriangleIcon width={13} height={13} className="shrink-0 text-emphasis-soft" />
+			<p className="m-0 flex-1 text-label text-[#6b7280]">
+				<span className="font-semibold text-emphasis-soft">
+					{cancel.signedBy.length} of {cancel.threshold}
+				</span>{' '}
+				cancellation signature{cancel.signedBy.length === 1 ? '' : 's'} collected
+			</p>
+		</div>
+	)
+}
+
 function PendingTab({
+	unknownUpdates,
+	onCancelUpdate,
 	quorumReached,
 	pending,
 	signerPubkey,
@@ -222,7 +249,7 @@ function PendingTab({
 	onBroadcastProposal,
 	onViewProposal,
 	onCancelProposal,
-}: {
+}: Queued & {
 	quorumReached: Proposal[]
 	pending: Proposal[]
 	signerPubkey: string | null
@@ -232,7 +259,7 @@ function PendingTab({
 	onViewProposal: (actionId: string) => void
 	onCancelProposal: (actionId: string) => void
 }) {
-	if (quorumReached.length === 0 && pending.length === 0) {
+	if (unknownUpdates.length === 0 && quorumReached.length === 0 && pending.length === 0) {
 		return (
 			<div className="rounded-xl border border-[#e5e7eb] bg-white px-6 py-10 text-center">
 				<div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-[#e5e7eb] bg-bg-base">
@@ -248,6 +275,51 @@ function PendingTab({
 
 	return (
 		<div className="flex flex-col gap-7">
+			{unknownUpdates.map((update) => {
+				const cancel = update.cancelProposal
+
+				function handleCancel() {
+					if (cancel && !update.isCancelable) {
+						onViewProposal(cancel.bundleId)
+						return
+					}
+
+					onCancelUpdate(update)
+				}
+
+				return (
+					<div
+						key={update.updateId + ':' + update.actionHex}
+						data-testid="e2e-unknown-update-card"
+						className="rounded-xl border border-[#e5e7eb] bg-white p-5"
+					>
+						<div className="flex items-start justify-between gap-3">
+							<div>
+								<p className="m-0 font-display text-heading text-[#121212]">{update.title}</p>
+								<p className="m-0 mt-1 text-body-sm text-[#6b7280]">Not shared with this app</p>
+							</div>
+							<StatusBadge status="awaiting_enactment" />
+						</div>
+						<UpdateDetails actionHex={update.actionHex} details={update.details} />
+						{cancel && (
+							<button type="button" className="w-full text-left" onClick={() => onViewProposal(cancel.bundleId)}>
+								<CancelSignatures cancel={cancel} />
+							</button>
+						)}
+						<div className="mt-4 flex items-center justify-between gap-3 border-t border-[#eceff3] pt-3">
+							<ActivationCountdown activationHeight={update.activationHeight} currentHeight={currentBlockHeight} />
+							<button
+								type="button"
+								data-testid="e2e-unknown-update-cancel"
+								className="shrink-0 rounded-xl border border-danger bg-white px-3 py-1.5 text-body-sm font-medium text-danger transition hover:bg-danger-surface"
+								onClick={handleCancel}
+							>
+								{update.isCancelable ? 'Cancel' : 'View cancel'}
+							</button>
+						</div>
+					</div>
+				)
+			})}
 			{pending.length > 0 && (
 				<ProposalGroup
 					title="Pending"
@@ -518,17 +590,7 @@ function ProposalCard({
 					/>
 				</div>
 
-				{proposal.cancelProposal !== null && (
-					<div className="mt-3 flex items-center gap-2 rounded-lg border border-accent-border bg-highlight-surface px-3 py-2">
-						<AlertTriangleIcon width={13} height={13} className="shrink-0 text-emphasis-soft" />
-						<p className="m-0 flex-1 text-label text-[#6b7280]">
-							<span className="font-semibold text-emphasis-soft">
-								{proposal.cancelProposal.signedBy.length} of {proposal.cancelProposal.threshold}
-							</span>{' '}
-							cancellation signature{proposal.cancelProposal.signedBy.length === 1 ? '' : 's'} collected
-						</p>
-					</div>
-				)}
+				{proposal.cancelProposal && <CancelSignatures cancel={proposal.cancelProposal} />}
 
 				{(proposal.status === 'pending' || proposal.status === 'approved') && (
 					<div className="mt-1.5">

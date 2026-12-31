@@ -98,7 +98,19 @@ export type AsmSyncError = {
 	message: string
 }
 
+export type CancelTarget = { updateId: number; actionHex: string }
+
+export type UnknownUpdate = CancelTarget & {
+	title: string
+	actionType: Exclude<AsmActionType, 'cancel'>
+	details?: string
+	activationHeight: number
+	cancelBundleId: string | null
+	isCancelable: boolean
+}
+
 export type AsmOverview = {
+	unknownUpdates: UnknownUpdate[]
 	asmHeight: number
 	/** Admin IDs in ASM order. signedBy contains compressed public keys. */
 	signers: string[]
@@ -149,9 +161,9 @@ export type AsmAdminCommands = {
 	asm_admin_sign: Command<SelectedBundle & Signature, string>
 	asm_admin_import_bundle: Command<Scope & { text: string }, { bundleId: string; leftOut: AsmLeftOut[] }>
 	asm_admin_export_bundle: Command<SelectedBundle, string>
-	/** Prepare and create by target ID. View, sign and send by the cancel's own ID. */
-	asm_admin_prepare_cancel: Command<SelectedBundle, { seqNo: AsmSequenceNumber; actionHex: string }>
-	asm_admin_cancel: Command<SignedAction & { targetBundleId: string }, string>
+	/** Prepare and create by queue ID and action. View, sign and send by the cancel's own ID. */
+	asm_admin_prepare_cancel: Command<Scope & { target: CancelTarget }, { seqNo: AsmSequenceNumber; actionHex: string }>
+	asm_admin_cancel: Command<SignedAction & { target: CancelTarget }, string>
 	asm_admin_prepare_send: Command<SelectedBundle & { feeRateSatPerKvb: number }, AsmSendPreview>
 	asm_admin_send: Command<Scope & { preview: AsmSendPreview; baseUrl: string | null }, AsmOwnSend>
 	asm_admin_prepare_raise_fee: Command<

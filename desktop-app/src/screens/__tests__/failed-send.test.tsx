@@ -69,7 +69,7 @@ for (const cancel of [false, true]) {
 		],
 	}
 	function render(bundle: AsmBundle) {
-		const overview = { asmHeight: 1, signers: [], bundles: [bundle], syncError: null, refused: [] }
+		const overview = { unknownUpdates: [], asmHeight: 1, signers: [], bundles: [bundle], syncError: null, refused: [] }
 		const view = {
 			authority: bundle.authority,
 			signerPubkey: null,

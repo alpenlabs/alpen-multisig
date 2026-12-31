@@ -53,6 +53,7 @@ const cancel: AsmBundle = {
 	cancelBundleId: null,
 }
 const view: AsmOverview = {
+	unknownUpdates: [],
 	asmHeight: 123,
 	signers: ['admin'],
 	bundles: [bundle, cancel],

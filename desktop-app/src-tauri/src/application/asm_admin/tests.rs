@@ -20,7 +20,10 @@ use strata_asm_common::{AnchorState, AsmSpec};
 use strata_asm_params::AsmParams;
 use strata_asm_proto_administration::QueuedUpdate;
 use strata_asm_spec::StrataAsmSpec;
-use strata_asm_txs_admin::actions::{updates::Defcon3Update, UpdateAction};
+use strata_asm_txs_admin::actions::{
+    updates::{Defcon1Update, Defcon3Update, SequencerUpdate},
+    UpdateAction,
+};
 
 use tokio::time::timeout;
 
@@ -276,6 +279,84 @@ fn an_expired_bundle_cannot_be_signed() {
 }
 
 #[test]
+fn unknown_updates_are_scoped_to_the_role_and_followed_by_id() {
+    let mut facts = AsmState::from_anchor(&genesis()).unwrap();
+    facts.authorities.get_mut(&ROLE).unwrap().last_seqno = 1;
+    let action = UpdateAction::Defcon3(Defcon3Update);
+    facts.queue = vec![
+        QueuedUpdate::new(7, action.clone(), 110),
+        QueuedUpdate::new(8, action, 111),
+        QueuedUpdate::new(
+            9,
+            UpdateAction::Sequencer(SequencerUpdate::new([1; 32].into())),
+            112,
+        ),
+    ];
+    let read = refresh(&facts, 1);
+    let mut database = LocalDatabase::default();
+    let view = database.overview(&read, COUNCIL);
+    let [first, second] = view.unknown_updates.as_slice() else {
+        panic!("{view:?}");
+    };
+    assert_eq!((first.update_id, second.update_id), (7, 8));
+    assert_eq!(first.title, "Defcon 3");
+    assert_eq!(first.action_hex, ACTION);
+    assert_eq!(first.activation_height, 110);
+    assert!(first.is_cancelable);
+
+    database.import(&read, &file(1, &[1]).to_json()).unwrap();
+    let view = database.overview(&read, COUNCIL);
+    assert_eq!(view.bundles[0].update_id_in_queue, Some(7));
+    assert_eq!(view.unknown_updates.len(), 1);
+    assert_eq!(view.unknown_updates[0].update_id, 8);
+}
+
+#[test]
+fn unknown_cancel_checks_the_displayed_action_and_refuses_a_second_cancel() {
+    let mut facts = AsmState::from_anchor(&genesis()).unwrap();
+    facts.queue.push(QueuedUpdate::new(
+        7,
+        UpdateAction::Defcon3(Defcon3Update),
+        110,
+    ));
+    let mut database = LocalDatabase::default();
+    let read = refresh(&facts, 1);
+    let target = CancelTarget {
+        update_id: 7,
+        action_hex: ACTION.into(),
+    };
+    let action = database.prepare_cancel(&read, &target).unwrap().action_hex;
+    let create = |database: &mut LocalDatabase, read: &Refresh<'_>, number| {
+        database.create(
+            read,
+            Some(&target),
+            number,
+            action.clone(),
+            signature(1, number, &action),
+        )
+    };
+    let mut changed = facts.clone();
+    changed.queue[0] = QueuedUpdate::new(7, UpdateAction::Defcon1(Defcon1Update), 110);
+    let after = refresh(&changed, 1);
+    assert!(database.prepare_cancel(&after, &target).is_err());
+    assert!(create(&mut database, &after, 1).is_err());
+
+    let cancel = create(&mut database, &read, 1).unwrap();
+    assert!(database
+        .sign(&refresh(&changed, 2), &cancel, signature(2, 1, &action))
+        .is_err());
+    let view = database.overview(&read, COUNCIL);
+    assert_eq!(
+        view.unknown_updates[0].cancel_bundle_id.as_ref(),
+        Some(&cancel)
+    );
+    assert!(!view.unknown_updates[0].is_cancelable);
+    assert!(create(&mut database, &read, 2)
+        .unwrap_err()
+        .contains("Cancel #1"));
+}
+
+#[test]
 fn cancel_is_bound_to_the_observed_entry_and_only_one_active_cancel_can_be_created() {
     let mut facts = AsmState::from_anchor(&genesis()).unwrap();
     let mut database = LocalDatabase::default();
@@ -284,7 +365,11 @@ fn cancel_is_bound_to_the_observed_entry_and_only_one_active_cancel_can_be_creat
         .import(&read, &file(1, &[1, 2]).to_json())
         .unwrap()
         .bundle_id;
-    assert!(database.prepare_cancel(&read, &id).is_err());
+    let target = CancelTarget {
+        update_id: 7,
+        action_hex: ACTION.into(),
+    };
+    assert!(database.prepare_cancel(&read, &target).is_err());
     database.approved(&read, &id).unwrap();
 
     facts.authorities.get_mut(&ROLE).unwrap().last_seqno = 1;
@@ -296,6 +381,7 @@ fn cancel_is_bound_to_the_observed_entry_and_only_one_active_cancel_can_be_creat
     let read = refresh(&facts, 1);
     database.refresh(&read).unwrap();
     let view = database.overview(&read, COUNCIL);
+    assert!(view.unknown_updates.is_empty());
     assert_eq!(view.bundles[0].status, Status::AwaitingEnactment);
     assert!(view.bundles[0].is_cancelable);
     assert!(database
@@ -315,12 +401,18 @@ fn cancel_is_bound_to_the_observed_entry_and_only_one_active_cancel_can_be_creat
             .is_err());
     }
 
-    let prepared = database.prepare_cancel(&read, &id).unwrap();
+    let prepared = database.prepare_cancel(&read, &target).unwrap();
     assert_eq!(prepared.seq_no, "2");
     let action = prepared.action_hex;
     let other = action.replacen("0007", "0008", 1);
     assert!(database
-        .create(&read, Some(&id), 2, other.clone(), signature(1, 2, &other))
+        .create(
+            &read,
+            Some(&target),
+            2,
+            other.clone(),
+            signature(1, 2, &other)
+        )
         .is_err());
     assert!(database
         .create(&read, None, 2, action.clone(), signature(1, 2, &action))
@@ -328,20 +420,20 @@ fn cancel_is_bound_to_the_observed_entry_and_only_one_active_cancel_can_be_creat
     let cancel = database
         .create(
             &read,
-            Some(&id),
+            Some(&target),
             2,
             action.clone(),
             signature(1, 2, &action),
         )
         .unwrap();
     assert!(database
-        .prepare_cancel(&read, &id)
+        .prepare_cancel(&read, &target)
         .unwrap_err()
         .contains("Cancel #2"));
     assert!(database
         .create(
             &read,
-            Some(&id),
+            Some(&target),
             3,
             action.clone(),
             signature(1, 3, &action)
@@ -864,11 +956,10 @@ async fn local_work_does_not_wait_for_a_download() {
         .unwrap();
     *section = SectionState::from_state::<AdministrationSubprotocol>(&admin).unwrap();
     let application = council_app(anchor).await;
-    let target = application
-        .import_bundle(COUNCIL, &file(0, &[1, 2]).to_json())
-        .await
-        .unwrap()
-        .bundle_id;
+    let target = CancelTarget {
+        update_id: 7,
+        action_hex: ACTION.into(),
+    };
     let action = application
         .prepare_cancel(COUNCIL, &target)
         .await

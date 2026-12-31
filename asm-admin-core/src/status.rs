@@ -2,7 +2,7 @@
 use bitcoin::{hashes::sha256, Network};
 use serde::Serialize;
 use strata_asm_admin_types::Role;
-use strata_asm_txs_admin::actions::MultisigAction;
+use strata_asm_txs_admin::actions::{MultisigAction, UpdateAction};
 
 use crate::{
     bundle::Bundle,
@@ -161,14 +161,11 @@ pub fn observe(
 /// Select the cancel to show. For the creation guard, pass only Pending and
 /// Approved candidates with a current signature.
 pub fn matching_cancel<'a>(
-    target: &Bundle,
+    network: Network,
+    update: &UpdateAction,
     update_id: u32,
     candidates: impl IntoIterator<Item = (&'a Bundle, Status)>,
 ) -> Option<&'a Bundle> {
-    let MultisigAction::Update(update) = target.action() else {
-        return None;
-    };
-
     candidates
         .into_iter()
         .filter(|(candidate, _)| {
@@ -176,7 +173,7 @@ pub fn matching_cancel<'a>(
                 return false;
             };
 
-            candidate.network() == target.network()
+            candidate.network() == network
                 && *cancel.target_id() == update_id
                 && cancel.update() == update
         })

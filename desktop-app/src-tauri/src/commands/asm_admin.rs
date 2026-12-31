@@ -1,7 +1,7 @@
 use desktop_app::{
     application::asm_admin::{
-        AsmAdminState, ImportResult, Overview, OwnSend, PreparedCancel, RaisePreview, SendPreview,
-        SignatureFile, Sync,
+        AsmAdminState, CancelTarget, ImportResult, Overview, OwnSend, PreparedCancel, RaisePreview,
+        SendPreview, SignatureFile, Sync,
     },
     domain::authority::Authority,
 };
@@ -98,16 +98,16 @@ pub async fn asm_admin_export_bundle(
 pub async fn asm_admin_prepare_cancel(
     app: State<'_, AsmAdminState>,
     authority: Authority,
-    bundle_id: String,
+    target: CancelTarget,
 ) -> Result<PreparedCancel, String> {
-    app.prepare_cancel(authority, &bundle_id).await
+    app.prepare_cancel(authority, &target).await
 }
 
 #[tauri::command]
 pub async fn asm_admin_cancel(
     app: State<'_, AsmAdminState>,
     authority: Authority,
-    target_bundle_id: String,
+    target: CancelTarget,
     seq_no: String,
     action_hex: String,
     signer_pubkey: String,
@@ -115,7 +115,7 @@ pub async fn asm_admin_cancel(
 ) -> Result<String, String> {
     app.cancel(
         authority,
-        &target_bundle_id,
+        &target,
         sequence_number(&seq_no)?,
         action_hex,
         SignatureFile {

@@ -82,6 +82,13 @@ A cancel is immediate. Its effect is visible only if the exact target disappeare
 If the target stayed queued or reached activation, the cancel had no effect. If the previous observation
 lacked the target, the effect is unreadable.
 
+## Queued updates without a proposal
+
+In progress lists each entry in the latest ASM queue for the open signing role. If no held bundle
+is Awaiting enactment with that update ID, then the app shows the update as “Not shared with this app”.
+The card shows the action, activation countdown and any matching cancel. The app builds these cards
+from the same read as the bundle statuses and keeps no record when an entry leaves the queue.
+
 ## Create, sign and cancel
 
 - The suggested sequence number is one above the highest of the role's last used number and the numbers
@@ -89,10 +96,12 @@ lacked the target, the effect is unreadable.
 - Create, cancel and send require an unused number within `max_seqno_gap` of the last used number.
   A manually supplied number can overlap another bundle. Import and sync accept any number.
 - A current signer can sign a Pending or Approved bundle once. A cancel has its own number, ID and signatures.
-  Preparation and creation require a target Awaiting enactment and refuse a second Pending or Approved cancel
-  with a current signature. Sending rechecks the target's ID and action against the queue.
+  Preparation and creation require a queued update of the open role and refuse a second Pending or Approved
+  cancel with a current signature. A signer can start or sign a cancel without the original bundle.
+  Preparation, creation, signing and sending check the target's ID and action against the queue.
 - The app links the target to the lowest-numbered matching cancel that is not over, otherwise the highest
-  numbered match. The embedded action identifies the target even without the original bundle.
+  numbered match. A card without a proposal links to an active signed cancel first. The embedded
+  action identifies the target even without the original bundle.
 
 ## Coordinator and sync
 
@@ -228,12 +237,18 @@ with the new child. A raise leaves the bundle unchanged.
 19. If a bundle is loaded, then refuse ordinary fee bumps for all three transactions. If raising, then replace only the child and add only confirmed inputs. If replacing a child, then pay at least the old fee plus 1 sat/vB of the replacement and strictly increase the child's own fee rate.
 20. If the commit is refused, then stop and preserve the refusal across failed checks. If fee policy rejects the reveal and a child is available, then package only the reveal and child.
 21. If the app treats a stored reveal as a wallet send, then its first input spends output zero of a commit funded by this wallet, its control block and inscription script match that output's Taproot address, and its Schnorr signature verifies (`own_commit`).
+22. If an entry requires the open role, then In progress shows either a bundle Awaiting enactment with its update ID or one card for that entry (`LocalDatabase::overview`).
+23. If the selected update ID is absent or now names another action, then the app refuses to prepare, create, sign or send the cancel (`LocalDatabase::cancel_action`, `Refresh::check_cancel_target`).
 
 The checks are in `commit_plan`, `check_pair`, `Parents::plan`, `Child::sign`, `AsmAdminState::submit`,
 `Bundle::add_reveal`, `Refresh::covers_entries`, `check_pairs`, `PairLocks`, `build_rbf_psbt` and `OwnSend::deliver`.
 
 ## Accepted shortcomings
 
+- An update without a shared proposal is invisible until the ASM processes the block containing it.
+  The queue supplies no proposal number or signers. If the update takes effect without a held proposal,
+  then the card disappears without a Past entry. A held proposal with an identical action can stand in
+  for the update even if nobody sent that proposal.
 - If the ASM is unreachable when a role opens, the app lists no bundles, so none can be exported until the ASM answers.
 - Most Past bundles first seen after sign-in, restart or late import have Outcome unknown. Two blocks between refreshes
   can obscure the outcome even while the app runs. Another app may have seen the change. Record outcomes separately

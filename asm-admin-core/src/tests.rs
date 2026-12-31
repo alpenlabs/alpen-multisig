@@ -855,7 +855,6 @@ fn create_cancel_and_send_check_only_the_asm_range() {
 
 #[test]
 fn cancel_selection_matches_the_target_and_orders_by_number_and_outcome() {
-    let target = update(DEFCON_THREE, 1);
     let cancel = |id, action, number| {
         check(file(
             MultisigAction::Cancel(CancelAction::new(id, action)),
@@ -874,16 +873,29 @@ fn cancel_selection_matches_the_target_and_orders_by_number_and_outcome() {
         (&last, Approved),
         (&first, Pending),
     ];
-    assert_eq!(matching_cancel(&target, 7, candidates), Some(&first));
     assert_eq!(
-        matching_cancel(&target, 7, [(&first, Superseded), (&last, Pending)]),
+        matching_cancel(NETWORK, &DEFCON_THREE, 7, candidates),
+        Some(&first)
+    );
+    assert_eq!(
+        matching_cancel(
+            NETWORK,
+            &DEFCON_THREE,
+            7,
+            [(&first, Superseded), (&last, Pending)]
+        ),
         Some(&last)
     );
     assert_eq!(
-        matching_cancel(&target, 7, [(&last, OutcomeUnknown), (&first, Enacted)]),
+        matching_cancel(
+            NETWORK,
+            &DEFCON_THREE,
+            7,
+            [(&last, OutcomeUnknown), (&first, Enacted)]
+        ),
         Some(&last)
     );
-    assert_eq!(matching_cancel(&target, 9, candidates), None);
+    assert_eq!(matching_cancel(NETWORK, &DEFCON_THREE, 9, candidates), None);
 }
 
 #[test]

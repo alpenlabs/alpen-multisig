@@ -25,7 +25,7 @@ use bitcoin::{Address, Amount, Network, Transaction};
 use bitcoind_async_client::traits::Reader;
 use desktop_app::{
     application::{
-        asm_admin::{AsmAdminState, BundleView, Overview, SignatureFile},
+        asm_admin::{AsmAdminState, BundleView, CancelTarget, Overview, SignatureFile},
         orchestrator_auth,
         orchestrator_client::{CompleteOrchestratorAuthRequest, OrchestratorClient},
         wallet_session::WalletSession,
@@ -512,19 +512,58 @@ async fn propose_to_enacted(database: &str) {
     assert_eq!(finished.signed_by.len(), 2);
 }
 
-async fn cancel(database: &str) {
-    let flow = Flow::start(Some(database)).await;
-    let (update, activation) = flow.queue_update().await;
+async fn start_cancel(flow: &Flow, target: &CancelTarget) -> String {
     let proposer = &flow.proposer;
-    let prepared = proposer.state.prepare_cancel(ROLE, &update).await.unwrap();
+    let prepared = proposer.state.prepare_cancel(ROLE, target).await.unwrap();
     let number = prepared.seq_no.parse().unwrap();
     assert_eq!(number, 2);
     let signature = proposer.signature(number, &prepared.action_hex);
-    let cancel = proposer
+
+    proposer
         .state
-        .cancel(ROLE, &update, number, prepared.action_hex, signature)
+        .cancel(ROLE, target, number, prepared.action_hex, signature)
         .await
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires bitcoind"]
+async fn memory_cancel_without_the_update_bundle() {
+    let mut flow = Flow::start(None).await;
+    let (_, activation) = flow.queue_update().await;
+    // A fresh app has the wallet but has never received the proposal.
+    flow.proposer = App::open(flow.config.clone(), FAST_ENACTMENT.mnemonic).await;
+    let view = flow.proposer.refresh(None).await;
+    assert!(view.bundles.is_empty());
+    let [update] = view.unknown_updates.as_slice() else {
+        panic!("{view:?}");
+    };
+    assert_eq!(update.activation_height, activation);
+    let target = CancelTarget {
+        update_id: update.update_id,
+        action_hex: update.action_hex.clone(),
+    };
+    let cancel = start_cancel(&flow, &target).await;
+    flow.approve(&cancel).await;
+    flow.send_and_mine(&cancel).await;
+    let view = flow.proposer.refresh(None).await;
+    assert!(view.asm_height < activation);
+    assert!(view.unknown_updates.is_empty());
+    assert_eq!(view.bundles.len(), 1);
+    bundle(&view, &cancel, Enacted);
+    flow.check_signers(2, false);
+}
+
+async fn cancel(database: &str) {
+    let flow = Flow::start(Some(database)).await;
+    let (update, activation) = flow.queue_update().await;
+    let view = flow.proposer.refresh(None).await;
+    let queued = bundle(&view, &update, AwaitingEnactment);
+    let target = CancelTarget {
+        update_id: queued.update_id_in_queue.unwrap(),
+        action_hex: queued.action_hex.clone(),
+    };
+    let cancel = start_cancel(&flow, &target).await;
     flow.approve(&cancel).await;
     flow.send_and_mine(&cancel).await;
     assert!(flow.harness.get_processed_height().unwrap() < u64::from(activation));
