@@ -86,7 +86,7 @@ lacked the target, the effect is unreadable.
 
 In progress lists each entry in the latest ASM queue for the open signing role. If no held bundle
 is Awaiting enactment with that update ID, then the app shows the update as “Not shared with this app”.
-The card shows the action, activation countdown and any matching cancel. The app builds these cards
+The card shows the action, activation countdown and the active cancel. The app builds these cards
 from the same read as the bundle statuses and keeps no record when an entry leaves the queue.
 
 ## Create, sign and cancel
@@ -99,10 +99,11 @@ from the same read as the bundle statuses and keeps no record when an entry leav
   A manually supplied number can overlap another bundle. Import and sync accept any number.
 - A current signer can sign a Pending or Approved bundle once. A cancel has its own number, ID and signatures.
   Preparation and creation require a queued update of the open role and refuse a second Pending or Approved
-  cancel with a current signature. A signer can start or sign a cancel without the original bundle.
+  cancel with a current signature and an allowed number. A cancel outside the allowed range cannot be sent,
+  so it blocks no other one. A signer can start or sign a cancel without the original bundle.
   Preparation, creation, signing and sending check the target's ID and action against the queue.
 - The app links the target to the lowest-numbered matching cancel that is not over, otherwise the highest
-  numbered match. A card without a proposal links to an active signed cancel first. The embedded
+  numbered match. A card without a proposal links only to the cancel that blocks a second one. The embedded
   action identifies the target even without the original bundle.
 
 ## Coordinator and sync

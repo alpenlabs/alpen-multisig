@@ -132,18 +132,18 @@ function VkUpdateDetails({ action }: { action: Extract<DecodedAction, { kind: 'v
 }
 
 function SafeHarborAddressDetails({
-	readSafeHarbor,
+	forApproval,
 	action,
 	signingMessage,
 }: {
 	action: Extract<DecodedAction, { kind: 'safe_harbor_address_update' }>
-	readSafeHarbor: boolean
+	forApproval: boolean
 	signingMessage: string | null
 }) {
 	// Read here and not only on the dashboard: this is the screen where the signer commits, and a
 	// rotation submitted after activation is accepted on chain and discarded. One read for both
 	// answers — whether the harbor is up, and what it currently sweeps to.
-	const { safeHarbor } = useSafeHarbor(readSafeHarbor)
+	const { safeHarbor } = useSafeHarbor(forApproval)
 
 	// `isEnacted` is a constant on this screen: nothing enacted is ever signed.
 	const change = buildSafeHarborChange({
@@ -204,10 +204,10 @@ function SafeHarborAddressDetails({
 	)
 }
 
-function DefconDetails({ level, readSafeHarbor }: { level: DefconLevel; readSafeHarbor: boolean }) {
+function DefconDetails({ level, forApproval }: { level: DefconLevel; forApproval: boolean }) {
 	// Read here and not only on the dashboard: this is the screen where the signer commits, and
 	// the sentences below are written in the future tense, which is wrong once the harbor is up.
-	const safeHarborActivated = useSafeHarborActivated(readSafeHarbor)
+	const safeHarborActivated = useSafeHarborActivated(forApproval)
 
 	return (
 		<>
@@ -218,7 +218,7 @@ function DefconDetails({ level, readSafeHarbor }: { level: DefconLevel; readSafe
 			)}
 
 			<div className="mt-5">
-				<DefconCallout level={level} variant="sign" />
+				<DefconCallout level={level} variant={forApproval ? 'sign' : 'create'} />
 			</div>
 		</>
 	)
@@ -341,12 +341,13 @@ export function SignProposalView({
 }
 
 export function ActionDetails({
-	readSafeHarbor = true,
+	forApproval = true,
 	decodedAction,
 	currentThreshold,
 	signingMessage,
 }: Pick<SignProposalViewProps, 'decodedAction' | 'currentThreshold' | 'signingMessage'> & {
-	readSafeHarbor?: boolean
+	/** False where the details describe an update to cancel. */
+	forApproval?: boolean
 }) {
 	const defconLevel = defconLevelOf(decodedAction?.kind)
 	return (
@@ -356,13 +357,9 @@ export function ActionDetails({
 			) : decodedAction.kind === 'vk_update' ? (
 				<VkUpdateDetails action={decodedAction} />
 			) : decodedAction.kind === 'safe_harbor_address_update' ? (
-				<SafeHarborAddressDetails
-					readSafeHarbor={readSafeHarbor}
-					action={decodedAction}
-					signingMessage={signingMessage}
-				/>
+				<SafeHarborAddressDetails forApproval={forApproval} action={decodedAction} signingMessage={signingMessage} />
 			) : defconLevel !== null ? (
-				<DefconDetails readSafeHarbor={readSafeHarbor} level={defconLevel} />
+				<DefconDetails forApproval={forApproval} level={defconLevel} />
 			) : decodedAction.kind === 'cancel' ? (
 				<CancelActionDetails action={decodedAction} />
 			) : decodedAction.kind === 'unknown' ? (

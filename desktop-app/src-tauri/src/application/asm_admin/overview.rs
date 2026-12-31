@@ -2,9 +2,13 @@ use asm_admin_core::{
     bundle::LIFETIME_SECONDS,
     status::{matching_cancel, Status},
 };
+use bitcoin::Network;
 use serde::Serialize;
 use ssz::Encode;
-use strata_asm_txs_admin::actions::{MultisigAction, UpdateAction};
+use strata_asm_txs_admin::{
+    actions::{MultisigAction, UpdateAction},
+    signing_message::SigningMessage,
+};
 
 use super::{
     local_database::{update_hex, LocalDatabase, Refresh},
@@ -78,7 +82,9 @@ fn describe(update: &UpdateAction) -> (&'static str, &'static str) {
         StrataSecurityCouncilMultisig(_) => {
             ("council_signer_update", "Security Council signer update")
         }
-        OlStfVk(_) | AsmStfVk(_) | EeStfVk(_) => ("vk_update", "Verification key update"),
+        OlStfVk(_) => ("vk_update", "OL verification key update"),
+        AsmStfVk(_) => ("vk_update", "ASM verification key update"),
+        EeStfVk(_) => ("vk_update", "EE verification key update"),
         OperatorSet(_) => ("operator_set_update", "Operator set update"),
         Sequencer(_) => ("sequencer_key_update", "Sequencer key update"),
         SafeHarborAddress(_) => ("safe_harbor_address_update", "Safe Harbor address update"),
@@ -87,31 +93,26 @@ fn describe(update: &UpdateAction) -> (&'static str, &'static str) {
     }
 }
 
-/// These updates have only a raw payload in the desktop action decoder.
-fn queue_details(update: &UpdateAction) -> Option<String> {
-    match update {
-        UpdateAction::Sequencer(change) => {
-            Some(format!("New sequencer key {:x}", change.pub_key()))
-        }
-        UpdateAction::AsmStfVk(change) => Some(format!(
-            "ASM predicate type {}\n{}",
-            change.key().id(),
-            hex::encode(change.key().condition())
-        )),
-        UpdateAction::OperatorSet(change) => {
-            let additions = change
-                .add_members()
-                .iter()
-                .map(|key| format!("Add operator {}", key.x_only_public_key().0));
-            let removals = change
-                .remove_members()
-                .iter()
-                .map(|index| format!("Remove operator #{index}"));
+/// The desktop action decoder has only a raw payload for these updates. Use the lines that the
+/// signing message shows, so that signers can compare them with their device.
+fn queue_details(update: &UpdateAction, network: Network) -> Option<String> {
+    use UpdateAction::*;
 
-            Some(additions.chain(removals).collect::<Vec<_>>().join("\n"))
-        }
-        _ => None,
+    if !matches!(update, Sequencer(_) | AsmStfVk(_) | OperatorSet(_)) {
+        return None;
     }
+
+    let action = MultisigAction::Update(update.clone());
+    let message = SigningMessage::for_action(&action, 0, network);
+    let (_, details) = message.as_str().split_once("Action Details:\n")?;
+
+    Some(
+        details
+            .lines()
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 impl LocalDatabase {
@@ -199,20 +200,17 @@ impl LocalDatabase {
             })
             .map(|entry| {
                 let (action_type, title) = describe(entry.action());
-                let active = self.active_cancel(read, entry);
-                let cancel = active.or_else(|| {
-                    matching_cancel(read.network, entry.action(), *entry.id(), self.candidates())
-                });
+                let cancel = self.active_cancel(read, entry);
 
                 UnknownUpdate {
                     update_id: *entry.id(),
                     action_hex: update_hex(entry.action()),
                     action_type,
                     title,
-                    details: queue_details(entry.action()),
+                    details: queue_details(entry.action(), read.network),
                     activation_height: entry.activation_height(),
                     cancel_bundle_id: cancel.map(|bundle| bundle.id().to_string()),
-                    is_cancelable: active.is_none(),
+                    is_cancelable: cancel.is_none(),
                 }
             })
             .collect();

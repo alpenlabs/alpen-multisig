@@ -284,6 +284,10 @@ impl LocalDatabase {
         action_hex: String,
         signature: SignatureFile,
     ) -> Result<String, String> {
+        // If the update left the queue, then its number is often used, too. Name the real reason.
+        let expected = target
+            .map(|target| self.cancel_action(read, target))
+            .transpose()?;
         read.check_number(number)?;
         let file = BundleFile {
             bundle_type: BUNDLE_TYPE.into(),
@@ -297,9 +301,7 @@ impl LocalDatabase {
         };
         let bundle = read.signed(file, signature)?;
 
-        if let Some(target) = target {
-            let expected = self.cancel_action(read, target)?;
-
+        if let Some(expected) = expected {
             if bundle.action() != &expected {
                 return Err("Cancel does not match the queued update".into());
             }
@@ -345,9 +347,12 @@ impl LocalDatabase {
             .map(|held| (&held.bundle, held.observation.status()))
     }
 
+    /// The cancel that signers can complete and send. A cancel with a number that the ASM refuses
+    /// must not block another one.
     pub fn active_cancel(&self, read: &Refresh<'_>, entry: &QueuedUpdate) -> Option<&Bundle> {
         let active = self.candidates().filter(|(candidate, status)| {
             matches!(status, Status::Pending | Status::Approved)
+                && read.check_number(candidate.seq_no()).is_ok()
                 && candidate
                     .current_signatures(read.authority)
                     .next()

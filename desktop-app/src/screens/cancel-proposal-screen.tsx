@@ -15,7 +15,6 @@ import { DisconnectButton } from '@/components/disconnect-button'
 import { ScreenShell } from '@/screens/screen-shell'
 import { authorityLabelForRole } from '@/lib/authority-label'
 import { deviceCopy } from '@/lib/device-copy'
-import { showsActivationCountdown } from '@/lib/proposal-status'
 import { useWalletPanelData } from '@/domain/admin-wallet/hooks/use-wallet-panel-data'
 import { WalletSessionControl } from '@/domain/admin-wallet/components/wallet-session-control'
 import { useSessionAdminId } from '@/domain/admin-wallet/hooks/use-session-admin-id'
@@ -23,11 +22,9 @@ import { useSessionAdminId } from '@/domain/admin-wallet/hooks/use-session-admin
 export function CancelProposalScreen() {
 	const navigate = useNavigate()
 
-	const { actionId, cancel, proposal, unknown, update, embedded, state } = useCancelTarget()
+	const { actionId, cancel, proposal, update, activation, embedded, state } = useCancelTarget()
 	const { wallet, adapter, selectedRole, sessionTimeLabel, sessionWarning, disconnectSession } = useSession()
 	const { overview, signerPubkey, notice } = useAsm()
-	const activation =
-		proposal && showsActivationCountdown(proposal) ? proposal.activationHeight : unknown?.activationHeight
 	const isLoading = !overview
 	const currentBlockHeight = overview?.asmHeight ?? null
 	const authorityLabel = authorityLabelForRole(selectedRole)

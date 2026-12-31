@@ -85,7 +85,7 @@ function DecodedUpdate({ actionHex }: { actionHex: string }) {
 			live = false
 		}
 	}, [actionHex])
-	return <ActionDetails decodedAction={action} currentThreshold={null} signingMessage={null} readSafeHarbor={false} />
+	return <ActionDetails decodedAction={action} currentThreshold={null} signingMessage={null} forApproval={false} />
 }
 
 export function EmbeddedTarget({ actionHex, title, details }: { actionHex: string; title: string; details?: string }) {

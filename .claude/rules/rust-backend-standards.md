@@ -44,6 +44,8 @@ paths:
 19. If a bundle is loaded, then refuse ordinary fee bumps for all three transactions. If raising, then replace only the child and add only confirmed inputs. If replacing a child, then pay at least the old fee plus 1 sat/vB of the replacement and strictly increase the child's own fee rate.
 20. If the commit is refused, then stop and preserve the refusal across failed checks. If fee policy rejects the reveal and a child is available, then package only the reveal and child.
 21. If the app treats a stored reveal as a wallet send, then its first input spends output zero of a commit funded by this wallet, its control block and inscription script match that output's Taproot address, and its Schnorr signature verifies (`own_commit`).
+22. If an entry requires the open role, then In progress shows either a bundle Awaiting enactment with its update ID or one card for that entry (`LocalDatabase::overview`).
+23. If the selected update ID is absent or now names another action, then the app refuses to prepare, create, sign or send the cancel (`LocalDatabase::cancel_action`, `Refresh::check_cancel_target`).
 
 ## Payout admin local database
 

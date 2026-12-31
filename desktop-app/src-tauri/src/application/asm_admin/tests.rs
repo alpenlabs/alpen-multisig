@@ -303,12 +303,39 @@ fn unknown_updates_are_scoped_to_the_role_and_followed_by_id() {
     assert_eq!(first.action_hex, ACTION);
     assert_eq!(first.activation_height, 110);
     assert!(first.is_cancelable);
+    let other_role = CancelTarget {
+        update_id: 9,
+        action_hex: local_database::update_hex(facts.queue[2].action()),
+    };
+    assert!(database.prepare_cancel(&read, &other_role).is_err());
 
-    database.import(&read, &file(1, &[1]).to_json()).unwrap();
+    let id = database
+        .import(&read, &file(1, &[1]).to_json())
+        .unwrap()
+        .bundle_id;
     let view = database.overview(&read, COUNCIL);
     assert_eq!(view.bundles[0].update_id_in_queue, Some(7));
     assert_eq!(view.unknown_updates.len(), 1);
     assert_eq!(view.unknown_updates[0].update_id, 8);
+
+    // A reorganization can give the ID of a canceled update to another one.
+    let mut without = facts.clone();
+    without.height += 1;
+    without.queue.clear();
+    database.refresh(&refresh(&without, 1)).unwrap();
+    let held = &database.get(&id).unwrap().observation;
+    assert_eq!(held.status(), Status::Canceled);
+    assert_eq!(held.update().unwrap().update_id, 7);
+    facts.queue = vec![QueuedUpdate::new(
+        7,
+        UpdateAction::Defcon1(Defcon1Update),
+        110,
+    )];
+    let read = refresh(&facts, 1);
+    database.refresh(&read).unwrap();
+    let view = database.overview(&read, COUNCIL);
+    assert_eq!(view.unknown_updates.len(), 1);
+    assert_eq!(view.unknown_updates[0].title, "Defcon 1");
 }
 
 #[test]
@@ -344,6 +371,22 @@ fn unknown_cancel_checks_the_displayed_action_and_refuses_a_second_cancel() {
     let after = refresh(&changed, 1);
     assert!(database.prepare_cancel(&after, &target).is_err());
     assert!(create(&mut database, &after, 1).is_err());
+
+    let mut gone = facts.clone();
+    gone.queue.clear();
+    gone.authorities.get_mut(&ROLE).unwrap().last_seqno = 1;
+    assert_eq!(
+        create(&mut database, &refresh(&gone, 1), 1).unwrap_err(),
+        "Target is no longer queued"
+    );
+
+    let mut unsendable = file(2, &[]);
+    unsendable.action_hex = action.clone();
+    unsendable.signatures = vec![signature(1, 2, &action)];
+    database.import(&read, &unsendable.to_json()).unwrap();
+    let view = database.overview(&read, COUNCIL);
+    assert!(view.unknown_updates[0].is_cancelable);
+    assert_eq!(view.unknown_updates[0].cancel_bundle_id, None);
 
     let cancel = create(&mut database, &read, 1).unwrap();
     assert!(database
