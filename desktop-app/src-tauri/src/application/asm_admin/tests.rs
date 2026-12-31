@@ -314,6 +314,7 @@ fn unknown_updates_are_scoped_to_the_role_and_followed_by_id() {
 #[test]
 fn unknown_cancel_checks_the_displayed_action_and_refuses_a_second_cancel() {
     let mut facts = AsmState::from_anchor(&genesis()).unwrap();
+    facts.max_seqno_gap = 1;
     facts.queue.push(QueuedUpdate::new(
         7,
         UpdateAction::Defcon3(Defcon3Update),
@@ -325,7 +326,10 @@ fn unknown_cancel_checks_the_displayed_action_and_refuses_a_second_cancel() {
         update_id: 7,
         action_hex: ACTION.into(),
     };
-    let action = database.prepare_cancel(&read, &target).unwrap().action_hex;
+    let proposal = database.import(&read, &file(1, &[1, 2]).to_json()).unwrap();
+    let prepared = database.prepare_cancel(&read, &target).unwrap();
+    assert_eq!(prepared.seq_no, "1");
+    let action = prepared.action_hex;
     let create = |database: &mut LocalDatabase, read: &Refresh<'_>, number| {
         database.create(
             read,
@@ -351,9 +355,25 @@ fn unknown_cancel_checks_the_displayed_action_and_refuses_a_second_cancel() {
         Some(&cancel)
     );
     assert!(!view.unknown_updates[0].is_cancelable);
-    assert!(create(&mut database, &read, 2)
+    assert!(create(&mut database, &read, 1)
         .unwrap_err()
         .contains("Cancel #1"));
+
+    database
+        .sign(&refresh(&facts, 2), &cancel, signature(2, 1, &action))
+        .unwrap();
+    assert_ne!(proposal.bundle_id, cancel);
+    assert_eq!(
+        database
+            .approved(&read, &proposal.bundle_id)
+            .unwrap()
+            .action_hex,
+        ACTION
+    );
+    assert_eq!(
+        database.approved(&read, &cancel).unwrap().action_hex,
+        action
+    );
 }
 
 #[test]

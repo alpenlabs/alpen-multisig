@@ -1,4 +1,6 @@
 //! Keep one Observation per held bundle, in memory only.
+use std::collections::BTreeSet;
+
 use bitcoin::{hashes::sha256, Network};
 use serde::Serialize;
 use strata_asm_admin_types::Role;
@@ -228,19 +230,38 @@ pub fn next_seq_no<'a>(
     now: u64,
 ) -> Result<u64, SequenceError> {
     let authority = state.authority(role)?;
-    // Above last, every unexpired bundle is either Pending or Approved.
-    let highest = held
-        .into_iter()
-        .filter(|bundle| {
-            bundle.network() == network
-                && bundle.role() == role
-                && !bundle.is_expired(now)
-                && bundle.current_signatures(authority).next().is_some()
-        })
-        .map(Bundle::seq_no)
-        .fold(authority.last_seqno, u64::max);
-    let next = highest.checked_add(1).ok_or(SequenceError::Exhausted)?;
-    check_seq_no(state, role, next)?;
+    let last = authority.last_seqno;
+    let first = last.checked_add(1).ok_or(SequenceError::Exhausted)?;
+    check_seq_no(state, role, first)?;
+    let limit = last.saturating_add(u64::from(state.max_seqno_gap));
+    let mut highest = last;
+    let mut reserved = BTreeSet::new();
 
-    Ok(next)
+    for bundle in held {
+        let number = bundle.seq_no();
+
+        if number <= last
+            || bundle.network() != network
+            || bundle.role() != role
+            || bundle.is_expired(now)
+            || bundle.current_signatures(authority).next().is_none()
+        {
+            continue;
+        }
+
+        highest = highest.max(number);
+
+        if number <= limit {
+            reserved.insert(number);
+        }
+    }
+
+    if highest < limit {
+        return Ok(highest + 1);
+    }
+
+    // Different actions may share a number. Only the ASM can use it up.
+    Ok((first..=limit)
+        .find(|number| !reserved.contains(number))
+        .unwrap_or(first))
 }

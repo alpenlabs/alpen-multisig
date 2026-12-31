@@ -91,8 +91,10 @@ from the same read as the bundle statuses and keeps no record when an entry leav
 
 ## Create, sign and cancel
 
-- The suggested sequence number is one above the highest of the role's last used number and the numbers
-  of held Pending or Approved bundles with a current signature. Expired and unsigned bundles reserve nothing.
+- Held, unexpired bundles of the role with a current signature reserve their numbers. The app suggests
+  one above the highest reserved or last used number. If that exceeds the allowed range, then it suggests
+  the lowest unreserved number in range. If all are reserved, then it suggests the last used number plus one.
+  If the ASM has used `u64::MAX`, then no number remains.
 - Create, cancel and send require an unused number within `max_seqno_gap` of the last used number.
   A manually supplied number can overlap another bundle. Import and sync accept any number.
 - A current signer can sign a Pending or Approved bundle once. A cancel has its own number, ID and signatures.

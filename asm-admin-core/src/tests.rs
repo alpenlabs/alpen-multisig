@@ -536,25 +536,36 @@ fn gap_is_inclusive_and_neither_sequence_nor_time_wraps() {
         next_seq_no(&facts, NETWORK, COUNCIL, [&signed(9)], NOW).unwrap(),
         10
     );
-    assert!(matches!(
-        next_seq_no(&facts, NETWORK, COUNCIL, [&signed(10)], NOW),
-        Err(SequenceError::Gap { .. })
-    ));
+    assert_eq!(
+        next_seq_no(&facts, NETWORK, COUNCIL, [&signed(10), &signed(1)], NOW).unwrap(),
+        2
+    );
+    let full: Vec<_> = (1..=10).map(signed).collect();
+    assert_eq!(
+        next_seq_no(&facts, NETWORK, COUNCIL, &full, NOW).unwrap(),
+        1
+    );
+
     let mut source = file(MultisigAction::Update(DEFCON_ONE), u64::MAX, &[1]);
     source.created_at_unix_seconds = u64::MAX;
     let bundle = check_incoming(source, NETWORK, u64::MAX, &facts.authorities)
         .unwrap()
         .bundle;
     assert!(!bundle.is_expired(u64::MAX));
+    facts.authorities.get_mut(&COUNCIL).unwrap().last_seqno = u64::MAX - 2;
+    assert_eq!(
+        next_seq_no(&facts, NETWORK, COUNCIL, [&bundle], NOW).unwrap(),
+        u64::MAX - 1
+    );
     facts.authorities.get_mut(&COUNCIL).unwrap().last_seqno = u64::MAX - 1;
     assert_eq!(
         next_seq_no(&facts, NETWORK, COUNCIL, [], NOW).unwrap(),
         u64::MAX
     );
-    assert!(matches!(
-        next_seq_no(&facts, NETWORK, COUNCIL, [&bundle], NOW),
-        Err(SequenceError::Exhausted)
-    ));
+    assert_eq!(
+        next_seq_no(&facts, NETWORK, COUNCIL, [&bundle], NOW).unwrap(),
+        u64::MAX
+    );
     consume(&mut facts, &bundle);
     assert!(matches!(
         next_seq_no(&facts, NETWORK, COUNCIL, [], NOW),
