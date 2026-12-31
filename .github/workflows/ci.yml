@@ -140,6 +140,7 @@ jobs:
 
       - name: Orchestrator integration tests (Postgres)
         env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
         run: cargo test -p orchestrator-be -- --ignored postgres_
 
