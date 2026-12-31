@@ -324,10 +324,18 @@ The checks are in `commit_plan`, `check_pair`, `Parents::plan`, `Child::sign`, `
 - An unreadable queued change can show Enacted even if the ASM failed to apply it. An immediate change can be
   impossible to establish. Superseded cannot distinguish a competing action from an ASM refusal or prove fees
   were spent. The queue identifies neither the sender nor the transaction.
-- Identical actions can follow the same queue entry, even for an unsent bundle. The coordinator then saves the wrong
-  outcome permanently. Two cancels can both show
-  Enacted. Two changes to the same value activating together can leave the first Superseded.
-  A reorganization that replaces a queue ID while the number stays used cannot reopen the old bundle.
+- Identical proposals can get the wrong status. Two updates are identical if they make the same change with different
+  sequence numbers. The ASM gives each its own queue ID, but the queue entry does not store the sequence number. The
+  app and the coordinator therefore search the queue for the change and take the first match. If identical updates are
+  in the queue at the same time, then they can all follow the same entry.
+  - Example: number 7 has queue ID 3 and number 8 has queue ID 4. After a cancel of ID 3, both show Canceled, but
+    ID 4 still takes effect. A restarted app finds ID 4 as long as it is queued, and can then cancel it.
+  - The coordinator saves the wrong outcome, and never corrects it once it is final.
+  - The same happens to an update that the ASM never accepted, if its number is used and an identical one is queued.
+  - Before activation, check the queue of the ASM for a second entry with the same change. Each entry needs its own
+    cancel.
+- Two cancels of the same update can both show Enacted. Two changes to the same value activating together can leave the
+  first Superseded. A reorganization that replaces a queue ID while the number stays used cannot reopen the old bundle.
 - A signer rotation can return Approved to Pending. The coordinator retains previously accepted signatures.
   An app ignores departed keys for counts and uploads and skips them on import, so copies can differ.
 - Creation time is unsigned. Merging a later time can extend expiry and clocks can disagree. Expiry stops
