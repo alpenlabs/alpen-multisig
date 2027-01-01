@@ -118,8 +118,7 @@ pub async fn fetch_current_operators(rpc_url: &str) -> Result<Vec<String>, Strin
 /// returned — nothing in the app renders it.
 /// The bridge's safe harbor: whether it is activated, and where it currently points.
 ///
-/// The address is the BOSD wire form — a type tag plus the payload — which is also the string the
-/// signing message renders and the device displays.
+/// The address is the BOSD wire form: a type tag plus the payload.
 pub struct SafeHarbor {
     pub activated: bool,
     pub address_hex: String,

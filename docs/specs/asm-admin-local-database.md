@@ -41,9 +41,12 @@ or extra fields invalidate the file. The file carries no ID, role, threshold, st
 
 - The signed message covers network, sequence number and action. The action determines the role, including
   for a cancel, which embeds its target. The Strata Administrator signs a Council rotation and its cancel.
+  The message of a cancel shows the target update, but not its queue ID.
 - Import, download and upload use the same check. A missing signer list prevents the check. Bad signatures,
   malformed keys and keys outside the role are left out. Import reports omitted and duplicate keys with reasons.
   A bundle with no signatures is still valid.
+- If the key of a verification key update does not parse, then the bundle is refused, because the ASM ignores
+  such an update.
 - `sentReveals` contains signed Bitcoin transactions in hex, one per send. If a transaction fails to
   decode or its tag and first input's inscription script do not carry the bundle's action and sequence
   number, then the receiver omits it. Embedded signatures are never checked for quorum. The reveal names

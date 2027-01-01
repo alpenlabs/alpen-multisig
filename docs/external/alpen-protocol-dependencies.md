@@ -6,22 +6,22 @@ Strata Multisig does not implement the governance protocol itself. It uses Alpen
 admin transaction types, their SSZ encoding, the signing message and threshold verification. This document lists
 which crates are used, where their versions are set, and how to move to a new ASM release.
 
-It reflects the code at v0.5.0-rc.1. The decision history is in
-[ADR-001](../architecture/adrs/001-alpen-crate-dependencies.md) and [ADR-008](../architecture/adrs/008-asm-pin-v0.5-signer-address.md).
+The decision history is in [ADR-001](../architecture/adrs/001-alpen-crate-dependencies.md) and
+[ADR-009](../architecture/adrs/009-asm-pin-v0.6.md).
 
 ## Current versions
 
 | Source | Version | Pinned as |
 |---|---|---|
-| [`alpenlabs/asm`](https://github.com/alpenlabs/asm) | `v0.5.0-rc.1` | `rev = "7ada090580ac12af9cd411254415090725efcec1"` (the tag's commit) |
-| [`alpenlabs/strata-common`](https://github.com/alpenlabs/strata-common) | `v0.4.0` | `tag`. The same version the pinned ASM uses |
-| [`alpenlabs/ssz-gen`](https://github.com/alpenlabs/ssz-gen) (`ssz`) | `v0.17.0` | `tag` |
-| [`alpenlabs/bitcoin-bosd`](https://github.com/alpenlabs/bitcoin-bosd) | `v0.12.0` | `tag`. Must come from the same source as the ASM's, or the Safe Harbor types do not match |
-| [`alpenlabs/strata-bridge`](https://github.com/alpenlabs/strata-bridge) | `dc926c4` | Commit pin for the connector and bridge transaction types used by `payout-admin-core` |
+| [`alpenlabs/asm`](https://github.com/alpenlabs/asm) | `v0.6.2` | `tag` |
+| [`alpenlabs/strata-common`](https://github.com/alpenlabs/strata-common) | `v0.6.0` | `tag`. The same version the pinned ASM uses |
+| [`alpenlabs/ssz-gen`](https://github.com/alpenlabs/ssz-gen) (`ssz`) | `v0.19.0` | `tag` |
+| [`alpenlabs/bitcoin-bosd`](https://github.com/alpenlabs/bitcoin-bosd) | `v0.14.0` | `tag`. Must come from the same source as the ASM's, or the Safe Harbor types do not match |
+| [`alpenlabs/strata-bridge`](https://github.com/alpenlabs/strata-bridge) | `v0.4.0-rc.3` | `tag`. For the connector and bridge transaction types used by `payout-admin-core` |
 | Rust toolchain | `nightly-2026-07-01` | `rust-toolchain.toml` |
-| `asm/` git submodule | `7ada090` | Used to build the ASM runner for the local stack |
+| `asm/` git submodule | `v0.6.2` | Used to build the ASM runner for the local stack |
 
-None of the Alpen crates are on crates.io, so all are git dependencies. The ASM is pinned by commit rather than by tag. The commit cannot move, and it is still the exact commit of a named release.
+None of the Alpen crates are on crates.io, so all are git dependencies. All are pinned by tag. The bridge names the ASM and `strata-common` by tag too. With the same tags, the app and the bridge share one copy of each crate. `Cargo.lock` records the exact commits.
 
 The whole workspace builds on nightly Rust, because `ssz` needs nightly features. When the Alpen crates build on stable, the workspace can move back to stable.
 
@@ -80,8 +80,8 @@ The governance backend and desktop each keep their action codec in `infrastructu
 [desktop](../../desktop-app/src-tauri/src/infrastructure/action_codec.rs)). When an upstream release renames or
 reshapes `MultisigAction`, `Role` or the threshold config, check these codecs and their callers.
 
-`test_encode_matches_direct_strata_ssz` in the desktop codec checks that the app's encoding is byte-identical to
-upstream's.
+The ASM encodes updates, but not a whole action. [`action_bytes.rs`](../../asm-admin-core/src/action_bytes.rs)
+encodes the action in a bundle. Its test checks every action type against bytes written with the ASM `v0.5.0` library.
 
 ## Upgrading to a new ASM release
 
@@ -89,25 +89,25 @@ upstream's.
    `bitcoin-bosd` versions from that tag's own `Cargo.toml`. They must match it, or the same type will exist
    twice and fail to compile.
 2. **Update every pin:**
-   - the root `Cargo.toml` (`rev` = the tag's full commit);
+   - the root `Cargo.toml` (`tag`);
    - the matching inline pins in `e2e-tests/Cargo.toml` and `desktop-app/src-tauri/Cargo.toml`;
-   - the `asm/` submodule (`git -C asm checkout <commit>`).
+   - the `asm/` submodule (`git -C asm checkout <tag>`).
    If the ASM's toolchain changed, update `rust-toolchain.toml` too.
 3. **Build and test:** `cargo build`, then `cargo test --workspace`. Fix compile errors in the two
-   `action_codec.rs` files first. `test_encode_matches_direct_strata_ssz` must pass.
+   `action_codec.rs` files first. `every_action_keeps_its_v0_5_bytes` must pass. If it cannot, then the bundle version must change.
 4. **Check the signing message.** Compare `SigningMessage::for_action` in the new release with
    [Verifying What You Sign](./verifying-what-you-sign.md) and update the doc. If the message changed, signatures
    made under the old version no longer verify.
-5. **Reset state if the wire format changed.** Old proposals can fail to decode or acquire a different meaning. Follow [Resetting state after an ASM pin bump](../operations/asm-pin-bump-reset.md) on every
-   orchestrator database and on the local stack.
+5. **Reset state if the wire format changed.** Old proposals can fail to decode or acquire a different meaning. Add a coordinator migration that
+   removes them, and reset the local stack with `./scripts/local-stack.sh --clean`.
 6. **Release together.** Ship a new orchestrator and a new desktop build at the same time. A desktop on one ASM
    version and an orchestrator on another will not agree on proposals.
 7. **Record it.** Update the version table above. For a wire-format change, write an ADR, as was done for
-   ADR-008.
+   ADR-009.
 
 ## Risks
 
-- **Release candidate.** `v0.5.0-rc.1` is not a final release. Expect at least one more upgrade before mainnet.
+- **Release candidate.** The bridge tag `v0.4.0-rc.3` is not a final release.
 - **Pre-1.0 upstream.** Alpen crates change their APIs between releases; the move from Borsh to SSZ is one example.
   Treat each upgrade as a code change, not a routine bump.
 - **Repeated pins.** Inline test dependencies can drift from the root pins. If they do, the tests

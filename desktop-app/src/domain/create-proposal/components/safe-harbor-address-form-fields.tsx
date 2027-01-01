@@ -2,7 +2,7 @@ import { useFormContext, useWatch } from 'react-hook-form'
 import { SafeHarborNote } from '@/components/safe-harbor-note'
 import { FROZEN_DESTINATION_NOTE } from '@/lib/defcon-copy'
 import type { SafeHarborStatus } from '@/api/asm-state'
-import { useSafeHarborActionHex } from '../hooks/use-safe-harbor-action-hex'
+import { useSafeHarborAddressError } from '../hooks/use-safe-harbor-address-error'
 import type { CreateProposalFormValues } from '../model/create-proposal.schema'
 import { fieldErrorClass, monoInputClass } from '../model/create-proposal-form-styles'
 
@@ -18,14 +18,7 @@ type Props = {
 const MIN_PLAUSIBLE_ADDRESS_LENGTH = 40
 
 /**
- * The destination the bridge sweeps to, and the exact value the signer's device will display for
- * it.
- *
- * The address is what an operator holds; the BOSD descriptor is what the device shows. The
- * conversion between them is this application's, which makes it the one step of this action where a
- * defect would be invisible — so the descriptor is printed under the address, decoded by the same Rust
- * codec that builds the action, rather than composed in TypeScript or left for the signer to take on
- * trust.
+ * The destination the bridge sweeps to. The signer's device shows the same address.
  *
  * The full signing message is not here: nothing is signed on this screen. It is on the preview and
  * the sign view, where the signature is given.
@@ -41,9 +34,7 @@ export function SafeHarborAddressFormFields({ safeHarbor, isLoadingSafeHarbor }:
 	// Attempted whenever the Zod rules pass. The earlier version read as if that guard filtered
 	// invalid addresses; it never could, because the address is validated in Rust and the validator
 	// has no opinion about it.
-	const { descriptorHex, error: buildError } = useSafeHarborActionHex(
-		errors.newSafeHarborAddress === undefined ? address : '',
-	)
+	const buildError = useSafeHarborAddressError(errors.newSafeHarborAddress === undefined ? address : '')
 
 	// The builder's rejection answers "is this a destination I can use", which is the question the
 	// field asks — so it belongs under the field, and only once the signer has typed something long
@@ -67,9 +58,8 @@ export function SafeHarborAddressFormFields({ safeHarbor, isLoadingSafeHarbor }:
 					</div>
 				) : (
 					<div className="rounded-xl border border-accent-border bg-highlight-surface p-3">
-						<div className="flex flex-col gap-1 rounded-lg border border-[#e5e7eb] bg-white px-4 py-3">
+						<div className="rounded-lg border border-[#e5e7eb] bg-white px-4 py-3">
 							<span className="break-all font-mono text-body text-[#374151]">{safeHarbor.address}</span>
-							<span className="break-all font-mono text-label text-[#9ca3af]">{safeHarbor.addressHex}</span>
 						</div>
 					</div>
 				)}
@@ -98,19 +88,6 @@ export function SafeHarborAddressFormFields({ safeHarbor, isLoadingSafeHarbor }:
 					<p className="mt-1 text-label text-emphasis-soft">
 						Must be a taproot address on this network. Every bridge output would sweep here.
 					</p>
-				)}
-				{/* Only for an address the builder accepted: a descriptor under a rejected address would
-				    read as a value the device could show. */}
-				{addressError === undefined && descriptorHex !== null && (
-					<div className="mt-3" data-testid="e2e-safe-harbor-descriptor">
-						<p className="m-0 text-body font-medium text-emphasis">Your signer will display</p>
-						<code className="mt-1.5 block break-all rounded-lg border border-[#e5e7eb] bg-bg-surface px-3 py-2.5 font-mono text-body text-emphasis">
-							{descriptorHex}
-						</code>
-						<p className="mt-1 text-label text-emphasis-soft">
-							The destination appears on the device as this descriptor, not as an address — compare that line.
-						</p>
-					</div>
 				)}
 			</div>
 		</div>

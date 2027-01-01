@@ -42,12 +42,11 @@ impl Database {
                 .map(|(_, body)| BundleFile::from_json(body).map_err(Into::into))
                 .collect(),
             Self::Postgres(pool) => {
-                let bodies: Vec<String> = sqlx::query_scalar(
-                    "SELECT body FROM asm_admin_bundles WHERE role = $1 ORDER BY id",
-                )
-                .bind(role.name())
-                .fetch_all(pool)
-                .await?;
+                let bodies: Vec<String> =
+                    sqlx::query_scalar("SELECT body FROM asm_bundles WHERE role = $1 ORDER BY id")
+                        .bind(role.name())
+                        .fetch_all(pool)
+                        .await?;
 
                 bodies
                     .iter()
@@ -79,14 +78,13 @@ impl Database {
                     .bind(ASM_BUNDLE_LOCK)
                     .execute(&mut *transaction)
                     .await?;
-                let stored =
-                    sqlx::query_as("SELECT role, body FROM asm_admin_bundles WHERE id = $1")
-                        .bind(&id)
-                        .fetch_optional(&mut *transaction)
-                        .await?;
+                let stored = sqlx::query_as("SELECT role, body FROM asm_bundles WHERE id = $1")
+                    .bind(&id)
+                    .fetch_optional(&mut *transaction)
+                    .await?;
                 let file = merge(upload, stored.as_ref())?;
                 sqlx::query(
-                    "INSERT INTO asm_admin_bundles (id, role, body) VALUES ($1, $2, $3)
+                    "INSERT INTO asm_bundles (id, role, body) VALUES ($1, $2, $3)
                      ON CONFLICT (id) DO UPDATE SET body = EXCLUDED.body",
                 )
                 .bind(id)

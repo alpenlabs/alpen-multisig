@@ -1,10 +1,10 @@
 use asm_admin_core::{
+    action_bytes,
     bundle::LIFETIME_SECONDS,
     status::{matching_cancel, Status},
 };
 use bitcoin::Network;
 use serde::Serialize;
-use ssz::Encode;
 use strata_asm_txs_admin::{
     actions::{MultisigAction, UpdateAction},
     signing_message::SigningMessage,
@@ -153,7 +153,7 @@ impl LocalDatabase {
                 bundle_id: id.clone(),
                 authority,
                 seq_no: bundle.seq_no().to_string(),
-                action_hex: hex::encode(bundle.action().as_ssz_bytes()),
+                action_hex: hex::encode(action_bytes::encode(bundle.action())),
                 action_type,
                 title,
                 status: held.observation.status(),

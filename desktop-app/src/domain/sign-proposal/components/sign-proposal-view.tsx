@@ -147,8 +147,8 @@ function SafeHarborAddressDetails({
 
 	// `isEnacted` is a constant on this screen: nothing enacted is ever signed.
 	const change = buildSafeHarborChange({
-		installed: safeHarbor === null ? null : { address: safeHarbor.address, addressHex: safeHarbor.addressHex },
-		proposed: { address: action.address, addressHex: action.addressHex },
+		installed: safeHarbor === null ? null : { address: safeHarbor.address },
+		proposed: { address: action.address },
 		isEnacted: false,
 	})
 
@@ -165,20 +165,13 @@ function SafeHarborAddressDetails({
 					New sweep destination
 				</p>
 				{/* The comparison the create form gave the signer who drafted this, on the screen every
-				    other signer commits from. Each destination carries its descriptor as well as its
-				    address: the descriptor is what the device renders, so it is the one a signer can
-				    actually check. When the installed destination cannot be read there is no
+				    other signer commits from. The device shows the same address. When the installed destination cannot be read there is no
 				    comparison to make, and the proposed one is shown alone rather than in a column
 				    whose header would claim more than is known. */}
 				<div className="mt-2 overflow-hidden rounded-lg border border-[#e5e7eb]">
 					{change === null ? (
-						<div className="flex flex-col gap-2 px-3 py-2.5">
-							{action.address.length > 0 && (
-								<span className="break-all font-mono text-[12px] leading-5 text-[#111827]">{action.address}</span>
-							)}
-							<code className="block break-all font-mono text-[12px] leading-5 text-[#6b7280]">
-								{action.addressHex}
-							</code>
+						<div className="px-3 py-2.5">
+							<span className="break-all font-mono text-[12px] leading-5 text-[#111827]">{action.address}</span>
 						</div>
 					) : (
 						<SafeHarborChangeTable change={change} />
@@ -196,7 +189,7 @@ function SafeHarborAddressDetails({
 						error={null}
 						testId="e2e-sign-safe-harbor-signing-message"
 						labelId="sign-safe-harbor-signing-message-label"
-						hint="This is exactly what you are signing. The destination appears in it as a descriptor, not as an address."
+						hint="This is exactly what you are signing."
 					/>
 				</div>
 			)}

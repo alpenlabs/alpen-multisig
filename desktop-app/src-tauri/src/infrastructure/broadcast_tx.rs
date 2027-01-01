@@ -1,3 +1,4 @@
+use asm_admin_core::action_bytes;
 use bitcoin::{
     absolute::LockTime,
     hashes::Hash,
@@ -8,9 +9,7 @@ use bitcoin::{
     transaction::Version,
     Address, Amount, Network, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness,
 };
-use ssz::Decode;
 use strata_asm_admin_threshold_sig::{IndexedSignature, SignatureSet};
-use strata_asm_txs_admin::actions::MultisigAction;
 use strata_asm_txs_admin::parser::SignedPayload;
 use strata_asm_txs_admin::signing_message::SigningMessage;
 use strata_crypto::keys::compressed::CompressedPublicKey;
@@ -36,8 +35,8 @@ pub fn build_signed_payload_bytes(
     sighash: &[u8; 32],
 ) -> Result<Vec<u8>, String> {
     let action_bytes = hex::decode(action_hex).map_err(|e| format!("invalid action hex: {e}"))?;
-    let action = MultisigAction::from_ssz_bytes(&action_bytes)
-        .map_err(|e| format!("invalid SSZ action: {e:?}"))?;
+    let action =
+        action_bytes::decode(&action_bytes).map_err(|e| format!("invalid SSZ action: {e:?}"))?;
 
     let secp = Secp256k1::new();
     let msg = Message::from_digest_slice(sighash).map_err(|e| format!("invalid sighash: {e}"))?;
@@ -134,8 +133,8 @@ pub fn compute_sighash(
     network: bitcoin::Network,
 ) -> Result<[u8; 32], String> {
     let action_bytes = hex::decode(action_hex).map_err(|e| format!("invalid action hex: {e}"))?;
-    let action = MultisigAction::from_ssz_bytes(&action_bytes)
-        .map_err(|e| format!("invalid SSZ action: {e:?}"))?;
+    let action =
+        action_bytes::decode(&action_bytes).map_err(|e| format!("invalid SSZ action: {e:?}"))?;
     Ok(SigningMessage::for_action(&action, seq_no, network)
         .compute_sighash()
         .0)
@@ -218,7 +217,7 @@ impl Reveal {
         change_script: ScriptBuf,
     ) -> Result<Self, String> {
         let bytes = hex::decode(action_hex).map_err(|error| error.to_string())?;
-        let action = MultisigAction::from_ssz_bytes(&bytes)
+        let action = action_bytes::decode(&bytes)
             .map_err(|error| format!("invalid SSZ action: {error:?}"))?;
         let tag = action.tag();
         let tag_script = ParseConfig::new(magic_bytes)
@@ -582,7 +581,7 @@ mod recovery_id_tests {
         let mut indexed = [0u8; 65];
         indexed[0] = recid.to_i32() as u8;
         indexed[1..].copy_from_slice(&compact);
-        let action = MultisigAction::from_ssz_bytes(&hex::decode(&action_hex).unwrap()).unwrap();
+        let action = action_bytes::decode(&hex::decode(&action_hex).unwrap()).unwrap();
         let expected = SignedPayload::new(
             3,
             action,

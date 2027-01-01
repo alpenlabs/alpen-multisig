@@ -162,7 +162,7 @@ async fn run_ol_stf_vk_update_enacted(fixture: &SignerUpdateEnactedFixture) -> a
         &payload_bytes,
         bitcoin::Network::Regtest,
         &action_hex,
-        harness.asm_params.magic,
+        harness.asm_params.genesis.magic,
         change_spk,
     ))?;
     let amount = anyhow_string(reveal.commit_amount())?;

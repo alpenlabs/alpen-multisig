@@ -3,7 +3,7 @@
 # ADR-001: Alpen Crate Dependency Strategy
 
 **Status:** Accepted (superseded in parts on 2026-04-17 — see "Revision history")
-**Date:** 2026-04-08, updated 2026-04-17, pin tables updated 2026-10-27
+**Date:** 2026-04-08, updated 2026-04-17, pin tables updated 2027-01-01
 **Context:** Strata Multisig depends on several Rust crates from the Alpen ecosystem that are not published to crates.io.
 
 ## Decision
@@ -16,8 +16,9 @@ All Alpen/Strata crates are consumed as **git dependencies** since none are publ
 
 | Source repo | Pin method | Rationale |
 |-------------|-----------|-----------|
-| `alpenlabs/asm` | `rev` | The dedicated ASM repo was spun off on 2026-03-17. Pinned by the full commit of a tag, so the pin is unambiguous and still names a release. Current rev `7ada090` equals tag `v0.5.0-rc.1` ([ADR-008](./008-asm-pin-v0.5-signer-address.md)). |
-| `alpenlabs/strata-common` | `tag` | Pin to the tag the pinned `asm` workspace itself uses. Currently `v0.4.0`. |
+| `alpenlabs/asm` | `tag` | The dedicated ASM repo was spun off on 2026-03-17. Currently `v0.6.2` ([ADR-009](./009-asm-pin-v0.6.md)). |
+| `alpenlabs/strata-bridge` | `tag` | Uses the same ASM tag as the app, so that both share one copy of the ASM crates. Currently `v0.4.0-rc.3`. |
+| `alpenlabs/strata-common` | `tag` | Pin to the tag the pinned `asm` workspace itself uses. Currently `v0.6.0`. |
 
 **Prefer `tag` over `rev` whenever possible.** Tags are human-readable, auditable, and tied to explicit release decisions. Use `rev` only when required features are not yet tagged.
 
@@ -25,9 +26,9 @@ All Alpen/Strata crates are consumed as **git dependencies** since none are publ
 
 Upstream PR `alpenlabs/asm#8` (2026-03-25) replaced Borsh with SSZ as the wire format for `MultisigAction` and every admin tx type. `alpenlabs/alpen/main` itself now consumes the SSZ-based `alpenlabs/asm` crates, so no Borsh-compatible version of ASM crates exists upstream.
 
-Our codec (`infrastructure/action_codec.rs`) uses `ssz::{Encode, Decode}`. **On-chain signatures were unaffected by that rewrite**: `sighash_payload()` is hand-coded in upstream (SPS-65) and is byte-identical across the Borsh→SSZ change. Later bumps did change it: at `v0.5.0-rc.1` the signed message carries a `Network:` line and admin signers are P2WPKH witness programs, so signatures from earlier pins do not verify ([ADR-008](./008-asm-pin-v0.5-signer-address.md)).
+Our codec (`infrastructure/action_codec.rs`) uses `ssz::{Encode, Decode}`. **On-chain signatures were unaffected by that rewrite**: `sighash_payload()` is hand-coded in upstream (SPS-65) and is byte-identical across the Borsh→SSZ change. Later bumps did change it: at `v0.5.0-rc.1` the signed message carries a `Network:` line and admin signers are P2WPKH witness programs, so signatures from earlier pins do not verify ([ADR-008](./008-asm-pin-v0.5-signer-address.md)). `v0.6` changed the messages of cancels and Safe Harbor address updates and removed the SSZ encoding of a whole action ([ADR-009](./009-asm-pin-v0.6.md)).
 
-The workspace declares `ssz = { git = "https://github.com/alpenlabs/ssz-gen", tag = "v0.17.0" }` as a direct dep in `[workspace.dependencies]`.
+The workspace declares `ssz = { git = "https://github.com/alpenlabs/ssz-gen", tag = "v0.19.0" }` as a direct dep in `[workspace.dependencies]`.
 
 ### Workspace-level centralization
 
@@ -36,7 +37,7 @@ Shared dependencies are declared once in the root `Cargo.toml` under `[workspace
 ```toml
 # Root Cargo.toml
 [workspace.dependencies]
-strata-crypto = { git = "https://github.com/alpenlabs/strata-common", tag = "v0.4.0" }
+strata-crypto = { git = "https://github.com/alpenlabs/strata-common", tag = "v0.6.0" }
 
 # Member Cargo.toml
 [dependencies]
@@ -61,7 +62,7 @@ Third-party crates used alongside Alpen crates (`bitcoin`, `secp256k1`, `ssz`) m
 
 ## Crate inventory
 
-### From `alpenlabs/asm` (rev: `7ada090`, == tag `v0.5.0-rc.1`)
+### From `alpenlabs/asm` (tag: `v0.6.2`)
 
 Several crates were renamed upstream. The root `Cargo.toml` keeps our names through `package =`, shown
 in the second column. "All three" means `orchestrator-be`, `desktop-app` and `e2e-tests`.
@@ -78,7 +79,7 @@ in the second column. "All three" means `orchestrator-be`, `desktop-app` and `e2
 | `strata-asm-proto-bridge` / `strata-asm-bridge-types` | — | Bridge state, `SafeHarborAddress` | all three |
 | `strata-asm-txs-test-utils` | `strata-asm-proto-txs-test-utils` | Test helpers for admin tx construction | e2e-tests (test only) |
 
-### From `alpenlabs/strata-common` (tag: `v0.4.0`)
+### From `alpenlabs/strata-common` (tag: `v0.6.0`)
 
 | Crate | Purpose | Used by |
 |-------|---------|---------|
@@ -92,13 +93,13 @@ in the second column. "All three" means `orchestrator-be`, `desktop-app` and `e2
 
 | Crate | Source | Purpose |
 |-------|--------|---------|
-| `ssz` | `alpenlabs/ssz-gen` tag `v0.17.0` | SSZ encode/decode for `MultisigAction` and related upstream types. |
-| `bitcoin-bosd` | `alpenlabs/bitcoin-bosd` tag `v0.12.0` | Safe Harbor descriptor; same origin as the ASM workspace so the types unify. |
+| `ssz` | `alpenlabs/ssz-gen` tag `v0.19.0` | SSZ encode/decode for the action in a bundle and related upstream types. |
+| `bitcoin-bosd` | `alpenlabs/bitcoin-bosd` tag `v0.14.0` | Safe Harbor descriptor; same origin as the ASM workspace so the types unify. |
 | `corepc-node` / `bitcoind-async-client` | crates.io `0.12.0` / `0.10.8`, feature `30_2` | e2e-tests only. Requires a **Bitcoin Core 30.2** `bitcoind` on `PATH`; the suites skip without it. |
 
 ## Risks
 
-1. **Rev pin on `alpenlabs/asm`** — `7ada090` is the commit of tag `v0.5.0-rc.1`, a release candidate. Pinning the commit keeps the pin unambiguous if the tag moves.
+1. **Tag pins** — A tag can move. `Cargo.lock` records the commit, so a build with `--locked` is not affected.
 2. **Version drift** — Mitigated by centralizing all Alpen crate pins in the root `[workspace.dependencies]`. All members (including `e2e-tests`) use `workspace = true`.
 3. **Build time** — Git deps clone the full repo on clean builds. Unavoidable without crates.io publication. CI caching helps.
 4. **Nightly requirement** — The entire workspace uses nightly due to transitive deps (`ssz`). This couples us to nightly stability and may introduce unexpected breakage on toolchain updates. Mitigated by pinning a specific nightly version.
@@ -109,11 +110,12 @@ in the second column. "All three" means `orchestrator-be`, `desktop-app` and `e2
 1. Check latest tags/revs on both repos (`gh api repos/alpenlabs/asm/tags`, `gh api repos/alpenlabs/strata-common/tags`).
 2. Verify alignment: `alpenlabs/asm` and `alpenlabs/strata-common` must resolve to compatible versions (upstream typically bumps both together — see `alpenlabs/alpen/main` Cargo.toml as reference).
 3. Update `rev` / `tag` in root `Cargo.toml` `[workspace.dependencies]`.
-4. Run `cargo build` and `cargo test` (covers all workspace members including e2e-tests). Confirm `test_encode_matches_direct_strata_ssz` still passes — any divergence signals an incompatible wire format.
+4. Run `cargo build` and `cargo test` (covers all workspace members including e2e-tests). Confirm `every_action_keeps_its_v0_5_bytes` still passes — any divergence makes existing bundles unreadable.
 5. Update this ADR with the new pin values. A bump that changes the admin wire format also runs [`asm-pin-bump-reset.md`](../../operations/asm-pin-bump-reset.md), and gets its own ADR (as [ADR-007](./007-asm-pin-for-security-council.md) and [ADR-008](./008-asm-pin-v0.5-signer-address.md)).
 
 ## Revision history
 
+- **2027-01-01** — `alpenlabs/asm` `v0.6.2`, `strata-common` `v0.6.0`, `strata-bridge` `v0.4.0-rc.3`, `ssz-gen` `v0.19.0`, `bitcoin-bosd` `v0.14.0`. The ASM is pinned by tag again. See [ADR-009](./009-asm-pin-v0.6.md).
 - **2026-10-27** — Pin tables brought up to date: `alpenlabs/asm` `v0.5.0-rc.1` (`7ada090`), `strata-common` `v0.4.0`, `ssz-gen` `v0.17.0`, `bitcoin-bosd` `v0.12.0`, toolchain `nightly-2026-07-01`, Bitcoin Core 30.2 for e2e. The decisions are in [ADR-007](./007-asm-pin-for-security-council.md) (`v0.1-alpha.11`) and [ADR-008](./008-asm-pin-v0.5-signer-address.md) (`v0.5.0-rc.1`); the tables here had not followed them.
 - **2026-04-17** — ASM crates migrated from `alpenlabs/alpen` (rev `308211f`) to `alpenlabs/asm` (rev `a8559d3`) following the upstream repo split. `strata-crypto` moved from `alpenlabs/alpen` to `alpenlabs/strata-common` (tag `v0.1.0-alpha-rc16`). Internal wire format for `MultisigAction` switched from Borsh to SSZ, tracking upstream PR `alpenlabs/asm#8`. Dropped unused `strata-primitives` and `strata-test-utils`. See `docs/2-discovery/11-asm-repo-migration.md` for the full migration notes.
 - **2026-04-08** — Initial version. All Alpen crates pinned to `alpenlabs/alpen` rev `308211f` and `alpenlabs/strata-common` tag `v0.1.0-alpha-rc11`.

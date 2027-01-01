@@ -18,18 +18,11 @@ pub struct MultisigConfigDto {
     pub threshold: u8,
 }
 
-/// The bridge's safe harbor, in both the form a signer recognises and the form their device
-/// shows.
-///
-/// `address_hex` is the BOSD descriptor — what upstream renders into the signing message — and
-/// `address` is the same destination written for the active network. Both travel because they
-/// answer different questions: one is comparable against a device screen, the other against a
-/// wallet.
+/// The bridge's safe harbor. `address` is for the active network.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SafeHarborStatusDto {
     pub activated: bool,
-    pub address_hex: String,
     pub address: String,
 }
 
@@ -88,19 +81,13 @@ pub async fn get_safe_harbor_status(
 ) -> Result<SafeHarborStatusDto, String> {
     let rpc_url = strata_rpc_url(&node_config)?;
     let safe_harbor = asm_status_rpc::fetch_safe_harbor(&rpc_url).await?;
-    // A network that cannot be resolved blanks only the address: the hex is what the device shows
-    // and what the no-op rule compares, so it must survive a misconfigured environment.
-    let address = network_env::network_from_env()
-        .ok()
-        .and_then(|network| {
-            SafeHarborDescriptor::from_hex(&safe_harbor.address_hex)
-                .ok()
-                .map(|d| d.to_address(network))
-        })
-        .unwrap_or_default();
+    let network = network_env::network_from_env().map_err(|e| e.to_string())?;
+    let address = SafeHarborDescriptor::from_hex(&safe_harbor.address_hex)
+        .map_err(|e| e.to_string())?
+        .to_address(network);
+
     Ok(SafeHarborStatusDto {
         activated: safe_harbor.activated,
-        address_hex: safe_harbor.address_hex,
         address,
     })
 }

@@ -17,9 +17,7 @@ export type AuthorityMemberships = Record<string, boolean>
 
 export type SafeHarborStatus = {
 	activated: boolean
-	/** BOSD descriptor of the current destination — what a signer's device displays. */
-	addressHex: string
-	/** The same destination as an address on the active network; empty if it could not be rendered. */
+	/** The current destination as an address on the active network. */
 	address: string
 }
 

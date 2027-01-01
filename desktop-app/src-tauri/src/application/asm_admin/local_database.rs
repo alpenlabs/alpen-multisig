@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use asm_admin_core::{
+    action_bytes,
     bundle::{
         check_incoming, Bundle, BundleFile, Checked, SignatureFile, BUNDLE_TYPE, BUNDLE_VERSION,
     },
@@ -11,7 +12,6 @@ use asm_admin_core::{
     status::{check_seq_no, matching_cancel, next_seq_no, observe, Observation, Status},
 };
 use bitcoin::{secp256k1::PublicKey, Network};
-use ssz::Encode;
 use strata_asm_admin_threshold_sig::P2wpkhAddress;
 use strata_asm_admin_types::Role;
 use strata_asm_proto_administration::QueuedUpdate;
@@ -168,7 +168,9 @@ impl<'a> Refresh<'a> {
 }
 
 pub(super) fn update_hex(update: &UpdateAction) -> String {
-    hex::encode(MultisigAction::Update(update.clone()).as_ssz_bytes())
+    hex::encode(action_bytes::encode(&MultisigAction::Update(
+        update.clone(),
+    )))
 }
 
 impl LocalDatabase {
@@ -400,7 +402,7 @@ impl LocalDatabase {
 
         Ok(PreparedCancel {
             seq_no: self.next_number(read)?.to_string(),
-            action_hex: hex::encode(action.as_ssz_bytes()),
+            action_hex: hex::encode(action_bytes::encode(&action)),
         })
     }
 

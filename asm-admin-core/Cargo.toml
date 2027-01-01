@@ -11,6 +11,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error = "0.1"
 ssz.workspace = true
+ssz_derive.workspace = true
 strata-asm-admin-threshold-sig.workspace = true
 strata-asm-admin-types.workspace = true
 strata-asm-common.workspace = true
@@ -29,4 +30,4 @@ strata-l1-envelope-fmt.workspace = true
 bitcoin-bosd.workspace = true
 strata-asm-bridge-types.workspace = true
 strata-asm-params.workspace = true
-strata-asm-spec = { git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
+strata-asm-spec = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }

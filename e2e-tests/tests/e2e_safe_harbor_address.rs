@@ -95,7 +95,8 @@ impl HarborFixture {
     fn rotation_action(&self) -> anyhow::Result<MultisigAction> {
         let destination = SafeHarborDescriptor::from_hex(NEW_DESCRIPTOR_HEX)?;
         let encoded = action_codec::encode_hex(&Action::SafeHarborAddressUpdate(destination))?;
-        ssz::Decode::from_ssz_bytes(&hex::decode(encoded)?).map_err(|e| anyhow::anyhow!("{e:?}"))
+        asm_admin_core::action_bytes::decode(&hex::decode(encoded)?)
+            .map_err(|error| anyhow::anyhow!("{error:?}"))
     }
 }
 

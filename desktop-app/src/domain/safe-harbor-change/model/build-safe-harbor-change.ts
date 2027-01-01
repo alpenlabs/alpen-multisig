@@ -1,9 +1,6 @@
-/** One destination, in the two forms a signer needs: the one they recognise and the one they verify. */
 export type SafeHarborDestination = {
-	/** Bech32m address on the active network. Empty when it could not be rendered. */
+	/** Bech32m address on the active network, as the signer's device shows it. */
 	address: string
-	/** BOSD descriptor hex — what the signer's device displays, and therefore what they compare. */
-	addressHex: string
 }
 
 export type SafeHarborChange = {

@@ -29,7 +29,6 @@ use bitcoin::secp256k1::Secp256k1;
 use bitcoin::Amount;
 use bitcoind_async_client::traits::Reader;
 use rand::rngs::OsRng;
-use ssz::Encode;
 use strata_asm_admin_types::Role;
 use strata_asm_txs_admin::actions::updates::{Defcon1Update, Defcon3Update};
 use strata_asm_txs_admin::actions::{CancelAction, MultisigAction, UpdateAction};
@@ -297,7 +296,7 @@ async fn submit_council_action(
         "fixture strata_security_council signers must match the demo mnemonics"
     );
 
-    let action_hex = hex::encode(action.as_ssz_bytes());
+    let action_hex = hex::encode(asm_admin_core::action_bytes::encode(action));
     let sighash = anyhow_string(signing::compute_sighash(
         seq_no,
         &action_hex,
@@ -352,7 +351,7 @@ async fn submit_council_action(
         &payload_bytes,
         bitcoin::Network::Regtest,
         &action_hex,
-        harness.asm_params.magic,
+        harness.asm_params.genesis.magic,
         change_spk,
     ))?;
     let amount = anyhow_string(reveal.commit_amount())?;

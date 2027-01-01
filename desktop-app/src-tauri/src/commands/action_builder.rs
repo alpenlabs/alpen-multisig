@@ -27,14 +27,9 @@ pub enum DecodedAction {
         type_id: u8,
         condition_hex: String,
     },
-    /// Both forms of one destination: `addressHex` is the BOSD descriptor, which is what the
-    /// device displays and therefore what a signer compares; `address` is the same value rendered
-    /// for the process's active network, which is what an operator recognises.
+    /// `address` is for the process's active network. The device shows the same address.
     #[serde(rename = "safe_harbor_address_update", rename_all = "camelCase")]
-    SafeHarborAddressUpdate {
-        address_hex: String,
-        address: String,
-    },
+    SafeHarborAddressUpdate { address: String },
     #[serde(rename = "defcon_1")]
     Defcon1,
     #[serde(rename = "defcon_3")]
@@ -86,14 +81,12 @@ pub fn decode_action_hex(action_hex: String) -> DecodedAction {
             condition_hex: hex::encode(&update.condition),
         },
         Ok(Action::SafeHarborAddressUpdate(destination)) => {
-            // A network that cannot be resolved must not blank the destination: the hex is the
-            // value the device shows, so it is rendered either way and only the address degrades.
-            let address = network_env::network_from_env()
-                .map(|network| destination.to_address(network))
-                .unwrap_or_default();
+            let Ok(network) = network_env::network_from_env() else {
+                return DecodedAction::Unknown { raw_hex: hex };
+            };
+
             DecodedAction::SafeHarborAddressUpdate {
-                address_hex: destination.to_bosd_hex(),
-                address,
+                address: destination.to_address(network),
             }
         }
         Ok(Action::Defcon1) => DecodedAction::Defcon1,
@@ -420,14 +413,13 @@ mod tests {
     }
 
     /// The claim upstream cannot make for us: that the address a signer typed reaches the variant
-    /// that renders tx type 14, and that what the device shows is the **descriptor hex** rather
-    /// than the address the signer entered. Run out of the builder rather than a hand-built
+    /// that renders tx type 14, and that the device shows the same address. Run out of the builder rather than a hand-built
     /// `Action`, so it covers the mapping the device actually signs over.
     ///
     /// Asserts on `lines()`, not `contains()`: a renderer that joined two lines would still pass a
     /// `contains` check and still put the wrong thing in front of a signer.
     #[test]
-    fn safe_harbor_signing_message_shows_the_descriptor_hex_not_the_address() {
+    fn safe_harbor_signing_message_shows_the_address() {
         use desktop_app::infrastructure::signing::render_signing_message;
 
         // x-only key of the generator point G, the destination the local stack ships with.
@@ -445,36 +437,27 @@ mod tests {
             .expect("build should succeed")
             .action_hex;
 
-        let message = render_signing_message(seqno, &action_hex, bitcoin::Network::Regtest)
-            .expect("message renders");
+        let message = render_signing_message(seqno, &action_hex, network).expect("message renders");
         let lines: Vec<&str> = message.lines().collect();
 
         assert_eq!(
             lines,
             vec![
                 "Strata ASM Administration v1",
-                "Network: regtest",
+                &format!("Network: {network}"),
                 "Action: Safe Harbor Address Update",
                 "Authorized By: Strata Administrator",
                 "Sequence: 17",
                 "Action Details:",
-                &format!("  New Safe Harbor Address: {descriptor_hex}"),
+                &format!("  New Safe Harbor Address: {address}"),
             ],
             "the signer must see the exact canonical seven-line message"
-        );
-
-        // The address is what the signer typed; it is deliberately *not* what they will be asked
-        // to confirm. A surface that showed only the address would leave nothing to compare
-        // against the device screen.
-        assert!(
-            !message.contains(&address),
-            "the device shows the descriptor, never the address"
         );
     }
 
     /// The decode side of the same action, which is what every read surface renders from.
     #[test]
-    fn decode_safe_harbor_update_carries_both_forms_of_the_destination() {
+    fn decode_safe_harbor_update_carries_the_address() {
         let descriptor_hex = "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
         let network = network_env::network_from_env().expect("a valid network");
         let address = SafeHarborDescriptor::from_hex(descriptor_hex)
@@ -489,11 +472,7 @@ mod tests {
             .action_hex;
 
         match decode_action_hex(action_hex) {
-            DecodedAction::SafeHarborAddressUpdate {
-                address_hex,
-                address: rendered,
-            } => {
-                assert_eq!(address_hex, descriptor_hex);
+            DecodedAction::SafeHarborAddressUpdate { address: rendered } => {
                 assert_eq!(rendered, address);
             }
             other => panic!("expected SafeHarborAddressUpdate, got {other:?}"),

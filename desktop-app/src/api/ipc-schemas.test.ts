@@ -90,7 +90,7 @@ console.log('ipc-schemas: P-023 errorCode field on ApiResult OK')
 for (const decoded of [
 	{ kind: 'defcon_1' },
 	{ kind: 'defcon_3' },
-	{ kind: 'safe_harbor_address_update', addressHex: '04' + '79'.repeat(32), address: 'bcrt1p' },
+	{ kind: 'safe_harbor_address_update', address: 'bcrt1p' },
 	{ kind: 'cancel', targetUpdateId: 7, targetActionHex: 'ab' },
 ]) {
 	assert.equal(decodedActionSchema.safeParse(decoded).success, true, `decodedActionSchema must accept ${decoded.kind}`)

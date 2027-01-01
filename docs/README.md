@@ -49,6 +49,7 @@ flowchart LR
 | Security Council — safe harbor address build plan (V4 phases) | [`specs/security-council-safe-harbor-address-implementation.md`](./specs/security-council-safe-harbor-address-implementation.md) | Current |
 | Admin Block Payout — local database, bundles, invariants, PRD deviations | [`specs/payout-admin-local-database.md`](./specs/payout-admin-local-database.md), [`operations/payout-admin.md`](./operations/payout-admin.md) | Current |
 | ASM v0.5 bump — signer address (P2WPKH) and Harbor (feedback item 60) | [`specs/asm-v0.5-signer-address.md`](./specs/asm-v0.5-signer-address.md) | Current |
+| ASM v0.6 — cancels, Safe Harbor addresses, database update | [ADR-009](./architecture/adrs/009-asm-pin-v0.6.md) | Current |
 | Phase 1 research evidence | [`2-discovery/README.md`](./2-discovery/README.md) | Historical / reference |
 | POC / walking-skeleton specs | [`archive/poc-specs/`](./archive/poc-specs/) | Historical |
 | Codebase reviews and implementation audits | [`assessment/audits/`](./assessment/audits/) (see resolution banners) | Historical / reference |

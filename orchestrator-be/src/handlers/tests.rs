@@ -8,7 +8,6 @@ use bitcoin::{
 };
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use ssz::Encode;
 use strata_asm_txs_admin::{
     actions::{
         updates::{Defcon3Update, StrataSecurityCouncilMultisigUpdate},
@@ -240,7 +239,7 @@ fn signed(action: MultisigAction, number: u64, secrets: &[&str]) -> BundleFile {
         network: Network::Regtest,
         created_at_unix_seconds: 1,
         seq_no: number,
-        action_hex: hex::encode(action.as_ssz_bytes()),
+        action_hex: hex::encode(asm_admin_core::action_bytes::encode(&action)),
         sent_reveals: vec![],
         signatures,
     }
@@ -354,7 +353,7 @@ fn asm_status(second_council_secret: &str) -> Value {
         &"00".repeat(32),
     );
     let mut params: Value = serde_json::from_str(&example).unwrap();
-    let admin = &mut params["subprotocols"][0]["Admin"];
+    let admin = &mut params["genesis"]["subprotocols"][0]["Admin"];
     let address = |secret: &str| {
         let key = secret.parse::<SecretKey>().unwrap().public_key(SECP256K1);
 
@@ -365,7 +364,7 @@ fn asm_status(second_council_secret: &str) -> Value {
     admin["strata_security_council"]["signers"] =
         json!([address(FIRST_SECRET), address(second_council_secret)]);
     let params: AsmParams = serde_json::from_value(params).unwrap();
-    let anchor = StrataAsmSpec.construct_genesis_state(&params);
+    let anchor = StrataAsmSpec.construct_genesis_state(&params.genesis);
 
     json!({"jsonrpc":"2.0", "id":1, "result":{"cur_state":anchor}})
 }
@@ -503,7 +502,7 @@ async fn postgres_concurrent_uploads_role_separation_rotation_and_damaged_rows()
     let url = std::env::var("TEST_DATABASE_URL").unwrap();
     let pool = sqlx::PgPool::connect(&url).await.unwrap();
     sqlx::migrate!().run(&pool).await.unwrap();
-    sqlx::query("DELETE FROM asm_admin_bundles")
+    sqlx::query("DELETE FROM asm_bundles")
         .execute(&pool)
         .await
         .unwrap();
@@ -519,7 +518,7 @@ async fn postgres_concurrent_uploads_role_separation_rotation_and_damaged_rows()
         (damaged.to_json(), StatusCode::OK),
         ("broken".to_string(), StatusCode::INTERNAL_SERVER_ERROR),
     ] {
-        sqlx::query("UPDATE asm_admin_bundles SET body = $1 WHERE role = $2")
+        sqlx::query("UPDATE asm_bundles SET body = $1 WHERE role = $2")
             .bind(body)
             .bind(strata_asm_admin_types::Role::StrataSecurityCouncil.name())
             .execute(&pool)

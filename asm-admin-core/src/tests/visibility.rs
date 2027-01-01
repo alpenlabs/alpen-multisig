@@ -1,13 +1,13 @@
 //! The coordinator's enactment cases, applied to the status of a bundle where
 //! they depend on sequence, queue or timing, and to the change alone otherwise.
-use std::num::NonZeroU8;
+pub(super) use std::num::NonZeroU8;
 
 use super::*;
 use crate::visibility::{
     change,
     Change::{self, *},
 };
-use strata_asm_admin_threshold_sig::ThresholdConfigUpdate;
+pub(super) use strata_asm_admin_threshold_sig::ThresholdConfigUpdate;
 use strata_crypto::EvenPublicKey;
 use strata_predicate::{PredicateKey, PredicateTypeId};
 
@@ -19,13 +19,13 @@ fn config(threshold: u8) -> ThresholdConfigUpdate {
     ThresholdConfigUpdate::try_new(vec![], vec![], NonZeroU8::new(threshold).unwrap()).unwrap()
 }
 
-fn operator(seed: u8) -> EvenPublicKey {
+pub(super) fn operator(seed: u8) -> EvenPublicKey {
     let secret = SecretKey::from_slice(&[seed; 32]).unwrap();
 
     EvenPublicKey::from(secret.public_key(SECP256K1).x_only_public_key().0)
 }
 
-fn operators(add: Vec<EvenPublicKey>, remove: Vec<u32>) -> UpdateAction {
+pub(super) fn operators(add: Vec<EvenPublicKey>, remove: Vec<u32>) -> UpdateAction {
     UpdateAction::OperatorSet(OperatorSetUpdate::new(add, remove))
 }
 
@@ -160,7 +160,7 @@ fn defcon_one_needs_active_harbor() {
     assert_eq!(see(Some(&before), &bundle, &facts).status(), Superseded);
 }
 
-fn predicate(seed: u8) -> PredicateKey {
+pub(super) fn predicate(seed: u8) -> PredicateKey {
     PredicateKey::try_new(PredicateTypeId::Bip340Schnorr, vec![seed; 32]).unwrap()
 }
 
@@ -175,7 +175,7 @@ fn ee_verification_key_cannot_be_read() {
     );
 }
 
-fn rotation(seed: u8) -> (Bundle, Vec<u8>) {
+pub(super) fn rotation(seed: u8) -> (Bundle, Vec<u8>) {
     let descriptor =
         bitcoin_bosd::Descriptor::new_p2tr(&operator(seed).x_only_public_key().0.serialize())
             .unwrap();
@@ -409,9 +409,9 @@ fn every_multisig_variant_names_its_own_target_role() {
 fn sequencer_key_is_distinct_from_the_checkpoint_predicate() {
     let mut facts = state(100);
     facts.checkpoint_predicates.push(predicate(1));
-    let action = UpdateAction::Sequencer(SequencerUpdate::new([1; 32].into()));
+    let action = UpdateAction::Sequencer(SequencerUpdate::new(operator(1)));
     assert_eq!(visible(action.clone(), &facts), NotThere);
-    facts.sequencer_key = [1; 32].into();
+    facts.sequencer_key = operator(1).into();
     assert_eq!(visible(action, &facts), Visible);
 }
 
@@ -420,11 +420,11 @@ fn an_immediate_change_already_in_force_cannot_be_attributed() {
     let mut facts = state(100);
     facts.waiting_times.clear();
     facts.safe_harbor_active = true;
-    facts.sequencer_key = [7; 32].into();
+    facts.sequencer_key = operator(7).into();
 
     for action in [
         DEFCON_THREE,
-        UpdateAction::Sequencer(SequencerUpdate::new([7; 32].into())),
+        UpdateAction::Sequencer(SequencerUpdate::new(operator(7))),
     ] {
         let bundle = update(action, 1);
         let before = see(None, &bundle, &facts);

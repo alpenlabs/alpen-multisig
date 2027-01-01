@@ -29,11 +29,9 @@ export const decodedActionSchema = z.discriminatedUnion('kind', [
 		typeId: z.number(),
 		conditionHex: z.string(),
 	}),
-	// `address` is rendered with the process's active network; `addressHex` is the BOSD
-	// descriptor, which is what the device displays and therefore what a signer compares.
+	// `address` is for the process's active network. The device shows the same address.
 	z.object({
 		kind: z.literal('safe_harbor_address_update'),
-		addressHex: z.string(),
 		address: z.string(),
 	}),
 	z.object({ kind: z.literal('defcon_1') }),
@@ -76,11 +74,9 @@ export const currentVkSchema = z.object({
 })
 
 // Zod strips what it does not declare, so a field added on the Rust side alone would vanish here
-// in silence. `addressHex` is the BOSD descriptor the device displays; `address` is the same
-// destination rendered for the active network, and is empty when that could not be resolved.
+// in silence. `address` is the current destination, for the active network.
 export const safeHarborStatusSchema = z.object({
 	activated: z.boolean(),
-	addressHex: z.string(),
 	address: z.string(),
 })
 

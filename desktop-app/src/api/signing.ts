@@ -11,7 +11,7 @@ export type SighashResult = {
 export type DecodedAction =
 	| { kind: 'multisig_update'; role: string; addKeys: string[]; removeKeys: string[]; newThreshold: number }
 	| { kind: 'vk_update'; authority: string; typeId: number; conditionHex: string }
-	| { kind: 'safe_harbor_address_update'; addressHex: string; address: string }
+	| { kind: 'safe_harbor_address_update'; address: string }
 	| { kind: 'defcon_1' }
 	| { kind: 'defcon_3' }
 	| { kind: 'cancel'; targetUpdateId: number; targetActionHex: string }

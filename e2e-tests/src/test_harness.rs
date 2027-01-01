@@ -45,7 +45,7 @@ use corepc_node::Node;
 use rand::RngCore;
 use strata_asm_common::{AnchorState, AsmManifestHash, AsmSpec};
 use strata_asm_params::{
-    AdministrationInitConfig, AsmParams, BridgeInitConfig, CheckpointInitConfig,
+    AdministrationInitConfig, AsmParams, AsmRuntimeParams, BridgeInitConfig, CheckpointInitConfig,
     SubprotocolInstance,
 };
 use strata_asm_spec::StrataAsmSpec;
@@ -370,8 +370,8 @@ impl AsmTestHarness {
         let commit_outpoint = OutPoint::new(commit_txid, commit_vout);
 
         // Build SPS-50 compliant OP_RETURN tag
-        let op_return_script =
-            ParseConfig::new(self.asm_params.magic).encode_script_buf(&sps50_tag.as_ref())?;
+        let op_return_script = ParseConfig::new(self.asm_params.genesis.magic)
+            .encode_script_buf(&sps50_tag.as_ref())?;
 
         let op_return_output = TxOut {
             value: Amount::ZERO,
@@ -555,10 +555,12 @@ impl AsmTestHarnessBuilder {
         let genesis_view = get_l1_anchor(&client, &genesis_hash).await?;
 
         // 4. Build AsmParams via arbitrary, then apply overrides
-        let mut asm_params: AsmParams = ArbitraryGenerator::new().generate();
-        asm_params.anchor = genesis_view;
+        let mut asm_params = AsmParams {
+            genesis: ArbitraryGenerator::new().generate(),
+            runtime: AsmRuntimeParams { spec_v2: None },
+        };
 
-        for instance in &mut asm_params.subprotocols {
+        for instance in &mut asm_params.genesis.subprotocols {
             match instance {
                 SubprotocolInstance::Admin(ref mut cfg) => {
                     if let Some(ref override_cfg) = self.admin_config {
@@ -578,6 +580,8 @@ impl AsmTestHarnessBuilder {
             }
         }
 
+        // Also moves the checkpoint start to the anchor.
+        asm_params.genesis.set_anchor(genesis_view);
         let asm_params = Arc::new(asm_params);
 
         // 5. Create worker context
@@ -595,7 +599,7 @@ impl AsmTestHarnessBuilder {
         let asm_handle = AsmWorkerBuilder::new()
             .with_context(context.clone())
             .with_genesis(
-                StrataAsmSpec.construct_genesis_state(&asm_params),
+                StrataAsmSpec.construct_genesis_state(&asm_params.genesis),
                 predicate,
             )
             .with_registry(registry)

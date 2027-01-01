@@ -16,7 +16,8 @@ per-phase delivery specs are history, in
 
 All upstream claims below were read from the `asm` submodule at tags `v0.1-alpha.11` and `v0.3.1`,
 with file and line references. Where the two tags differ, [§7.1](#71-upstream-version-notes) says so.
-The workspace pin has since moved to `v0.5.0-rc.1` ([ADR-008](../architecture/adrs/008-asm-pin-v0.5-signer-address.md)); §7.1 records what
+The workspace pin has since moved to `v0.5.0-rc.1` ([ADR-008](../architecture/adrs/008-asm-pin-v0.5-signer-address.md))
+and `v0.6.2` ([ADR-009](../architecture/adrs/009-asm-pin-v0.6.md)); §7.1 records what
 that changes for this feature.
 
 ---
@@ -370,7 +371,7 @@ cascade) and a split of `AdministrationTxParseError::MalformedTransaction` into 
 format, signing-message bytes, role assignments, confirmation-depth semantics and cancel semantics
 are the same at both tags.
 
-**At `v0.5.0-rc.1`** (the current pin, [ADR-008](../architecture/adrs/008-asm-pin-v0.5-signer-address.md)) the
+**At `v0.5.0-rc.1`** ([ADR-008](../architecture/adrs/008-asm-pin-v0.5-signer-address.md)) the
 role assignments, the four actions and the confirmation-depth and cancel semantics are unchanged, but
 the wire format and the signed message are not:
 

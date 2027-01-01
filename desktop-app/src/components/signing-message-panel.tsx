@@ -11,9 +11,8 @@ type Props = {
 	testId: string
 	labelId: string
 	/**
-	 * Replaces the default note under the panel. The safe harbor form uses it to say that the
-	 * destination appears on the device as a descriptor rather than as an address — the one thing a
-	 * signer has to know to compare the two, and the reason the panel is there at all.
+	 * Replaces the default note under the panel. The safe harbor preview uses it to ask
+	 * for a comparison with the address on the device.
 	 */
 	hint?: string
 }
@@ -39,7 +38,7 @@ export function SigningMessagePanel({ message, placeholder, error, testId, label
 				<pre
 					aria-labelledby={labelId}
 					// Wraps instead of scrolling. Defcon's lines are short and never reached the edge;
-					// the safe harbor message carries a 66-character descriptor that never fits, so
+					// the safe harbor message carries a 62 to 64-character address that never fits, so
 					// the one value a signer has to compare against their device was the one value
 					// hidden past the right edge. `pre-wrap` keeps the line breaks and the indent that
 					// make the message readable; `break-words` only breaks a token that cannot fit.

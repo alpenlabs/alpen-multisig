@@ -90,10 +90,11 @@ fn council(seeds: [u8; 2]) -> AnchorState {
             .unwrap()
             .admin_id(NETWORK)
     });
-    params["subprotocols"][0]["Admin"]["strata_security_council"]["signers"] = json!(signers);
+    params["genesis"]["subprotocols"][0]["Admin"]["strata_security_council"]["signers"] =
+        json!(signers);
     let params: AsmParams = serde_json::from_value(params).unwrap();
 
-    StrataAsmSpec.construct_genesis_state(&params)
+    StrataAsmSpec.construct_genesis_state(&params.genesis)
 }
 
 fn refresh(state: &AsmState, seed: u8) -> Refresh<'_> {
@@ -234,10 +235,10 @@ fn import_is_strict_but_names_bad_signatures_and_preserves_large_numbers() {
     }
 
     let mut other = file(1, &[]);
-    let update = strata_asm_txs_admin::actions::updates::SequencerUpdate::new([1; 32].into());
+    let update = strata_asm_txs_admin::actions::updates::SequencerUpdate::new(key(1).into());
     let action =
         strata_asm_txs_admin::actions::MultisigAction::Update(UpdateAction::Sequencer(update));
-    other.action_hex = hex::encode(ssz::Encode::as_ssz_bytes(&action));
+    other.action_hex = hex::encode(asm_admin_core::action_bytes::encode(&action));
     assert_eq!(
         database.import(&read, &other.to_json()).unwrap_err(),
         "Bundle belongs to another role"
@@ -288,7 +289,7 @@ fn unknown_updates_are_scoped_to_the_role_and_followed_by_id() {
         QueuedUpdate::new(8, action, 111),
         QueuedUpdate::new(
             9,
-            UpdateAction::Sequencer(SequencerUpdate::new([1; 32].into())),
+            UpdateAction::Sequencer(SequencerUpdate::new(key(1).into())),
             112,
         ),
     ];

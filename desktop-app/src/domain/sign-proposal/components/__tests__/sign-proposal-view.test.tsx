@@ -54,7 +54,7 @@ assert.ok(!signerUpdate.includes('what you will see on your signer screen'))
 const safeHarbor = renderToStaticMarkup(
 	<SignProposalView
 		{...softwareWallet}
-		decodedAction={{ kind: 'safe_harbor_address_update', address: 'destination', addressHex: '0451aa00' }}
+		decodedAction={{ kind: 'safe_harbor_address_update', address: 'destination' }}
 	/>,
 )
 assert.ok(safeHarbor.includes(softwareWallet.signingMessage))

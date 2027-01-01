@@ -183,7 +183,7 @@ export function CreateProposalPreview({
 								error={null}
 								testId="e2e-safe-harbor-signing-message"
 								labelId="safe-harbor-preview-signing-message-label"
-								hint="This is exactly what you will be asked to sign. The destination appears in it as a descriptor, not as an address."
+								hint="This is exactly what you will be asked to sign. Check that your signer shows the same address."
 							/>
 						</div>
 					)}

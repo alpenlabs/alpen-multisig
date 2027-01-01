@@ -9,45 +9,46 @@ resolver = '2'
 
 [workspace.dependencies]
 # Alpen crates — see docs/architecture/adrs/001-alpen-crate-dependencies.md
-# From alpenlabs/asm (tag v0.5.0-rc.1 = rev 7ada090, ADR-008; upstream renames — keep Rust crate paths via `package =`)
-strata-asm-txs-admin = { package = "strata-asm-proto-admin-txs", git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
-strata-asm-params = { git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
-strata-asm-common = { git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
-strata-asm-proto-checkpoint = { git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
-strata-asm-proto-bridge = { git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
-strata-asm-proto-bridge-state = { git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
-strata-asm-bridge-types = { git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
-strata-asm-admin-threshold-sig = { git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
-strata-asm-admin-types = { git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
-strata-asm-proto-administration = { package = "strata-asm-proto-admin", git = "https://github.com/alpenlabs/asm", rev = "7ada090580ac12af9cd411254415090725efcec1" }
+# From alpenlabs/asm (ADR-009. By tag, so that strata-bridge and the app share one copy; upstream renames — keep Rust crate paths via `package =`)
+strata-asm-txs-admin = { package = "strata-asm-proto-admin-txs", git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
+strata-asm-params = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
+strata-asm-common = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
+strata-asm-proto-checkpoint = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
+strata-asm-proto-bridge = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
+strata-asm-proto-bridge-state = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
+strata-asm-bridge-types = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
+strata-asm-admin-threshold-sig = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
+strata-asm-admin-types = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
+strata-asm-proto-administration = { package = "strata-asm-proto-admin", git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
 
-# From alpenlabs/strata-common (v0.4.0 — matches alpenlabs/asm @ v0.5.0-rc.1 workspace)
-strata-crypto = { git = "https://github.com/alpenlabs/strata-common", tag = "v0.4.0" }
-strata-identifiers = { git = "https://github.com/alpenlabs/strata-common", tag = "v0.4.0" }
-strata-predicate = { git = "https://github.com/alpenlabs/strata-common", tag = "v0.4.0" }
-strata-l1-txfmt = { git = "https://github.com/alpenlabs/strata-common", tag = "v0.4.0" }
-strata-l1-envelope-fmt = { git = "https://github.com/alpenlabs/strata-common", tag = "v0.4.0" }
+# From alpenlabs/strata-common (matches the alpenlabs/asm workspace)
+strata-crypto = { git = "https://github.com/alpenlabs/strata-common", tag = "v0.6.0" }
+strata-identifiers = { git = "https://github.com/alpenlabs/strata-common", tag = "v0.6.0" }
+strata-predicate = { git = "https://github.com/alpenlabs/strata-common", tag = "v0.6.0" }
+strata-l1-txfmt = { git = "https://github.com/alpenlabs/strata-common", tag = "v0.6.0" }
+strata-l1-envelope-fmt = { git = "https://github.com/alpenlabs/strata-common", tag = "v0.6.0" }
 
-# From alpenlabs/strata-bridge `main` after PR #948 ("Tweaked N/N Internal Key") merged. The Payout
+# From alpenlabs/strata-bridge. The Payout
 # Administrator builds and checks the claim admin payout connector with the bridge's own code, so the
 # connector bytes match the bridge's exactly.
-strata-bridge-common = { git = "https://github.com/alpenlabs/strata-bridge", rev = "dc926c422b4aa46b38361ee81346f3ed7d8194a8" }
-strata-bridge-connectors = { git = "https://github.com/alpenlabs/strata-bridge", rev = "dc926c422b4aa46b38361ee81346f3ed7d8194a8" }
-strata-bridge-primitives = { git = "https://github.com/alpenlabs/strata-bridge", rev = "dc926c422b4aa46b38361ee81346f3ed7d8194a8", default-features = false }
-strata-bridge-key-deriv = { git = "https://github.com/alpenlabs/strata-bridge", rev = "dc926c422b4aa46b38361ee81346f3ed7d8194a8" }
-strata-bridge-tx-graph = { git = "https://github.com/alpenlabs/strata-bridge", rev = "dc926c422b4aa46b38361ee81346f3ed7d8194a8" }
+strata-bridge-common = { git = "https://github.com/alpenlabs/strata-bridge", tag = "v0.4.0-rc.3" }
+strata-bridge-connectors = { git = "https://github.com/alpenlabs/strata-bridge", tag = "v0.4.0-rc.3" }
+strata-bridge-primitives = { git = "https://github.com/alpenlabs/strata-bridge", tag = "v0.4.0-rc.3", default-features = false }
+strata-bridge-key-deriv = { git = "https://github.com/alpenlabs/strata-bridge", tag = "v0.4.0-rc.3" }
+strata-bridge-tx-graph = { git = "https://github.com/alpenlabs/strata-bridge", tag = "v0.4.0-rc.3" }
 asm-admin-core = { path = "asm-admin-core" }
 payout-admin-core = { path = "payout-admin-core" }
 
 # SSZ serialization (replaces Borsh for admin tx wire format after upstream PR alpenlabs/asm#8)
-ssz = { git = "https://github.com/alpenlabs/ssz-gen", tag = "v0.17.0" }
+ssz = { git = "https://github.com/alpenlabs/ssz-gen", tag = "v0.19.0" }
+ssz_derive = { git = "https://github.com/alpenlabs/ssz-gen", tag = "v0.19.0" }
 
 # Third-party (versions matched to Alpen workspace to avoid type duplication)
 bitcoin = { version = "0.32.6", features = ["serde", "base64"] }
 # Same origin and tag as the ASM workspace (asm/Cargo.toml). A crates.io `bitcoin-bosd`
 # also resolves (0.9.0, pulled in by strata-btc-types) and would not unify with the
 # `SafeHarborAddress` the bridge types expose — the mismatch only surfaces at the codec.
-bitcoin-bosd = { git = "https://github.com/alpenlabs/bitcoin-bosd", version = "0.12.0", tag = "v0.12.0" }
+bitcoin-bosd = { git = "https://github.com/alpenlabs/bitcoin-bosd", version = "0.14.0", tag = "v0.14.0" }
 secp256k1 = { version = "0.29.1", features = ["global-context", "std", "recovery"] }
 rand = "0.8"
 hex = "0.4"

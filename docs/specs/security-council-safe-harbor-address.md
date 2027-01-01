@@ -88,7 +88,8 @@ Two things are new, and both are new *kinds* of thing rather than new instances:
 
 Read from the `asm` submodule at the pinned `v0.1-alpha.11` (rev `b84eb28`).
 
-> **Current pin: `v0.5.0-rc.1`** ([ADR-008](../architecture/adrs/008-asm-pin-v0.5-signer-address.md)). The recap below was not re-read at the new tag, so
+> **Pin since 2027-01-01: `v0.6.2`** ([ADR-009](../architecture/adrs/009-asm-pin-v0.6.md)), before that `v0.5.0-rc.1`
+> ([ADR-008](../architecture/adrs/008-asm-pin-v0.5-signer-address.md)). The recap below was not re-read at the new tag, so
 > its file and line references are those of `v0.1-alpha.11`. What changed for this action:
 > [asm#284](https://github.com/alpenlabs/asm/pull/284) renames `SafeHarbour*` to `SafeHarbor*`. The
 > descriptor SSZ is unchanged, but the signed message now says `Safe Harbor` and carries a
@@ -204,6 +205,9 @@ answer. `action_needs_chain_tip` (`asm_enactment.rs:296-302`) stays exclusive to
 other action pays that RPC.
 
 ### 3. The reviewable artifact is the descriptor hex, not the address
+
+> **Outdated since ASM `v0.6`** ([ADR-009](../architecture/adrs/009-asm-pin-v0.6.md)). The device shows the address, so the
+> app shows only the address. This also applies to every other mention of the descriptor hex on a screen.
 
 **Rule:** every surface that shows the destination shows the **descriptor hex** as well, and that
 hex comes from the Rust renderer the device signs over — never composed in TypeScript.

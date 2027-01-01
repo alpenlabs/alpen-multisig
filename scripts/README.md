@@ -407,11 +407,11 @@ bitcoin-cli -regtest -datadir="$HOME/.bitcoin/asm-runner-regtest" \
 
 The ASM runner lives in the `asm/` git submodule (`git submodule update --init asm`). That submodule is not a member of this Cargo workspace, so build and run it with `--manifest-path asm/Cargo.toml`.
 
-It needs a params file for your chain. `scripts/asm-params.json` is gitignored: `local-stack.sh` writes it for the Docker chain only. For the standalone node, copy `scripts/asm-params.example.json` and set `anchor.block.blkid` to the hash of block 101 (`bitcoin-cli … getblockhash 101`).
+It needs a params file for your chain. `scripts/asm-params.json` is gitignored: `local-stack.sh` writes it for the Docker chain only. For the standalone node, copy `scripts/asm-params.example.json` and set `genesis.anchor.block.blkid` to the hash of block 101 (`bitcoin-cli … getblockhash 101`).
 
 ```bash
 cp scripts/asm-params.example.json scripts/asm-params.standalone.json
-# edit anchor.block.blkid, then:
+# edit genesis.anchor.block.blkid, then:
 cargo run --release --bin strata-asm-runner --manifest-path asm/Cargo.toml -- \
   --config scripts/asm-config.toml \
   --params scripts/asm-params.standalone.json

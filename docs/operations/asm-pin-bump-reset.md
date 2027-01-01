@@ -11,6 +11,9 @@
   ([ADR-008](../architecture/adrs/008-asm-pin-v0.5-signer-address.md)). Run on the local stack in
   Phases 5 and 7 of [`asm-v0.5-signer-address.md`](../specs/asm-v0.5-signer-address.md).
 
+- `v0.5.0-rc.1` → `v0.6.2` ([ADR-009](../architecture/adrs/009-asm-pin-v0.6.md)). The coordinator deletes its
+  ASM bundles on its first start. Skip step 1.
+
 The environment is reset with `./scripts/local-stack.sh --clean`, which covers steps 1 and 3 below.
 
 ## Why this is mandatory, not hygiene

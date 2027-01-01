@@ -1,7 +1,6 @@
 // The safe harbor address update, in the parts the frontend decides on its own
 // (docs/specs/security-council-safe-harbor-address.md AC 1, 1a, 3c). The address itself
-// is validated in Rust — bech32m does not check the curve, and the descriptor the device shows is
-// derived there — so what is left here is the menu, the authority gate and the no-op rule.
+// is validated in Rust — bech32m does not check the curve — so what is left here is the menu, the authority gate and the no-op rule.
 //
 // The two addresses below are real regtest taproot addresses for two different x-only keys — both
 // rendered by `SafeHarborDescriptor::to_address` — so the no-op assertions cannot pass by
@@ -98,7 +97,7 @@ assert.ok(hexIssues.length > 0, 'claim 4: the descriptor hex is not an address a
 assert.match(
 	hexIssues[0] ?? '',
 	/descriptor hex/,
-	'claim 4: the signer reads the descriptor on their device, so the error must say which of the two this field takes',
+	'claim 4: the error must say which of the two forms this field takes',
 )
 
 // ─── claim 5 (AC 3c): rotating to the destination already installed is refused ───

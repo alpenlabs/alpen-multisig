@@ -7,8 +7,8 @@ export const NO_OP_SAFE_HARBOR_MESSAGE =
 	'This is already the safe harbor destination, so this update would change nothing.'
 
 /**
- * The address itself is validated in Rust — it has to be, since the descriptor the device displays
- * is derived there and bech32m parsing does not check the curve. This validator owns the two rules
+ * The address itself is validated in Rust — it has to be, since bech32m
+ * parsing does not check the curve. This validator owns the two rules
  * the form can answer on its own: the field is filled in, and the destination is not the one
  * already installed.
  *
@@ -31,14 +31,14 @@ export const validateSafeHarborAddressUpdate: ActionValidator = ({ data, ctx, cu
 		return
 	}
 
-	// A descriptor hex is not what this field takes, and pasting one is the likely mistake for
-	// anyone reading the signing message. Say so, rather than letting Rust answer "not a valid
+	// A descriptor hex is not what this field takes, and pasting one is a likely mistake.
+	// Say so, rather than letting Rust answer "not a valid
 	// Bitcoin address" about a string that is a perfectly valid destination in another form.
 	if (P2TR_BOSD_HEX_PATTERN.test(address)) {
 		ctx.addIssue({
 			code: 'custom',
 			path: ['newSafeHarborAddress'],
-			message: 'Enter the taproot address, not the descriptor hex shown on your device.',
+			message: 'Enter the taproot address, not its descriptor hex.',
 		})
 		return
 	}

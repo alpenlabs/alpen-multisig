@@ -1,79 +1,82 @@
 {
-  "magic": "ALPN",
-  "anchor": {
-    "block": {
-      "height": 101,
-      "blkid": "REPLACE_WITH_64_HEX_CHARS_FROM_getblockhash_101"
+  "genesis": {
+    "magic": "ALPN",
+    "anchor": {
+      "block": {
+        "height": 101,
+        "blkid": "REPLACE_WITH_64_HEX_CHARS_FROM_getblockhash_101"
+      },
+      "next_target": 545259519,
+      "epoch_start_timestamp": 1296688602,
+      "network": "regtest"
     },
-    "next_target": 545259519,
-    "epoch_start_timestamp": 1296688602,
-    "network": "regtest"
+    "subprotocols": [
+      {
+        "Admin": {
+          "strata_administrator": {
+            "signers": [
+              "bcrt1qm0fnqwycsmy5mtnkjxfg40x2es3u8sr7zzrfw8",
+              "bcrt1qry6ppvqzpzsyfsz3lzqw8aqyc7vjq2nx78cujs",
+              "bcrt1qds726rmdrl40eans3p40ttjq3qx3fflu72qs7v"
+            ],
+            "threshold": 2
+          },
+          "strata_sequencer_manager": {
+            "signers": [
+              "bcrt1q86edcefehpvevtaaqm8acjtxkakj04nska9c5y"
+            ],
+            "threshold": 1
+          },
+          "alpen_administrator": {
+            "signers": [
+              "bcrt1q86edcefehpvevtaaqm8acjtxkakj04nska9c5y"
+            ],
+            "threshold": 1
+          },
+          "strata_security_council": {
+            "signers": [
+              "bcrt1qm0fnqwycsmy5mtnkjxfg40x2es3u8sr7zzrfw8",
+              "bcrt1qry6ppvqzpzsyfsz3lzqw8aqyc7vjq2nx78cujs"
+            ],
+            "threshold": 2
+          },
+          "confirmation_depths": {
+            "strata_admin_multisig_update": 144,
+            "strata_seq_manager_multisig_update": 144,
+            "alpen_admin_multisig_update": 144,
+            "operator_update": 144,
+            "sequencer_update": 144,
+            "ol_stf_vk_update": 144,
+            "asm_stf_vk_update": 144,
+            "ee_stf_vk_update": 144,
+            "strata_security_council_multisig_update": 144,
+            "defcon3": 144,
+            "safe_harbor_address_update": 144
+          },
+          "max_seqno_gap": 10
+        }
+      },
+      {
+        "Checkpoint": {
+          "sequencer_key": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+          "checkpoint_predicate": "AlwaysAccept",
+          "genesis_l1_height": 101,
+          "genesis_ol_blkid": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      {
+        "Bridge": {
+          "operators": [
+            "02300dc42e67165c78256d5ef816bad845428841f54f1ecb6da8a3eb1d066f4df7"
+          ],
+          "denomination": 1000000000,
+          "assignment_duration": 10000,
+          "operator_fee": 100000000,
+          "recovery_delay": 1008,
+          "safe_harbor_address": "bcrt1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqc8gma6"
+        }
+      }
+    ]
   },
-  "subprotocols": [
-    {
-      "Admin": {
-        "strata_administrator": {
-          "signers": [
-            "bcrt1qm0fnqwycsmy5mtnkjxfg40x2es3u8sr7zzrfw8",
-            "bcrt1qry6ppvqzpzsyfsz3lzqw8aqyc7vjq2nx78cujs",
-            "bcrt1qds726rmdrl40eans3p40ttjq3qx3fflu72qs7v"
-          ],
-          "threshold": 2
-        },
-        "strata_sequencer_manager": {
-          "signers": [
-            "bcrt1q86edcefehpvevtaaqm8acjtxkakj04nska9c5y"
-          ],
-          "threshold": 1
-        },
-        "alpen_administrator": {
-          "signers": [
-            "bcrt1q86edcefehpvevtaaqm8acjtxkakj04nska9c5y"
-          ],
-          "threshold": 1
-        },
-        "strata_security_council": {
-          "signers": [
-            "bcrt1qm0fnqwycsmy5mtnkjxfg40x2es3u8sr7zzrfw8",
-            "bcrt1qry6ppvqzpzsyfsz3lzqw8aqyc7vjq2nx78cujs"
-          ],
-          "threshold": 2
-        },
-        "confirmation_depths": {
-          "strata_admin_multisig_update": 144,
-          "strata_seq_manager_multisig_update": 144,
-          "alpen_admin_multisig_update": 144,
-          "operator_update": 144,
-          "sequencer_update": 144,
-          "ol_stf_vk_update": 144,
-          "asm_stf_vk_update": 144,
-          "ee_stf_vk_update": 144,
-          "strata_security_council_multisig_update": 144,
-          "defcon3": 144,
-          "safe_harbor_address_update": 144
-        },
-        "max_seqno_gap": 10
-      }
-    },
-    {
-      "Checkpoint": {
-        "sequencer_key": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
-        "checkpoint_predicate": "AlwaysAccept",
-        "genesis_l1_height": 101,
-        "genesis_ol_blkid": "0000000000000000000000000000000000000000000000000000000000000000"
-      }
-    },
-    {
-      "Bridge": {
-        "operators": [
-          "02300dc42e67165c78256d5ef816bad845428841f54f1ecb6da8a3eb1d066f4df7"
-        ],
-        "denomination": 1000000000,
-        "assignment_duration": 10000,
-        "operator_fee": 100000000,
-        "recovery_delay": 1008,
-        "safe_harbor_address": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
-      }
-    }
-  ]
+  "runtime": {}
 }

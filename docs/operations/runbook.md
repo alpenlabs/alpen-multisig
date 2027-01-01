@@ -2,6 +2,8 @@
 
 **Back up the database before updating. The update deletes all old ASM proposals, their signatures and
 their send records, including transaction IDs. This applies to finished, canceled and expired proposals too.**
+The update to ASM `v0.6` also deletes all ASM bundles, because their signatures may no longer verify. Admins
+create the open proposals again. Update the app, the coordinator and the ASM node together.
 The coordinator updates Postgres automatically on startup. It keeps block payouts data in the current
 format but deletes the older block payouts records stored by `v0.5.0-rc.1`. An older coordinator
 cannot run on the updated database. To roll back, restore the backup.

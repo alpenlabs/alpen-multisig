@@ -25,7 +25,8 @@ async fn postgres_coordinator_upgrades_and_restarts() -> anyhow::Result<()> {
         ("empty", 0),
         ("v0.4.1", 20261014120000),
         ("v0.5.0-rc.1", 20261127000000),
-        ("main", 20261210000000),
+        ("payout bundles", 20261210000000),
+        ("ASM v0.5 bundles", 20261225000000),
     ] {
         let mut database = connection.begin().await?;
         database
@@ -35,7 +36,7 @@ async fn postgres_coordinator_upgrades_and_restarts() -> anyhow::Result<()> {
             )
             .await?;
 
-        if release != "empty" {
+        if last_version != 0 {
             database.ensure_migrations_table().await?;
 
             for migration in migrations
@@ -45,7 +46,13 @@ async fn postgres_coordinator_upgrades_and_restarts() -> anyhow::Result<()> {
                 database.apply(migration).await?;
             }
 
-            database.execute(PROPOSAL).await?;
+            if last_version < 20261225000000 {
+                database.execute(PROPOSAL).await?;
+            } else {
+                database
+                    .execute("INSERT INTO asm_admin_bundles VALUES ('old', 'council', 'signed')")
+                    .await?;
+            }
         }
 
         if release == "v0.5.0-rc.1" {
@@ -54,13 +61,13 @@ async fn postgres_coordinator_upgrades_and_restarts() -> anyhow::Result<()> {
                 .await?;
         }
 
-        if release == "main" {
+        if 20261210000000 <= last_version {
             database.execute(PAYOUTS).await?;
         }
 
         migrations.run(&mut *database).await?;
         database
-            .execute("INSERT INTO asm_admin_bundles VALUES ('update', 'council', 'signed')")
+            .execute("INSERT INTO asm_bundles VALUES ('update', 'council', 'signed')")
             .await?;
         migrations.run(&mut *database).await?;
 
@@ -69,6 +76,7 @@ async fn postgres_coordinator_upgrades_and_restarts() -> anyhow::Result<()> {
             "proposal_signatures",
             "proposals",
             "payout_admin_records",
+            "asm_admin_bundles",
         ] {
             let removed: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NULL")
                 .bind(table)
@@ -77,14 +85,14 @@ async fn postgres_coordinator_upgrades_and_restarts() -> anyhow::Result<()> {
             assert!(removed, "{release} still has {table}");
         }
 
-        let body: String = sqlx::query_scalar(
-            "SELECT body FROM asm_admin_bundles WHERE id = 'update' AND role = 'council'",
-        )
-        .fetch_one(&mut *database)
-        .await?;
-        assert_eq!(body, "signed", "{release}");
+        let bundles: Vec<(String, String, String)> =
+            sqlx::query_as("SELECT id, role, body FROM asm_bundles")
+                .fetch_all(&mut *database)
+                .await?;
+        let expected = ("update".into(), "council".into(), "signed".into());
+        assert_eq!(bundles, [expected], "{release}");
 
-        if release == "main" {
+        if 20261210000000 <= last_version {
             let body: String =
                 sqlx::query_scalar("SELECT body FROM payout_admin_bundles WHERE id = 'payout'")
                     .fetch_one(&mut *database)

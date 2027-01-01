@@ -1,15 +1,14 @@
 use std::num::NonZero;
 use std::str::FromStr;
 
+use asm_admin_core::action_bytes;
 use bip39::Mnemonic;
 use bitcoin::address::KnownHrp;
 use bitcoin::bip32::{DerivationPath, Xpriv};
 use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::{ecdsa::Signature, Message, PublicKey, SecretKey, SECP256K1};
 use bitcoin::sign_message::signed_msg_hash;
-use ssz::Decode;
 use strata_asm_admin_threshold_sig::{P2wpkhAddress, ThresholdConfig};
-use strata_asm_txs_admin::actions::MultisigAction;
 use strata_asm_txs_admin::signing_message::SigningMessage;
 
 // ---------------------------------------------------------------------------
@@ -61,7 +60,7 @@ pub fn compute_sighash(
     network: bitcoin::Network,
 ) -> Result<SighashResult, String> {
     let action_bytes = hex::decode(action_hex).map_err(|e| format!("invalid action hex: {e}"))?;
-    let action = MultisigAction::from_ssz_bytes(&action_bytes)
+    let action = action_bytes::decode(&action_bytes)
         .map_err(|e| format!("invalid ssz-encoded action: {e:?}"))?;
     let digest = SigningMessage::for_action(&action, seqno, network).compute_sighash();
 
@@ -148,7 +147,7 @@ pub fn render_signing_message(
     network: bitcoin::Network,
 ) -> Result<String, String> {
     let action_bytes = hex::decode(action_hex).map_err(|e| format!("invalid action hex: {e}"))?;
-    let action = MultisigAction::from_ssz_bytes(&action_bytes)
+    let action = action_bytes::decode(&action_bytes)
         .map_err(|e| format!("invalid ssz-encoded action: {e:?}"))?;
     Ok(SigningMessage::for_action(&action, seqno, network)
         .as_str()
@@ -256,10 +255,9 @@ pub fn verify_threshold(
 mod tests {
     use super::*;
     use rand::rngs::OsRng;
-    use ssz::Encode;
     use strata_asm_admin_threshold_sig::ThresholdConfigUpdate;
     use strata_asm_txs_admin::actions::updates::StrataAdminMultisigUpdate;
-    use strata_asm_txs_admin::actions::UpdateAction;
+    use strata_asm_txs_admin::actions::{MultisigAction, UpdateAction};
 
     use crate::domain::action::Action;
     use crate::infrastructure::action_codec;
@@ -300,7 +298,7 @@ mod tests {
     }
 
     fn demo_action_hex() -> String {
-        hex::encode(build_demo_action().as_ssz_bytes())
+        hex::encode(action_bytes::encode(&build_demo_action()))
     }
 
     // -- compute_sighash tests -----------------------------------------------

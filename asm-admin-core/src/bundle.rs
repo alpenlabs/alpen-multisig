@@ -8,12 +8,16 @@ use bitcoin::{
     Network, Transaction,
 };
 use serde::{Deserialize, Serialize};
-use ssz::{Decode, Encode};
 use strata_asm_admin_threshold_sig::P2wpkhAddress;
 use strata_asm_admin_types::Role;
-use strata_asm_txs_admin::{actions::MultisigAction, signing_message::SigningMessage};
+use strata_asm_txs_admin::{
+    actions::MultisigAction, parser::EnvelopeAction, signing_message::SigningMessage,
+};
 
-use crate::state::{Authorities, Authority};
+use crate::{
+    action_bytes,
+    state::{Authorities, Authority},
+};
 
 pub const BUNDLE_TYPE: &str = "strata-asm-proposal-bundle";
 pub const BUNDLE_VERSION: u32 = 1;
@@ -156,11 +160,18 @@ pub fn check_incoming(
 
     let bytes =
         hex::decode(file.action_hex).map_err(|error| BundleError::Action(error.to_string()))?;
-    let action = MultisigAction::from_ssz_bytes(&bytes)
+    let action = action_bytes::decode(&bytes)
         .map_err(|error| BundleError::Action(format!("invalid SSZ: {error:?}")))?;
 
-    if action.as_ssz_bytes() != bytes {
+    if action_bytes::encode(&action) != bytes {
         return Err(BundleError::Action("noncanonical SSZ".into()));
+    }
+
+    // If the ASM would ignore an update, then refuse the bundle. The target of a cancel is already queued.
+    if let MultisigAction::Update(update) = &action {
+        update
+            .validate()
+            .map_err(|error| BundleError::Action(error.to_string()))?;
     }
 
     let role = action.required_role();
@@ -206,6 +217,7 @@ impl Bundle {
     }
 
     /// If we keep a reveal, then its first input carries this action and number.
+    /// For a cancel, the chain carries only the target ID.
     /// The tag selects the action type. Embedded signatures never count.
     pub fn add_reveal(&mut self, reveal: Transaction) -> bool {
         let Ok((_, tag)) = strata_l1_txfmt::extract_tx_magic_and_tag(&reveal) else {
@@ -222,7 +234,7 @@ impl Bundle {
         };
 
         payload.seqno == self.seq_no
-            && payload.action == self.action
+            && payload.action == EnvelopeAction::from(self.action.clone())
             && self.sent_reveals.insert(reveal)
     }
 
@@ -281,7 +293,7 @@ impl Bundle {
             || stored.version != BUNDLE_VERSION
             || stored.network != self.network
             || stored.seq_no != self.seq_no
-            || stored.action_hex != hex::encode(self.action.as_ssz_bytes())
+            || stored.action_hex != hex::encode(action_bytes::encode(&self.action))
         {
             return Err(StoredBundleError::Mismatch);
         }
@@ -307,7 +319,7 @@ impl Bundle {
     pub fn id(&self) -> sha256::Hash {
         let mut engine = sha256::Hash::engine();
         engine.input(&self.seq_no.to_be_bytes());
-        engine.input(&self.action.as_ssz_bytes());
+        engine.input(&action_bytes::encode(&self.action));
 
         sha256::Hash::from_engine(engine)
     }
@@ -353,7 +365,7 @@ impl Bundle {
             network: self.network,
             created_at_unix_seconds: self.created_at,
             seq_no: self.seq_no,
-            action_hex: hex::encode(self.action.as_ssz_bytes()),
+            action_hex: hex::encode(action_bytes::encode(&self.action)),
             sent_reveals: self
                 .sent_reveals
                 .iter()

@@ -41,9 +41,9 @@ const PREDICATE_META: Record<VkPredicateType, PredicateTypeMeta> = {
 	},
 	sp1_groth16: {
 		label: 'Sp1Groth16',
-		description: 'ZK proof verification (356-byte gnark VK).',
-		conditionLabel: 'Groth16 verifying key (356 bytes)',
-		conditionPlaceholder: '712 hex chars...',
+		description: 'ZK proof verification (serialized SP1 Groth16 key).',
+		conditionLabel: 'Serialized SP1 Groth16 verifying key',
+		conditionPlaceholder: 'Hex...',
 	},
 }
 

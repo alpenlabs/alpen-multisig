@@ -7,8 +7,8 @@ import { AsmContext, type Proposal } from '@/hooks/use-asm'
 import { NOTHING_DECODED } from '../../hooks/use-decoded-proposal.ts'
 import { ProposalDetail } from '../proposal-detail.tsx'
 
-const PROPOSED = { address: 'bcrt1pproposeddestination', addressHex: '0451aa00' }
-const INSTALLED = { address: 'bcrt1pinstalleddestination', addressHex: '0451bb11' }
+const PROPOSED = { address: 'bcrt1pproposeddestination' }
+const INSTALLED = { address: 'bcrt1pinstalleddestination' }
 
 const PROPOSAL: Proposal = {
 	bundleId: 'id',
@@ -60,7 +60,6 @@ const proposedOnly = render({ ...NOTHING_DECODED, safeHarborProposed: PROPOSED }
 assert.ok(proposedOnly.includes('Sweep destination'), 'the section renders without an installed destination')
 assert.ok(proposedOnly.includes('Proposed'), 'the lone destination is labeled as the proposed one')
 assert.ok(proposedOnly.includes(PROPOSED.address), 'the proposed address is shown')
-assert.ok(proposedOnly.includes(PROPOSED.addressHex), 'the proposed BOSD descriptor is shown')
 assert.ok(proposedOnly.includes('Safe Harbor address update'), 'the title names the action')
 console.log('ProposalDetail: proposed destination without installed destination OK')
 

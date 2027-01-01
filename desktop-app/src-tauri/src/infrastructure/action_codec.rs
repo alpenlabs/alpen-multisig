@@ -6,8 +6,8 @@
 
 use std::num::NonZeroU8;
 
+use asm_admin_core::action_bytes;
 use bitcoin_bosd::Descriptor;
-use ssz::{Decode, Encode};
 use strata_asm_admin_threshold_sig::{P2wpkhAddress, ThresholdConfigUpdate};
 use strata_asm_bridge_types::SafeHarborAddress;
 use strata_asm_txs_admin::actions::updates::{
@@ -18,7 +18,6 @@ use strata_asm_txs_admin::actions::updates::{
 };
 use strata_asm_txs_admin::actions::{CancelAction, MultisigAction, UpdateAction};
 use strata_crypto::EvenPublicKey;
-use strata_identifiers::Buf32;
 use strata_predicate::{PredicateKey, PredicateTypeId};
 
 use crate::domain::action::{
@@ -60,13 +59,12 @@ pub enum CodecError {
 /// Encodes a domain `Action` to canonical SSZ bytes (the signed form).
 pub fn encode(action: &Action) -> Result<Vec<u8>, CodecError> {
     let strata = to_strata_action(action)?;
-    Ok(strata.as_ssz_bytes())
+    Ok(action_bytes::encode(&strata))
 }
 
 /// Decodes canonical SSZ bytes into a domain `Action`.
 pub fn decode(bytes: &[u8]) -> Result<Action, CodecError> {
-    let strata =
-        MultisigAction::from_ssz_bytes(bytes).map_err(|e| CodecError::Decode(format!("{e:?}")))?;
+    let strata = action_bytes::decode(bytes).map_err(|e| CodecError::Decode(format!("{e:?}")))?;
     from_strata_action(strata)
 }
 
@@ -95,7 +93,7 @@ pub fn encode_cancel_hex_for_target(
         .unwrap_or(target_action_hex);
     let bytes = hex::decode(hex).map_err(|e| CodecError::Hex(e.to_string()))?;
     let target_action =
-        MultisigAction::from_ssz_bytes(&bytes).map_err(|e| CodecError::Decode(format!("{e:?}")))?;
+        action_bytes::decode(&bytes).map_err(|e| CodecError::Decode(format!("{e:?}")))?;
     let update = match target_action {
         MultisigAction::Update(u) => u,
         MultisigAction::Cancel(_) => return Err(CodecError::UnsupportedVariant("Cancel")),
@@ -106,7 +104,7 @@ pub fn encode_cancel_hex_for_target(
         ))
     })?;
     let cancel = MultisigAction::Cancel(CancelAction::new(target_id, update));
-    Ok(hex::encode(cancel.as_ssz_bytes()))
+    Ok(hex::encode(action_bytes::encode(&cancel)))
 }
 
 /// The `(target_update_id, target update hex)` carried by a cancel action, or `None` when the hex
@@ -118,13 +116,13 @@ pub fn encode_cancel_hex_for_target(
 pub fn decode_cancel_target_hex(action_hex: &str) -> Result<Option<(u32, String)>, CodecError> {
     let hex = action_hex.strip_prefix("0x").unwrap_or(action_hex);
     let bytes = hex::decode(hex).map_err(|e| CodecError::Hex(e.to_string()))?;
-    let action =
-        MultisigAction::from_ssz_bytes(&bytes).map_err(|e| CodecError::Decode(format!("{e:?}")))?;
+    let action = action_bytes::decode(&bytes).map_err(|e| CodecError::Decode(format!("{e:?}")))?;
     match action {
         MultisigAction::Cancel(cancel) => {
             let target_id = *cancel.target_id();
-            let target_hex =
-                hex::encode(MultisigAction::Update(cancel.update().clone()).as_ssz_bytes());
+            let target_hex = hex::encode(action_bytes::encode(&MultisigAction::Update(
+                cancel.update().clone(),
+            )));
             Ok(Some((target_id, target_hex)))
         }
         MultisigAction::Update(_) => Ok(None),
@@ -190,7 +188,7 @@ fn to_strata_action(action: &Action) -> Result<MultisigAction, CodecError> {
             )))
         }
         Action::SequencerKeyUpdate(update) => Ok(MultisigAction::Update(UpdateAction::Sequencer(
-            StrataSequencerUpdate::new(Buf32(*update.new_pub_key.as_bytes())),
+            StrataSequencerUpdate::new(to_strata_even_pubkey(&update.new_pub_key)?),
         ))),
         Action::SafeHarborAddressUpdate(destination) => {
             let descriptor = Descriptor::new_p2tr(destination.as_key()).map_err(|e| {
@@ -210,8 +208,13 @@ fn to_strata_action(action: &Action) -> Result<MultisigAction, CodecError> {
 fn predicate_key_from_domain(update: &VkUpdate) -> Result<PredicateKey, CodecError> {
     let type_id = PredicateTypeId::try_from(update.type_id)
         .map_err(|_| CodecError::UnsupportedPredicateType(update.type_id))?;
-    PredicateKey::try_new(type_id, update.condition.clone())
-        .map_err(|e| CodecError::Encode(format!("invalid predicate key: {e}")))
+    let key = PredicateKey::try_new(type_id, update.condition.clone())
+        .map_err(|e| CodecError::InvalidCondition(e.to_string()))?;
+    // If a condition does not parse, then the ASM ignores the update.
+    key.validate_condition()
+        .map_err(|e| CodecError::InvalidCondition(e.to_string()))?;
+
+    Ok(key)
 }
 
 fn threshold_config_update_from_domain(
@@ -259,7 +262,7 @@ fn from_strata_action(action: MultisigAction) -> Result<Action, CodecError> {
             }))
         }
         MultisigAction::Update(UpdateAction::Sequencer(update)) => {
-            let new_pub_key = EvenPubKey::new(update.into_inner().0);
+            let new_pub_key = from_strata_even_pubkey(update.pub_key());
             Ok(Action::SequencerKeyUpdate(SequencerKeyUpdate {
                 new_pub_key,
             }))
@@ -291,8 +294,7 @@ fn from_strata_action(action: MultisigAction) -> Result<Action, CodecError> {
         MultisigAction::Update(UpdateAction::Defcon1(_)) => Ok(Action::Defcon1),
         MultisigAction::Update(UpdateAction::Defcon3(_)) => Ok(Action::Defcon3),
         MultisigAction::Update(UpdateAction::SafeHarborAddress(update)) => {
-            // `to_bytes()` is the BOSD wire form — the type tag plus the payload — which is also
-            // the string the signing message renders and the device displays.
+            // `to_bytes()` is the BOSD wire form: the type tag plus the payload.
             let hex = hex::encode(update.address().as_descriptor().to_bytes());
             let destination = SafeHarborDescriptor::from_hex(&hex)?;
             Ok(Action::SafeHarborAddressUpdate(destination))
@@ -360,6 +362,28 @@ mod tests {
         })
     }
 
+    #[test]
+    fn groth16_key_is_checked_like_in_the_asm() {
+        const MAINNET_KEY: &str =
+            include_str!("../../../../asm-admin-core/src/tests/mainnet-groth16-key.hex");
+
+        let action = |condition: Vec<u8>| {
+            Action::VkUpdate(VkUpdate {
+                authority: Authority::StrataAdmin,
+                type_id: PredicateTypeId::Sp1Groth16.as_u8(),
+                condition,
+            })
+        };
+        let key = hex::decode(MAINNET_KEY.trim()).unwrap();
+        let valid = action(key.clone());
+        assert_eq!(decode(&encode(&valid).unwrap()).unwrap(), valid);
+
+        assert!(matches!(
+            encode(&action(key[..356].to_vec())),
+            Err(CodecError::InvalidCondition(_))
+        ));
+    }
+
     /// The round trip alone would pass on a codec that agreed with itself and with nobody else —
     /// mapping both arms to Defcon *3* round-trips just as happily. The tx type is what pins the
     /// bytes to the action the Security Council means to sign.
@@ -371,7 +395,7 @@ mod tests {
 
         assert_eq!(decode(&encoded).expect("decode ok"), Action::Defcon1);
 
-        let upstream = MultisigAction::from_ssz_bytes(&encoded).expect("upstream decodes it");
+        let upstream = action_bytes::decode(&encoded).expect("upstream decodes it");
         let MultisigAction::Update(update) = upstream else {
             panic!("Defcon 1 is an update, not a cancel");
         };
@@ -396,7 +420,7 @@ mod tests {
         let encoded = encode(&action).expect("encode ok");
         assert_eq!(decode(&encoded).expect("decode ok"), action);
 
-        let upstream = MultisigAction::from_ssz_bytes(&encoded).expect("upstream decodes it");
+        let upstream = action_bytes::decode(&encoded).expect("upstream decodes it");
         let MultisigAction::Update(update) = upstream else {
             panic!("a safe harbor rotation is an update, not a cancel");
         };
@@ -428,7 +452,7 @@ mod tests {
 
         assert_eq!(decode(&encoded).expect("decode ok"), Action::Defcon3);
 
-        let upstream = MultisigAction::from_ssz_bytes(&encoded).expect("upstream decodes it");
+        let upstream = action_bytes::decode(&encoded).expect("upstream decodes it");
         let MultisigAction::Update(update) = upstream else {
             panic!("Defcon 3 is an update, not a cancel");
         };
@@ -473,7 +497,7 @@ mod tests {
         let strata_update = StrataAdminMultisigUpdate::new(config_update);
         let strata_action =
             MultisigAction::Update(UpdateAction::StrataAdminMultisig(strata_update));
-        let direct_bytes = strata_action.as_ssz_bytes();
+        let direct_bytes = action_bytes::encode(&strata_action);
 
         let domain_bytes = encode(&sample_action()).unwrap();
         assert_eq!(domain_bytes, direct_bytes);
@@ -504,7 +528,7 @@ mod tests {
 
         assert_eq!(decode(&encoded).expect("decode ok"), action);
 
-        let upstream = MultisigAction::from_ssz_bytes(&encoded).expect("upstream decodes it");
+        let upstream = action_bytes::decode(&encoded).expect("upstream decodes it");
         let MultisigAction::Update(update) = upstream else {
             panic!("council signer update is an update, not a cancel");
         };
@@ -542,7 +566,7 @@ mod tests {
         let strata_update = StrataSecurityCouncilMultisigUpdate::new(config_update);
         let strata_action =
             MultisigAction::Update(UpdateAction::StrataSecurityCouncilMultisig(strata_update));
-        let direct_bytes = strata_action.as_ssz_bytes();
+        let direct_bytes = action_bytes::encode(&strata_action);
 
         let domain_bytes = encode(&sample_council_signer_update_action()).unwrap();
         assert_eq!(domain_bytes, direct_bytes);
@@ -587,7 +611,7 @@ mod tests {
         .expect("valid config update");
         let strata_update = AlpenAdminMultisigUpdate::new(config_update);
         let strata_action = MultisigAction::Update(UpdateAction::AlpenAdminMultisig(strata_update));
-        let direct_bytes = strata_action.as_ssz_bytes();
+        let direct_bytes = action_bytes::encode(&strata_action);
 
         let domain_bytes = encode(&sample_alpen_admin_action()).unwrap();
         assert_eq!(domain_bytes, direct_bytes);
@@ -671,7 +695,7 @@ mod tests {
         let strata_update = StrataSeqManagerMultisigUpdate::new(config_update);
         let strata_action =
             MultisigAction::Update(UpdateAction::StrataSeqManagerMultisig(strata_update));
-        let direct_bytes = strata_action.as_ssz_bytes();
+        let direct_bytes = action_bytes::encode(&strata_action);
 
         let domain_bytes = encode(&sample_seq_manager_action()).unwrap();
         assert_eq!(domain_bytes, direct_bytes);
@@ -703,9 +727,11 @@ mod tests {
     fn test_sequencer_key_update_encode_matches_direct_strata_ssz() {
         let even_key_hex = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
         let bytes = hex::decode(even_key_hex).unwrap();
-        let strata_update = StrataSequencerUpdate::new(Buf32(bytes.try_into().unwrap()));
+        let strata_update = StrataSequencerUpdate::new(
+            to_strata_even_pubkey(&EvenPubKey::new(bytes.try_into().unwrap())).unwrap(),
+        );
         let strata_action = MultisigAction::Update(UpdateAction::Sequencer(strata_update));
-        let direct_bytes = strata_action.as_ssz_bytes();
+        let direct_bytes = action_bytes::encode(&strata_action);
 
         let domain_bytes = encode(&sample_sequencer_key_update_action()).unwrap();
         assert_eq!(domain_bytes, direct_bytes);
@@ -724,7 +750,7 @@ mod tests {
 
         let strata_update = StrataOsu::new(vec![strata_pk], vec![5]);
         let strata_action = MultisigAction::Update(UpdateAction::OperatorSet(strata_update));
-        let direct_bytes = strata_action.as_ssz_bytes();
+        let direct_bytes = action_bytes::encode(&strata_action);
 
         let domain_bytes = encode(&sample_operator_set_action()).unwrap();
         assert_eq!(domain_bytes, direct_bytes);

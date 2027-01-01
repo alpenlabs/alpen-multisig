@@ -3,7 +3,6 @@ use bitcoin::{
     Network,
 };
 use serde_json::json;
-use ssz::Encode;
 use strata_asm_admin_threshold_sig::P2wpkhAddress;
 use strata_asm_admin_types::{Role, UpdateTxType};
 use strata_asm_proto_administration::QueuedUpdate;
@@ -11,8 +10,10 @@ use strata_asm_txs_admin::{
     actions::{updates::*, CancelAction, MultisigAction, UpdateAction},
     signing_message::SigningMessage,
 };
+use strata_predicate::{PredicateKey, PredicateTypeId};
 
 use crate::{
+    action_bytes::encode,
     bundle::*,
     state::{decode_anchor, AsmState, Authority},
     status::{
@@ -21,7 +22,10 @@ use crate::{
     },
 };
 
+mod action_bytes;
 mod visibility;
+
+use visibility::operator;
 
 const NETWORK: Network = Network::Regtest;
 const NOW: u64 = 1_766_300_000;
@@ -105,7 +109,7 @@ fn file_for_network(
         network,
         created_at_unix_seconds: NOW,
         seq_no,
-        action_hex: hex::encode(action.as_ssz_bytes()),
+        action_hex: hex::encode(encode(&action)),
         sent_reveals: vec![],
         signatures,
     }
@@ -152,7 +156,7 @@ fn genesis() -> strata_asm_common::AnchorState {
     );
     let params: AsmParams = serde_json::from_str(&example).unwrap();
 
-    StrataAsmSpec.construct_genesis_state(&params)
+    StrataAsmSpec.construct_genesis_state(&params.genesis)
 }
 
 #[test]
@@ -274,6 +278,25 @@ fn wrong_type_version_network_and_bad_action_are_refused() {
     }
 }
 
+#[test]
+fn an_update_with_a_malformed_verification_key_is_refused() {
+    const MAINNET_KEY: &str = include_str!("tests/mainnet-groth16-key.hex");
+
+    let action = |condition: Vec<u8>| {
+        let key = PredicateKey::try_new(PredicateTypeId::Sp1Groth16, condition).unwrap();
+
+        MultisigAction::Update(UpdateAction::OlStfVk(OlStfVkUpdate::new(key)))
+    };
+    let key = hex::decode(MAINNET_KEY.trim()).unwrap();
+    check(file(action(key.clone()), 1, &[1]));
+
+    let truncated = file(action(key[..356].to_vec()), 1, &[1]);
+    assert!(matches!(
+        check_incoming(truncated, NETWORK, NOW, &state(1).authorities),
+        Err(BundleError::Action(_))
+    ));
+}
+
 fn assert_left_out(source: BundleFile) {
     let key = source.signatures[0].signer_pubkey.clone();
     let received = check(source);
@@ -292,7 +315,7 @@ fn signature_for_another_sequence_number_is_left_out() {
 #[test]
 fn signature_for_another_action_is_left_out() {
     let mut source = file(MultisigAction::Update(DEFCON_ONE), 1, &[1]);
-    source.action_hex = hex::encode(MultisigAction::Update(DEFCON_THREE).as_ssz_bytes());
+    source.action_hex = hex::encode(encode(&MultisigAction::Update(DEFCON_THREE)));
     assert_left_out(source);
 }
 
@@ -504,9 +527,7 @@ fn next_number_uses_pending_and_approved_of_this_network_and_role_only() {
     old.created_at_unix_seconds -= LIFETIME_SECONDS;
     let expired = check(old).bundle;
     let other_role = check(file(
-        MultisigAction::Update(UpdateAction::Sequencer(SequencerUpdate::new(
-            [1; 32].into(),
-        ))),
+        MultisigAction::Update(UpdateAction::Sequencer(SequencerUpdate::new(operator(1)))),
         12,
         &[7],
     ))

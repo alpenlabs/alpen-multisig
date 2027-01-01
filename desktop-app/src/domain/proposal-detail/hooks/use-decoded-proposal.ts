@@ -111,10 +111,7 @@ export function useDecodedProposal(proposal: Proposal | null): DecodedProposalDa
 			}
 
 			if (actionRes.data.kind === 'safe_harbor_address_update') {
-				const proposed = {
-					address: actionRes.data.address,
-					addressHex: actionRes.data.addressHex,
-				}
+				const proposed = { address: actionRes.data.address }
 				void getSafeHarborStatus().then((harborRes) => {
 					if (cancelled) return
 					setDecodedData({
@@ -123,9 +120,7 @@ export function useDecodedProposal(proposal: Proposal | null): DecodedProposalDa
 						safeHarborProposed: proposed,
 						safeHarborActivated: harborRes.ok && harborRes.data.activated,
 						safeHarborChange: buildSafeHarborChange({
-							installed: harborRes.ok
-								? { address: harborRes.data.address, addressHex: harborRes.data.addressHex }
-								: null,
+							installed: harborRes.ok ? { address: harborRes.data.address } : null,
 							proposed,
 							isEnacted: proposal.status === 'enacted',
 						}),

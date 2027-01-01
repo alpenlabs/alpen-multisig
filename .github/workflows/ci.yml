@@ -102,7 +102,7 @@ jobs:
           sudo chown -R "$USER" ~/apt-cache
 
       # Ubuntu 24.04+ runners do not ship a `bitcoind` apt package; use a pinned release tarball.
-      # 30.2 matches the corepc `30_2` features the ASM v0.5 pin builds with (ADR-008). A
+      # 30.2 matches the corepc `30_2` features the ASM pin builds with (ADR-008). A
       # mismatched binary makes the regtest suites skip rather than fail.
       - name: Install Bitcoin Core (bitcoind) for regtest e2e
         env:

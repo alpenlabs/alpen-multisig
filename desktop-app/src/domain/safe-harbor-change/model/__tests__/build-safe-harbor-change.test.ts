@@ -7,11 +7,9 @@ import { buildSafeHarborChange } from '../build-safe-harbor-change.ts'
 
 const INSTALLED = {
 	address: 'bcrt1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqc8gma6',
-	addressHex: '0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
 }
 const PROPOSED = {
 	address: 'bcrt1pqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqn4zdly',
-	addressHex: `04${'02'.repeat(32)}`,
 }
 
 // Claim 1: before enactment, both sides are shown, and they are the two different destinations.

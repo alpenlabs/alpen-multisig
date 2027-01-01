@@ -14,7 +14,6 @@ use alpen_multisig_e2e_tests::fixtures::{
 use alpen_multisig_e2e_tests::test_harness::{AsmTestHarness, AsmTestHarnessBuilder};
 use bitcoin::secp256k1::{PublicKey, SecretKey, SECP256K1};
 use bitcoind_async_client::traits::Reader;
-use ssz::Decode;
 use strata_asm_admin_threshold_sig::{P2wpkhAddress, ThresholdConfig};
 use strata_asm_admin_types::{ConfirmationDepths, Role, UncheckedThresholdConfig, UpdateTxType};
 use strata_asm_params::AdministrationInitConfig;
@@ -96,7 +95,8 @@ impl RotationFixture {
             new_threshold: NonZeroU8::new(2).expect("non-zero threshold"),
         });
         let encoded = action_codec::encode_hex(&action)?;
-        Ok(MultisigAction::from_ssz_bytes(&hex::decode(encoded)?)?)
+        asm_admin_core::action_bytes::decode(&hex::decode(encoded)?)
+            .map_err(|error| anyhow::anyhow!("{error:?}"))
     }
 }
 

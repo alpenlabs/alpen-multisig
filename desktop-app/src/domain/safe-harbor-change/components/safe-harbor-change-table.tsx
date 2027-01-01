@@ -10,10 +10,6 @@ type Props = {
  * Two columns when there is a comparison to make and one when there is not — an enacted rotation
  * has no recoverable "before", and printing the live destination on both sides would read as a
  * rotation that changed nothing.
- *
- * Both forms of each destination are shown, address above descriptor. The descriptor is the value
- * the signer's device displays, so it is the one they can actually check; the address is the one
- * they recognise.
  */
 export function SafeHarborChangeTable({ change }: Props) {
 	if (change.from === null) {
@@ -62,12 +58,5 @@ export function SafeHarborChangeTable({ change }: Props) {
 }
 
 export function Destination({ destination }: { destination: SafeHarborDestination }) {
-	return (
-		<span className="flex flex-col gap-1">
-			{destination.address.length > 0 && (
-				<span className="break-all font-mono text-mono-sm leading-relaxed text-[#374151]">{destination.address}</span>
-			)}
-			<span className="break-all font-mono text-mono-sm leading-relaxed text-[#9ca3af]">{destination.addressHex}</span>
-		</span>
-	)
+	return <span className="break-all font-mono text-mono-sm leading-relaxed text-[#374151]">{destination.address}</span>
 }

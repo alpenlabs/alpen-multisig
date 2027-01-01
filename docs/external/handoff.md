@@ -115,7 +115,7 @@ Only the orchestrator and its Postgres database need deploying. Each signer inst
 **Operational rules**
 
 - **The ASM must be the real, deployed runner.** The orchestrator checks governance membership at sign-in and before storing a signature. It also reads thresholds, sequence numbers, enactment state and the Admin Block Payout deployment. If its RPC is unreachable, signers cannot sign in and proposals never reach Enacted. `mock://` ASM URLs require a test build or the `dev-mocks` feature.
-- **Orchestrator and ASM versions must match.** The code is pinned to ASM `v0.5.0-rc.1`. Some ASM upgrades change the admin wire format. After one of those, the orchestrator needs a rebuild and its stored proposals a reset. Old payloads can fail to decode, change meaning, or carry signatures that no longer verify. See [Resetting state after an ASM pin bump](../operations/asm-pin-bump-reset.md).
+- **Orchestrator and ASM versions must match.** The code is pinned to ASM `v0.6.2`. Some ASM upgrades change the admin wire format. After one of those, the orchestrator needs a rebuild and its stored proposals a reset. Old payloads can fail to decode, change meaning, or carry signatures that no longer verify. See [Resetting state after an ASM pin bump](../operations/asm-pin-bump-reset.md).
 - **Set `ORCHESTRATOR_PROFILE=production` and `BITCOIN_NETWORK=bitcoin`.**
   - Without the production profile, a missing `DATABASE_URL` silently falls back to memory, and proposals are lost on restart.
   - The network defaults to `regtest`.

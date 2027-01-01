@@ -3,9 +3,9 @@
 Use this guide to confirm, without trusting the application, that the message on your hardware signer matches the governance action you intend.
 
 > SPS-65 has no public specification to reference, so the message format below is documented from
-> the ASM source at the revision this release pins: `v0.5.0-rc.1`
-> (`7ada090580ac12af9cd411254415090725efcec1`), `SigningMessage::for_action`. Checked against that
-> source on 2026-12-04. Check it again after any ASM pin bump.
+> the ASM source at the revision this release pins: `v0.6.2`
+> (`3227c13905559fcc5c9bc1062e3031d7957e74d5`), `SigningMessage::for_action`. Checked against that
+> source on 2027-01-01. Check it again after any ASM pin bump.
 
 ## The short version
 
@@ -167,8 +167,8 @@ Value formats differ by action, and a correct message will not always show the s
 | `Bridge Operator Set Update` | `Operators to Add`, `N. Add Operator`, `Operators to Remove`, `N. Remove Operator` | Lower-case hex, 32-byte x-only key — **64 characters** |
 | `Sequencer Update` | `New Sequencer Key` | Lower-case hex, 32-byte — **64 characters** |
 | VK updates (`OL STF`, `ASM STF`, `EE STF`) | `Predicate Type`, then `Predicate Hex` **or** `Predicate Hash` | See below |
-| `Cancel` | `Target Id`, `Target Update`, then the canceled update's own detail lines | See below |
-| `Safe Harbor Address Update` | `New Safe Harbor Address` | Lower-case hex of the BOSD descriptor, a type byte `04` then the 32-byte x-only key — **66 characters**. It is not the address you typed: compare it against the descriptor the app prints under that address |
+| `Cancel` | `Target Update`, then the canceled update's own detail lines | See below |
+| `Safe Harbor Address Update` | `New Safe Harbor Address` | The taproot address on the message's network (`bc1p…` on mainnet, `tb1p…` on testnet and signet, `bcrt1p…` on regtest). Compare it against the address you were given for the Safe Harbor |
 | `Defcon 1`, `Defcon 3` | None — the message is the five header lines and has no `Action Details:` block | — |
 
 **VK updates.** The second line is `Predicate Hex: <hex>` when the condition is 32 bytes or shorter,
@@ -185,7 +185,6 @@ Action: Cancel
 Authorized By: Strata Sequencer Manager
 Sequence: 3
 Action Details:
-  Target Id: 5
   Target Update: Sequencer Update
   New Sequencer Key: 79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
 ```
@@ -193,6 +192,9 @@ Action Details:
 So under `Action: Cancel` you will see detail lines belonging to a different action type. That is
 expected — check that `Target Update` and the lines under it describe the proposal you mean to
 cancel.
+
+The message does not name the queue ID of the target. If the ASM has two identical updates in its queue,
+then the same signatures can cancel either of them.
 
 ## Verifying the hash yourself
 

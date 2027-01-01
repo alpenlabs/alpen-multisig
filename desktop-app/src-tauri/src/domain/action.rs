@@ -190,7 +190,7 @@ impl SafeHarborDescriptor {
         &self.0
     }
 
-    /// The BOSD wire form: `0x04` followed by the key. This is what the device displays.
+    /// The BOSD wire form: `0x04` followed by the key.
     pub fn to_bosd_bytes(&self) -> [u8; 33] {
         let mut out = [0u8; 33];
         out[0] = BOSD_P2TR_TAG;
@@ -198,7 +198,7 @@ impl SafeHarborDescriptor {
         out
     }
 
-    /// The BOSD wire form as hex — the exact string in the signing message's details line.
+    /// The BOSD wire form as hex.
     pub fn to_bosd_hex(&self) -> String {
         hex::encode(self.to_bosd_bytes())
     }
@@ -247,7 +247,8 @@ pub struct VkUpdate {
     pub authority: Authority,
     /// `PredicateTypeId` as raw byte: 0=NeverAccept, 1=AlwaysAccept, 10=Bip340Schnorr, 20=Sp1Groth16
     pub type_id: u8,
-    /// Backend-specific condition bytes (empty for Never/Always, 32 for Schnorr, 356 for SP1).
+    /// Backend-specific condition bytes (empty for Never/Always, 32 for Schnorr, a
+    /// serialized Groth16 key for SP1).
     pub condition: Vec<u8>,
 }
 

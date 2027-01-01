@@ -3,6 +3,7 @@
 use strata_asm_admin_threshold_sig::ThresholdConfigUpdate;
 use strata_asm_admin_types::Role;
 use strata_asm_txs_admin::actions::{MultisigAction, UpdateAction};
+use strata_identifiers::Buf32;
 
 use crate::state::{AsmState, StateError};
 
@@ -73,7 +74,9 @@ pub(crate) fn change(
             }))
         }
         UpdateAction::AsmStfVk(_) | UpdateAction::EeStfVk(_) => CannotRead,
-        UpdateAction::Sequencer(update) => visible_if(&state.sequencer_key == update.pub_key()),
+        UpdateAction::Sequencer(update) => {
+            visible_if(state.sequencer_key == Buf32::from(*update.pub_key()))
+        }
         UpdateAction::OperatorSet(update) => visible_if(
             update
                 .add_members()
