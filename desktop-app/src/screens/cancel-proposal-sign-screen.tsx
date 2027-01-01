@@ -28,7 +28,13 @@ export function CancelProposalSignScreen() {
 	const { actionId, cancel, state } = current
 	// A reorganization can move or remove the update while the device waits. A new cancel keeps the
 	// target that the screen opened with, so that the screen, the device and the signature agree.
-	const [first] = useState(current)
+	const [first, setFirst] = useState(current)
+
+	// The screen can open before the queue has loaded.
+	if (first.updateId === undefined && current.updateId !== undefined) {
+		setFirst(current)
+	}
+
 	const { proposal, update, updateId, activation, embedded } = cancel ? current : first
 	const isCurrent = cancel || (updateId === current.updateId && current.update?.isCancelable)
 	const { wallet, adapter, selectedRole, sessionTimeLabel, sessionWarning, disconnectSession } = useSession()
