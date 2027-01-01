@@ -29,7 +29,7 @@ use crate::{
 };
 pub use child::RaisePreview;
 use local_database::{LocalDatabase, Refresh};
-pub use overview::{BundleView, Overview, Target};
+pub use overview::{BundleView, Overview, Target, UnknownUpdate};
 pub use pairs::{Delivery, OwnSend};
 pub use send::SendPreview;
 pub use sync::{Refusal, Sync, SyncError};
@@ -47,6 +47,13 @@ pub struct OmittedSignature {
     pub bundle_id: String,
     pub signer_pubkey: String,
     pub reason: &'static str,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelTarget {
+    pub update_id: u32,
+    pub action_hex: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -235,10 +242,10 @@ impl AsmAdminState {
     pub async fn prepare_cancel(
         &self,
         authority: Authority,
-        id: &str,
+        target: &CancelTarget,
     ) -> Result<PreparedCancel, String> {
         self.local(authority, |database, read| {
-            database.prepare_cancel(read, id)
+            database.prepare_cancel(read, target)
         })
         .await
     }
@@ -246,13 +253,13 @@ impl AsmAdminState {
     pub async fn cancel(
         &self,
         authority: Authority,
-        target_id: &str,
+        target: &CancelTarget,
         number: u64,
         action_hex: String,
         signature: SignatureFile,
     ) -> Result<String, String> {
         self.local(authority, |database, read| {
-            database.create(read, Some(target_id), number, action_hex, signature)
+            database.create(read, Some(target), number, action_hex, signature)
         })
         .await
     }

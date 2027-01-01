@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
-import { Navigate, useNavigate, useParams } from 'react-router-dom'
+import { Navigate, useNavigate } from 'react-router-dom'
+import { useCancelTarget } from '@/domain/cancel-proposal/hooks/use-cancel-target'
 import { useAsm } from '@/hooks/use-asm'
 import { asmAdmin } from '@/api/asm-admin'
 import { computeSighash } from '@/api/signing'
 import { assertWalletPubkeyBinding } from '@/domain/sign-proposal/wallet-binding'
 import { deriveProposalActions } from '@/domain/proposal-detail/model/derive-proposal-actions'
-import { EmbeddedTarget } from '@/domain/cancel-proposal/components/cancel-target-summary'
+import { ActivationCountdown } from '@/domain/cancel-proposal/components/activation-countdown'
+import { UpdateDetails } from '@/domain/cancel-proposal/components/cancel-target-summary'
 import { ShieldAccentIcon } from '@/assets/icons'
 import { authorityDisplayName, authorityLabelForRole } from '@/lib/authority-label'
 import { deviceCopy } from '@/lib/device-copy'
@@ -22,7 +24,19 @@ import { WalletSessionControl } from '@/domain/admin-wallet/components/wallet-se
 import { useSessionAdminId } from '@/domain/admin-wallet/hooks/use-session-admin-id'
 export function CancelProposalSignScreen() {
 	const navigate = useNavigate()
-	const { actionId } = useParams<{ actionId: string }>()
+	const current = useCancelTarget()
+	const { actionId, cancel, state } = current
+	// A reorganization can move or remove the update while the device waits. A new cancel keeps the
+	// target that the screen opened with, so that the screen, the device and the signature agree.
+	const [first, setFirst] = useState(current)
+
+	// The screen can open before the queue has loaded.
+	if (first.updateId === undefined && current.updateId !== undefined) {
+		setFirst(current)
+	}
+
+	const { proposal, update, updateId, activation, embedded } = cancel ? current : first
+	const isCurrent = cancel || (updateId === current.updateId && current.update?.isCancelable)
 	const { wallet, adapter, selectedRole, sessionTimeLabel, sessionWarning, disconnectSession } = useSession()
 	const authorityLabel = authorityLabelForRole(selectedRole)
 	const signerLabel = deviceCopy(adapter.vendor).label
@@ -35,18 +49,15 @@ export function CancelProposalSignScreen() {
 	const [signError, setSignError] = useState<string | null>(null)
 	const [signResult, setSignResult] = useState<SignSighashResult | null>(null)
 
-	const { authority, signerPubkey, proposals, refresh, notice } = useAsm()
-	const selected = proposals.find((bundle) => bundle.bundleId === actionId)
-	const cancel = selected?.target ? selected : null
-	const parentProposal = cancel ? cancel.targetProposal : selected
+	const { authority, signerPubkey, overview, refresh, notice } = useAsm()
 	const flow = cancel ? 'approve' : 'initiate'
 	const [draft, setDraft] = useState<{ actionHex: string; seqNo: string } | null>(null)
 	const [sighashHex, setSighashHex] = useState('')
 	const cancelActionHex = cancel?.actionHex ?? draft?.actionHex ?? ''
 	const cancelSeqNo = cancel?.seqNo ?? draft?.seqNo ?? ''
+	const actionHex = update?.actionHex
 	const alreadySigned = cancel && deriveProposalActions(cancel, signerPubkey).alreadySigned
-	const allowed =
-		signerPubkey && (cancel ? deriveProposalActions(cancel, signerPubkey).canSign : parentProposal?.isCancelable)
+	const allowed = signerPubkey && (cancel ? deriveProposalActions(cancel, signerPubkey).canSign : isCurrent)
 	const { message: deviceMessage, messageHash: deviceMessageHash } = useDeviceSigningMessage(
 		cancelActionHex ? cancelSeqNo : null,
 		cancelActionHex ? cancelActionHex.replace(/^0x/i, '') : null,
@@ -56,11 +67,11 @@ export function CancelProposalSignScreen() {
 		messageHash: deviceMessageHash,
 	})
 
-	const targetBundleId = cancel ? null : selected?.bundleId
 	useEffect(() => {
-		if (!targetBundleId) return
+		if (cancel || updateId === undefined || !actionHex) return
+
 		let live = true
-		void asmAdmin('asm_admin_prepare_cancel', { authority, bundleId: targetBundleId }).then((result) => {
+		void asmAdmin('asm_admin_prepare_cancel', { authority, target: { updateId, actionHex } }).then((result) => {
 			if (!live) return
 			if (result.ok) setDraft(result.data)
 			else {
@@ -71,7 +82,7 @@ export function CancelProposalSignScreen() {
 		return () => {
 			live = false
 		}
-	}, [authority, targetBundleId])
+	}, [authority, cancel, updateId, actionHex])
 
 	useEffect(() => {
 		if (!cancelActionHex) return
@@ -101,6 +112,10 @@ export function CancelProposalSignScreen() {
 			return
 		}
 		if (!signerPubkey || !allowed || !actionId) return
+		const target = updateId !== undefined && actionHex ? { updateId, actionHex } : null
+
+		if (!cancel && !target) return
+
 		setIsSigning(true)
 		setSignError(null)
 		setSignResult(null)
@@ -117,7 +132,7 @@ export function CancelProposalSignScreen() {
 				? await asmAdmin('asm_admin_sign', { ...signature, bundleId: cancel.bundleId })
 				: await asmAdmin('asm_admin_cancel', {
 						...signature,
-						targetBundleId: actionId,
+						target: target!,
 						seqNo: cancelSeqNo,
 						actionHex: cancelActionHex,
 					})
@@ -136,6 +151,9 @@ export function CancelProposalSignScreen() {
 	if (wallet === null) return <Navigate to="/" replace />
 	if (!actionId) return <Navigate to="/proposals" replace />
 
+	const isGone = overview && !isSigning && !signResult && !signError && !isCurrent
+	const blocker =
+		loadError ?? (isGone ? 'This update cannot be canceled here. It left the queue or already has a cancel.' : null)
 	const flowTitle = flow === 'initiate' ? 'Initiate cancel' : 'Sign cancel'
 	const flowSubtitle =
 		flow === 'initiate'
@@ -177,19 +195,23 @@ export function CancelProposalSignScreen() {
 				</h1>
 				<p className="m-0 mt-1 text-body-sm text-[#6b7280]">{flowSubtitle}</p>
 
-				{isLoading && (
+				{isLoading && !blocker && (
 					<div className="mt-5 rounded-xl border border-[#e5e7eb] bg-white px-4 py-3 text-body text-[#6b7280]">
 						Loading…
 					</div>
 				)}
 
-				{loadError && (
+				{blocker && (
 					<div className="mt-5 rounded-xl border border-danger-border bg-danger-surface px-4 py-3">
-						<p className="m-0 text-body text-danger-deep">{loadError}</p>
+						<p className="m-0 text-body text-danger-deep">{blocker}</p>
 						<button
 							type="button"
 							className="mt-3 inline-flex items-center rounded-md border border-danger-deep bg-white px-3 py-1.5 text-label font-medium text-danger-deep transition hover:bg-danger-surface"
-							onClick={() => navigate(`/proposals/${actionId}/cancel`)}
+							onClick={() =>
+								navigate(`/proposals/${actionId}/cancel`, {
+									state,
+								})
+							}
 						>
 							Back to cancel
 						</button>
@@ -202,32 +224,29 @@ export function CancelProposalSignScreen() {
 					</div>
 				)}
 
-				{!isLoading && selected && !loadError && (
+				{(cancel || update) && !blocker && (
 					<div className="mt-5 space-y-4">
 						{/* Target proposal context */}
 						<div className="rounded-xl border border-[#e5e7eb] bg-white px-6 py-5 shadow-sm">
-							<p className="m-0 text-mono-sm font-semibold uppercase tracking-wider text-[#9ca3af]">Target proposal</p>
+							<p className="m-0 text-mono-sm font-semibold uppercase tracking-wider text-[#9ca3af]">Update to cancel</p>
 							<p className="m-0 mt-1 text-body-sm font-medium text-[#111827]">
-								{parentProposal ? 'Proposal #' + parentProposal.seqNo : 'Queue update ID ' + cancel?.target?.updateId} ·{' '}
-								{authorityDisplayName(selected.authority)}
+								{proposal ? 'Proposal #' + proposal.seqNo : embedded?.title} · {authorityDisplayName(authority)}
 							</p>
 							<p className="m-0 mt-0.5 text-label text-[#6b7280]">
 								This cancel action will remove the queued update from the activation queue.
 							</p>
+							{!proposal && embedded && <UpdateDetails {...embedded} />}
+							{activation !== null && activation !== undefined && (
+								<div className="mt-3">
+									<ActivationCountdown activationHeight={activation} currentHeight={overview?.asmHeight} />
+								</div>
+							)}
 						</div>
 
-						{!parentProposal && cancel?.target && <EmbeddedTarget {...cancel.target} />}
 						{/* What the device will render for this signature. Shown only while there is something
 						    to sign, and next to the button, because the comparison happens with the device
 						    already prompting. The hint carries its own card, so it needs no wrapper. */}
-						{!alreadySigned && !signResult && <DeviceSigningHint display={deviceDisplay} />}
-
-						{/* Sign error */}
-						{signError && (
-							<div className="rounded-xl border border-danger-border bg-danger-surface px-4 py-3">
-								<p className="m-0 text-body text-danger-deep">{signError}</p>
-							</div>
-						)}
+						{!isLoading && !alreadySigned && !signResult && <DeviceSigningHint display={deviceDisplay} />}
 
 						{/* Sign success */}
 						{signResult && (
@@ -237,7 +256,7 @@ export function CancelProposalSignScreen() {
 						)}
 
 						{/* Sign button */}
-						{!alreadySigned && !signResult && (
+						{!isLoading && !alreadySigned && !signResult && (
 							<button
 								type="button"
 								disabled={isSigning || !sighashHex || !allowed}
@@ -247,6 +266,12 @@ export function CancelProposalSignScreen() {
 								{buttonLabel}
 							</button>
 						)}
+					</div>
+				)}
+
+				{signError && (
+					<div className="mt-5 rounded-xl border border-danger-border bg-danger-surface px-4 py-3">
+						<p className="m-0 text-body text-danger-deep">{signError}</p>
 					</div>
 				)}
 			</div>

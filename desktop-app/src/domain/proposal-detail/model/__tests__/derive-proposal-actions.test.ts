@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { deriveProposalActions } from '../derive-proposal-actions'
 const bundle = { status: 'approved' as const, signedBy: ['02aa'], isCancelable: false, canSend: true, target: null }
-const staleCancel = { ...bundle, canSend: false, target: { updateId: 0, actionHex: '0100', queued: false } }
+const staleCancel = {
+	...bundle,
+	canSend: false,
+	target: { title: 'Signer update', updateId: 0, actionHex: '0100', queued: false },
+}
 
 assert.ok(!deriveProposalActions(bundle, null).canSign)
 assert.ok(!deriveProposalActions(staleCancel, '02bb').canSign)

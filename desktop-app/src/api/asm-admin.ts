@@ -22,8 +22,30 @@ const ownSend = z.object({
 	saveBundle: z.boolean(),
 	failure: broadcastFailureSchema.optional(),
 })
+const updateType = z.enum([
+	'multisig_update',
+	'council_signer_update',
+	'vk_update',
+	'operator_set_update',
+	'sequencer_key_update',
+	'safe_harbor_address_update',
+	'defcon_1',
+	'defcon_3',
+])
 const overview: z.ZodType<AsmOverview> = z.object({
 	asmHeight: z.number(),
+	unknownUpdates: z.array(
+		z.object({
+			updateId: z.number(),
+			actionHex: z.string(),
+			actionType: updateType,
+			details: z.string().optional(),
+			title: z.string(),
+			activationHeight: z.number(),
+			isCancelable: z.boolean(),
+			cancelBundleId: z.string().nullable(),
+		}),
+	),
 	signers: z.array(z.string()),
 	bundles: z.array(
 		z.object({
@@ -32,17 +54,7 @@ const overview: z.ZodType<AsmOverview> = z.object({
 			seqNo: sequenceNumber,
 			actionHex: z.string(),
 			title: z.string(),
-			actionType: z.enum([
-				'multisig_update',
-				'council_signer_update',
-				'vk_update',
-				'operator_set_update',
-				'sequencer_key_update',
-				'safe_harbor_address_update',
-				'defcon_1',
-				'defcon_3',
-				'cancel',
-			]),
+			actionType: z.union([updateType, z.literal('cancel')]),
 			status: z.enum([
 				'pending',
 				'approved',
@@ -61,7 +73,9 @@ const overview: z.ZodType<AsmOverview> = z.object({
 			updateIdInQueue: z.number().nullable(),
 			isCancelable: z.boolean(),
 			cancelBundleId: z.string().nullable(),
-			target: z.object({ updateId: z.number(), actionHex: z.string(), queued: z.boolean() }).nullable(),
+			target: z
+				.object({ title: z.string(), updateId: z.number(), actionHex: z.string(), queued: z.boolean() })
+				.nullable(),
 			canSend: z.boolean(),
 			sendUnavailable: z.string().optional(),
 			ownSends: z.array(ownSend),

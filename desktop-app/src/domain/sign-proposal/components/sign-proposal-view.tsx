@@ -132,16 +132,18 @@ function VkUpdateDetails({ action }: { action: Extract<DecodedAction, { kind: 'v
 }
 
 function SafeHarborAddressDetails({
+	forApproval,
 	action,
 	signingMessage,
 }: {
 	action: Extract<DecodedAction, { kind: 'safe_harbor_address_update' }>
+	forApproval: boolean
 	signingMessage: string | null
 }) {
 	// Read here and not only on the dashboard: this is the screen where the signer commits, and a
 	// rotation submitted after activation is accepted on chain and discarded. One read for both
 	// answers — whether the harbor is up, and what it currently sweeps to.
-	const { safeHarbor } = useSafeHarbor()
+	const { safeHarbor } = useSafeHarbor(forApproval)
 
 	// `isEnacted` is a constant on this screen: nothing enacted is ever signed.
 	const change = buildSafeHarborChange({
@@ -202,10 +204,10 @@ function SafeHarborAddressDetails({
 	)
 }
 
-function DefconDetails({ level }: { level: DefconLevel }) {
+function DefconDetails({ level, forApproval }: { level: DefconLevel; forApproval: boolean }) {
 	// Read here and not only on the dashboard: this is the screen where the signer commits, and
 	// the sentences below are written in the future tense, which is wrong once the harbor is up.
-	const safeHarborActivated = useSafeHarborActivated()
+	const safeHarborActivated = useSafeHarborActivated(forApproval)
 
 	return (
 		<>
@@ -216,25 +218,17 @@ function DefconDetails({ level }: { level: DefconLevel }) {
 			)}
 
 			<div className="mt-5">
-				<DefconCallout level={level} variant="sign" />
+				<DefconCallout level={level} variant={forApproval ? 'sign' : 'create'} />
 			</div>
 		</>
 	)
 }
 
 function CancelActionDetails({ action }: { action: Extract<DecodedAction, { kind: 'cancel' }> }) {
-	// Before a cancel decoded to its own kind it fell through to `UnknownActionDetails`, so the
-	// signer at least saw the payload they were signing. Without an arm here the view would render
-	// nothing at all, under copy that tells them to review the action details above.
 	return (
 		<div className="mt-5">
-			<p className="m-0 text-mono-sm font-semibold uppercase tracking-[0.08em] text-[#9ca3af]">
-				Update being cancelled
-			</p>
+			<p className="m-0 text-mono-sm font-semibold uppercase tracking-[0.08em] text-[#9ca3af]">Update to cancel</p>
 			<div className="mt-2 flex flex-col gap-2 rounded-lg border border-[#e5e7eb] bg-[#f8fafc] p-3">
-				<span className="shrink-0 self-start rounded-md bg-highlight-surface-alt px-2 py-0.5 font-mono text-[11px] font-medium text-emphasis">
-					Queue update ID {action.targetUpdateId}
-				</span>
 				<code className="block break-all font-mono text-label leading-5 text-[#6b7280]">{action.targetActionHex}</code>
 			</div>
 		</div>
@@ -347,10 +341,14 @@ export function SignProposalView({
 }
 
 export function ActionDetails({
+	forApproval = true,
 	decodedAction,
 	currentThreshold,
 	signingMessage,
-}: Pick<SignProposalViewProps, 'decodedAction' | 'currentThreshold' | 'signingMessage'>) {
+}: Pick<SignProposalViewProps, 'decodedAction' | 'currentThreshold' | 'signingMessage'> & {
+	/** False where the details describe an update to cancel. */
+	forApproval?: boolean
+}) {
 	const defconLevel = defconLevelOf(decodedAction?.kind)
 	return (
 		<>
@@ -359,9 +357,9 @@ export function ActionDetails({
 			) : decodedAction.kind === 'vk_update' ? (
 				<VkUpdateDetails action={decodedAction} />
 			) : decodedAction.kind === 'safe_harbor_address_update' ? (
-				<SafeHarborAddressDetails action={decodedAction} signingMessage={signingMessage} />
+				<SafeHarborAddressDetails forApproval={forApproval} action={decodedAction} signingMessage={signingMessage} />
 			) : defconLevel !== null ? (
-				<DefconDetails level={defconLevel} />
+				<DefconDetails forApproval={forApproval} level={defconLevel} />
 			) : decodedAction.kind === 'cancel' ? (
 				<CancelActionDetails action={decodedAction} />
 			) : decodedAction.kind === 'unknown' ? (

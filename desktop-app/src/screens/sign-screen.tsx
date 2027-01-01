@@ -50,6 +50,9 @@ export function SignScreen() {
 		: { alreadySigned: false, canSign: false }
 	const proposalTypeLabel = useMemo(() => {
 		if (proposal === null) return 'Proposal update'
+
+		if (proposal.target) return 'Cancel · ' + proposal.target.title
+
 		return inferProposalTypeLabel(proposal)
 	}, [proposal])
 

@@ -1,13 +1,17 @@
 use asm_admin_core::{
-    bundle::{Bundle, LIFETIME_SECONDS},
+    bundle::LIFETIME_SECONDS,
     status::{matching_cancel, Status},
 };
+use bitcoin::Network;
 use serde::Serialize;
 use ssz::Encode;
-use strata_asm_txs_admin::actions::{MultisigAction, UpdateAction};
+use strata_asm_txs_admin::{
+    actions::{MultisigAction, UpdateAction},
+    signing_message::SigningMessage,
+};
 
 use super::{
-    local_database::{LocalDatabase, Refresh},
+    local_database::{update_hex, LocalDatabase, Refresh},
     OwnSend,
 };
 use crate::domain::authority::Authority;
@@ -18,6 +22,21 @@ pub struct Overview {
     pub asm_height: u32,
     pub signers: Vec<String>,
     pub bundles: Vec<BundleView>,
+    pub unknown_updates: Vec<UnknownUpdate>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnknownUpdate {
+    pub update_id: u32,
+    pub action_hex: String,
+    pub action_type: &'static str,
+    pub title: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
+    pub activation_height: u32,
+    pub cancel_bundle_id: Option<String>,
+    pub is_cancelable: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -48,33 +67,52 @@ pub struct BundleView {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Target {
+    pub title: &'static str,
     pub update_id: u32,
     pub action_hex: String,
     pub queued: bool,
 }
 
-fn describe(bundle: &Bundle) -> (&'static str, String) {
+fn describe(update: &UpdateAction) -> (&'static str, &'static str) {
     use UpdateAction::*;
 
-    let number = bundle.seq_no();
-    let MultisigAction::Update(update) = bundle.action() else {
-        return ("cancel", format!("Cancel #{number}"));
-    };
-    let (kind, name) = match update {
+    match update {
         StrataAdminMultisig(_) | AlpenAdminMultisig(_) => ("multisig_update", "Signer update"),
         StrataSeqManagerMultisig(_) => ("multisig_update", "Sequencer update"),
         StrataSecurityCouncilMultisig(_) => {
             ("council_signer_update", "Security Council signer update")
         }
-        OlStfVk(_) | AsmStfVk(_) | EeStfVk(_) => ("vk_update", "Verification key update"),
+        OlStfVk(_) => ("vk_update", "OL verification key update"),
+        AsmStfVk(_) => ("vk_update", "ASM verification key update"),
+        EeStfVk(_) => ("vk_update", "EE verification key update"),
         OperatorSet(_) => ("operator_set_update", "Operator set update"),
         Sequencer(_) => ("sequencer_key_update", "Sequencer key update"),
         SafeHarborAddress(_) => ("safe_harbor_address_update", "Safe Harbor address update"),
         Defcon1(_) => ("defcon_1", "Defcon 1"),
         Defcon3(_) => ("defcon_3", "Defcon 3"),
-    };
+    }
+}
 
-    (kind, format!("Proposal #{number} - {name}"))
+/// The desktop action decoder has only a raw payload for these updates. Use the lines that the
+/// signing message shows, so that signers can compare them with their device.
+fn queue_details(update: &UpdateAction, network: Network) -> Option<String> {
+    use UpdateAction::*;
+
+    if !matches!(update, Sequencer(_) | AsmStfVk(_) | OperatorSet(_)) {
+        return None;
+    }
+
+    let action = MultisigAction::Update(update.clone());
+    let message = SigningMessage::for_action(&action, 0, network);
+    let (_, details) = message.as_str().split_once("Action Details:\n")?;
+
+    Some(
+        details
+            .lines()
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 impl LocalDatabase {
@@ -84,19 +122,31 @@ impl LocalDatabase {
         for (id, held) in &self.held {
             let bundle = &held.bundle;
             let update = held.observation.update();
-            let cancel = update
-                .and_then(|entry| matching_cancel(bundle, entry.update_id, self.candidates()));
-            let target = match bundle.action() {
-                MultisigAction::Update(_) => None,
-                MultisigAction::Cancel(cancel) => Some(Target {
-                    update_id: *cancel.target_id(),
-                    action_hex: hex::encode(
-                        MultisigAction::Update(cancel.update().clone()).as_ssz_bytes(),
-                    ),
-                    queued: read.state.queued_target(cancel).is_some(),
-                }),
+            let number = bundle.seq_no();
+            let (action_type, title, target, cancel) = match bundle.action() {
+                MultisigAction::Update(action) => {
+                    let (kind, name) = describe(action);
+                    let cancel = update.and_then(|entry| {
+                        matching_cancel(read.network, action, entry.update_id, self.candidates())
+                    });
+
+                    (kind, format!("Proposal #{number} - {name}"), None, cancel)
+                }
+                MultisigAction::Cancel(cancel) => {
+                    let target = Target {
+                        title: describe(cancel.update()).1,
+                        update_id: *cancel.target_id(),
+                        action_hex: update_hex(cancel.update()),
+                        queued: read.state.queued_target(cancel).is_some(),
+                    };
+
+                    ("cancel", format!("Cancel #{number}"), Some(target), None)
+                }
             };
-            let (action_type, title) = describe(bundle);
+            let is_cancelable = held.observation.status() == Status::AwaitingEnactment
+                && update
+                    .and_then(|entry| read.state.queued(bundle.action(), Some(entry.update_id)))
+                    .is_some_and(|entry| self.active_cancel(read, entry).is_none());
             let approved = held.check_error.is_none() && self.approved(read, id).is_ok();
 
             bundles.push(BundleView {
@@ -116,7 +166,7 @@ impl LocalDatabase {
                 expires_at_unix_seconds: bundle.created_at().saturating_add(LIFETIME_SECONDS),
                 activation_height: update.map(|entry| entry.activation_height),
                 update_id_in_queue: update.map(|entry| entry.update_id),
-                is_cancelable: self.cancel_action(read, held).is_ok(),
+                is_cancelable,
                 cancel_bundle_id: cancel.map(|bundle| bundle.id().to_string()),
                 target,
                 can_send: approved && held.can_send(read.state.height),
@@ -137,10 +187,39 @@ impl LocalDatabase {
             });
         }
 
+        let unknown_updates = read
+            .state
+            .queue
+            .iter()
+            .filter(|entry| entry.action().required_role() == read.role)
+            .filter(|entry| {
+                !bundles.iter().any(|bundle| {
+                    bundle.status == Status::AwaitingEnactment
+                        && bundle.update_id_in_queue == Some(*entry.id())
+                })
+            })
+            .map(|entry| {
+                let (action_type, title) = describe(entry.action());
+                let cancel = self.active_cancel(read, entry);
+
+                UnknownUpdate {
+                    update_id: *entry.id(),
+                    action_hex: update_hex(entry.action()),
+                    action_type,
+                    title,
+                    details: queue_details(entry.action(), read.network),
+                    activation_height: entry.activation_height(),
+                    cancel_bundle_id: cancel.map(|bundle| bundle.id().to_string()),
+                    is_cancelable: cancel.is_none(),
+                }
+            })
+            .collect();
+
         Overview {
             asm_height: read.state.height,
             signers: read.signers(),
             bundles,
+            unknown_updates,
         }
     }
 }

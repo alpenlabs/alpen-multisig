@@ -57,12 +57,13 @@ export function CancelDetailsCard({
 					<div>
 						<p className="m-0 text-body-sm text-[#374151]">
 							Cancel #{cancelProposal.seqNo} ·{' '}
-							{targetActionId && (
+							{targetActionId ? (
 								<>
-									Cancels <span className="font-mono">{truncatePubkey(targetActionId)}</span> ·{' '}
+									Cancels <span className="font-mono">{truncatePubkey(targetActionId)}</span>
 								</>
+							) : (
+								cancelProposal.target?.title
 							)}
-							Queue update ID {cancelProposal.target?.updateId}
 						</p>
 					</div>
 					<div>

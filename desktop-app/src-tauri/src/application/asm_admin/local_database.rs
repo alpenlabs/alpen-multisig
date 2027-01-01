@@ -14,13 +14,14 @@ use bitcoin::{secp256k1::PublicKey, Network};
 use ssz::Encode;
 use strata_asm_admin_threshold_sig::P2wpkhAddress;
 use strata_asm_admin_types::Role;
-use strata_asm_txs_admin::actions::{CancelAction, MultisigAction};
+use strata_asm_proto_administration::QueuedUpdate;
+use strata_asm_txs_admin::actions::{CancelAction, MultisigAction, UpdateAction};
 
 use crate::domain::{
     auth::AuthRole, authority::Authority as SelectedAuthority, signer_id::SignerId,
 };
 
-use super::{ImportResult, OmittedSignature, OwnSend, PreparedCancel};
+use super::{CancelTarget, ImportResult, OmittedSignature, OwnSend, PreparedCancel};
 
 pub(super) const CHECKING: &str = "The Admin Wallet and Electrum have yet to check previous sends.";
 
@@ -151,9 +152,23 @@ impl<'a> Refresh<'a> {
             })
     }
 
+    fn check_cancel_target(&self, action: &MultisigAction) -> Result<(), String> {
+        if let MultisigAction::Cancel(cancel) = action {
+            if self.state.queued_target(cancel).is_none() {
+                return Err("Target is no longer queued".into());
+            }
+        }
+
+        Ok(())
+    }
+
     pub fn check_number(&self, number: u64) -> Result<(), String> {
         check_seq_no(self.state, self.role, number).map_err(|error| error.to_string())
     }
+}
+
+pub(super) fn update_hex(update: &UpdateAction) -> String {
+    hex::encode(MultisigAction::Update(update.clone()).as_ssz_bytes())
 }
 
 impl LocalDatabase {
@@ -264,11 +279,15 @@ impl LocalDatabase {
     pub fn create(
         &mut self,
         read: &Refresh<'_>,
-        target_id: Option<&str>,
+        target: Option<&CancelTarget>,
         number: u64,
         action_hex: String,
         signature: SignatureFile,
     ) -> Result<String, String> {
+        // If the update left the queue, then its number is often used, too. Name the real reason.
+        let expected = target
+            .map(|target| self.cancel_action(read, target))
+            .transpose()?;
         read.check_number(number)?;
         let file = BundleFile {
             bundle_type: BUNDLE_TYPE.into(),
@@ -282,9 +301,7 @@ impl LocalDatabase {
         };
         let bundle = read.signed(file, signature)?;
 
-        if let Some(target_id) = target_id {
-            let expected = self.cancel_action(read, self.get(target_id)?)?;
-
+        if let Some(expected) = expected {
             if bundle.action() != &expected {
                 return Err("Cancel does not match the queued update".into());
             }
@@ -318,6 +335,7 @@ impl LocalDatabase {
             return Err("This signer already signed the bundle".into());
         }
 
+        read.check_cancel_target(held.bundle.action())?;
         let signed = read.signed(held.bundle.to_file(), signature)?;
 
         self.merge(read, signed, true)
@@ -329,29 +347,38 @@ impl LocalDatabase {
             .map(|held| (&held.bundle, held.observation.status()))
     }
 
-    pub fn cancel_action(
-        &self,
-        read: &Refresh<'_>,
-        target: &Held,
-    ) -> Result<MultisigAction, String> {
-        let update = target
-            .observation
-            .update()
-            .filter(|_| target.observation.status() == Status::AwaitingEnactment)
-            .ok_or("Target is no longer queued")?;
-        let entry = read
-            .state
-            .queued(target.bundle.action(), Some(update.update_id))
-            .ok_or("Target is no longer queued")?;
+    /// The cancel that signers can complete and send. A cancel with a number that the ASM refuses
+    /// must not block another one.
+    pub fn active_cancel(&self, read: &Refresh<'_>, entry: &QueuedUpdate) -> Option<&Bundle> {
         let active = self.candidates().filter(|(candidate, status)| {
             matches!(status, Status::Pending | Status::Approved)
+                && read.check_number(candidate.seq_no()).is_ok()
                 && candidate
                     .current_signatures(read.authority)
                     .next()
                     .is_some()
         });
 
-        if let Some(cancel) = matching_cancel(&target.bundle, update.update_id, active) {
+        matching_cancel(read.network, entry.action(), *entry.id(), active)
+    }
+
+    fn cancel_action(
+        &self,
+        read: &Refresh<'_>,
+        target: &CancelTarget,
+    ) -> Result<MultisigAction, String> {
+        let entry = read
+            .state
+            .queue
+            .iter()
+            .find(|entry| {
+                *entry.id() == target.update_id
+                    && entry.action().required_role() == read.role
+                    && update_hex(entry.action()) == target.action_hex
+            })
+            .ok_or("Target is no longer queued")?;
+
+        if let Some(cancel) = self.active_cancel(read, entry) {
             return Err(format!(
                 "Cancel #{} already exists for this update",
                 cancel.seq_no()
@@ -359,13 +386,17 @@ impl LocalDatabase {
         }
 
         Ok(MultisigAction::Cancel(CancelAction::new(
-            update.update_id,
+            *entry.id(),
             entry.action().clone(),
         )))
     }
 
-    pub fn prepare_cancel(&self, read: &Refresh<'_>, id: &str) -> Result<PreparedCancel, String> {
-        let action = self.cancel_action(read, self.get(id)?)?;
+    pub fn prepare_cancel(
+        &self,
+        read: &Refresh<'_>,
+        target: &CancelTarget,
+    ) -> Result<PreparedCancel, String> {
+        let action = self.cancel_action(read, target)?;
 
         Ok(PreparedCancel {
             seq_no: self.next_number(read)?.to_string(),
@@ -381,11 +412,7 @@ impl LocalDatabase {
             return Err("Only Approved bundles can be sent".into());
         }
 
-        if let MultisigAction::Cancel(cancel) = held.bundle.action() {
-            if read.state.queued_target(cancel).is_none() {
-                return Err("Target is no longer queued".into());
-            }
-        }
+        read.check_cancel_target(held.bundle.action())?;
 
         Ok(read.current_file(&held.bundle))
     }

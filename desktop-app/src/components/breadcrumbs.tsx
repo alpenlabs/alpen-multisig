@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useBreadcrumbs, type Breadcrumb } from '@/hooks/use-breadcrumbs'
 
 function ChevronSeparator() {
@@ -11,6 +11,7 @@ function ChevronSeparator() {
 
 function BreadcrumbItem({ crumb }: { crumb: Breadcrumb }) {
 	const navigate = useNavigate()
+	const { state } = useLocation()
 
 	if (crumb.path === null) {
 		return <span className="text-body-sm font-medium text-[#111827]">{crumb.label}</span>
@@ -20,7 +21,7 @@ function BreadcrumbItem({ crumb }: { crumb: Breadcrumb }) {
 		<button
 			type="button"
 			className="text-body-sm text-[#6b7280] transition hover:text-[#111827]"
-			onClick={() => navigate(crumb.path!)}
+			onClick={() => navigate(crumb.path!, { state: crumb.path === '/proposals/queued/cancel' ? state : null })}
 		>
 			{crumb.label}
 		</button>

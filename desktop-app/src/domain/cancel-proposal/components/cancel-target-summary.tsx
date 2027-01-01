@@ -66,7 +66,15 @@ export function CancelTargetSummary({ proposal, decodedData }: Props) {
 	)
 }
 
-export function EmbeddedTarget({ actionHex, updateId }: { actionHex: string; updateId: number }) {
+export function UpdateDetails({ actionHex, details }: { actionHex: string; details?: string }) {
+	if (details) {
+		return <p className="mt-4 whitespace-pre-wrap break-all font-mono text-label">{details}</p>
+	}
+
+	return <DecodedUpdate key={actionHex} actionHex={actionHex} />
+}
+
+function DecodedUpdate({ actionHex }: { actionHex: string }) {
 	const [action, setAction] = useState<DecodedAction | null>(null)
 	useEffect(() => {
 		let live = true
@@ -77,10 +85,14 @@ export function EmbeddedTarget({ actionHex, updateId }: { actionHex: string; upd
 			live = false
 		}
 	}, [actionHex])
+	return <ActionDetails decodedAction={action} currentThreshold={null} signingMessage={null} forApproval={false} />
+}
+
+export function EmbeddedTarget({ actionHex, title, details }: { actionHex: string; title: string; details?: string }) {
 	return (
 		<div className="rounded-xl border border-[#e5e7eb] bg-white p-5 shadow-sm">
-			<p className="m-0 text-body font-medium">Proposal being cancelled · Queue update ID {updateId}</p>
-			<ActionDetails decodedAction={action} currentThreshold={null} signingMessage={null} />
+			<p className="m-0 text-body font-medium">Update to cancel · {title}</p>
+			<UpdateDetails actionHex={actionHex} details={details} />
 		</div>
 	)
 }

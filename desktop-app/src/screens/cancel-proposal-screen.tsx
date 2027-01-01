@@ -1,8 +1,9 @@
+import { useCancelTarget } from '@/domain/cancel-proposal/hooks/use-cancel-target'
 import { useAsm } from '@/hooks/use-asm'
 import { OwnSends } from '@/domain/proposal-detail/components/proposal-detail'
 import { PendingExpiryCountdown } from '@/components/pending-expiry-countdown'
 import { ProposalBundleActions } from '@/domain/proposal-detail/components/proposal-bundle-actions'
-import { Navigate, useNavigate, useParams } from 'react-router-dom'
+import { Navigate, useNavigate } from 'react-router-dom'
 import { ShieldAccentIcon } from '@/assets/icons'
 import { ActivationCountdown } from '@/domain/cancel-proposal/components/activation-countdown'
 import { CancelDetailsCard } from '@/domain/cancel-proposal/components/cancel-details-card'
@@ -14,7 +15,6 @@ import { DisconnectButton } from '@/components/disconnect-button'
 import { ScreenShell } from '@/screens/screen-shell'
 import { authorityLabelForRole } from '@/lib/authority-label'
 import { deviceCopy } from '@/lib/device-copy'
-import { showsActivationCountdown } from '@/lib/proposal-status'
 import { useWalletPanelData } from '@/domain/admin-wallet/hooks/use-wallet-panel-data'
 import { WalletSessionControl } from '@/domain/admin-wallet/components/wallet-session-control'
 import { useSessionAdminId } from '@/domain/admin-wallet/hooks/use-session-admin-id'
@@ -22,12 +22,9 @@ import { useSessionAdminId } from '@/domain/admin-wallet/hooks/use-session-admin
 export function CancelProposalScreen() {
 	const navigate = useNavigate()
 
-	const { actionId } = useParams<{ actionId: string }>()
+	const { actionId, cancel, proposal, update, activation, embedded, state } = useCancelTarget()
 	const { wallet, adapter, selectedRole, sessionTimeLabel, sessionWarning, disconnectSession } = useSession()
-	const { overview, proposals, signerPubkey, notice } = useAsm()
-	const selected = proposals.find((bundle) => bundle.bundleId === actionId)
-	const cancel = selected?.target ? selected : null
-	const proposal = cancel ? cancel.targetProposal : (selected ?? null)
+	const { overview, signerPubkey, notice } = useAsm()
 	const isLoading = !overview
 	const currentBlockHeight = overview?.asmHeight ?? null
 	const authorityLabel = authorityLabelForRole(selectedRole)
@@ -43,7 +40,7 @@ export function CancelProposalScreen() {
 	if (wallet === null) return <Navigate to="/" replace />
 	if (actionId === undefined) return <Navigate to="/proposals" replace />
 
-	if (!isLoading && !cancel && !proposal?.isCancelable) return <Navigate to="/proposals" replace />
+	if (!isLoading && !cancel && !update?.isCancelable) return <Navigate to="/proposals" replace />
 	return (
 		<ScreenShell
 			authorityBadge={
@@ -92,11 +89,9 @@ export function CancelProposalScreen() {
 						</div>
 					)}
 
-					{/* Activation countdown. The null check narrows the prop below; the rule itself
-							    lives in `lib` (shared with the detail screen). */}
-					{proposal && proposal.activationHeight !== null && showsActivationCountdown(proposal) && (
+					{activation !== null && activation !== undefined && (
 						<div className="rounded-xl border border-accent-border bg-highlight-surface px-4 py-3">
-							<ActivationCountdown activationHeight={proposal.activationHeight} currentHeight={currentBlockHeight} />
+							<ActivationCountdown activationHeight={activation} currentHeight={currentBlockHeight} />
 						</div>
 					)}
 
@@ -104,7 +99,7 @@ export function CancelProposalScreen() {
 					{proposal ? (
 						<CancelTargetSummary proposal={proposal} decodedData={decodedData} />
 					) : (
-						cancel?.target && <EmbeddedTarget key={cancel.bundleId} {...cancel.target} />
+						embedded && <EmbeddedTarget {...embedded} />
 					)}
 					{cancel && (
 						<>
@@ -127,7 +122,7 @@ export function CancelProposalScreen() {
 							<ProposalBundleActions bundleId={cancel.bundleId} />
 						</>
 					)}
-					{!cancel && proposal?.isCancelable && (
+					{!cancel && update?.isCancelable && (
 						<div className="rounded-xl border border-[#e5e7eb] bg-white px-6 py-5 shadow-sm">
 							<p className="m-0 text-body-sm text-[#6b7280]">
 								No cancel proposal initiated yet. Sign with your {signerLabel} to start collecting cancel signatures.
@@ -135,7 +130,11 @@ export function CancelProposalScreen() {
 							<button
 								type="button"
 								className="mt-4 w-full rounded-xl border border-[#111827] bg-[#111827] px-4 py-2.5 text-body font-medium text-white transition hover:bg-black"
-								onClick={() => navigate(`/proposals/${actionId}/cancel/sign`)}
+								onClick={() =>
+									navigate(`/proposals/${actionId}/cancel/sign`, {
+										state,
+									})
+								}
 							>
 								Initiate cancel
 							</button>

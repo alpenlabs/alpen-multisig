@@ -31,6 +31,9 @@ export function useBreadcrumbs(): Breadcrumb[] {
 
 		for (let i = 0; i < segments.length; i++) {
 			const segment = segments[i]
+
+			if (segment === 'queued') continue
+
 			const path = '/' + segments.slice(0, i + 1).join('/')
 			const isLast = i === segments.length - 1
 			const label =
